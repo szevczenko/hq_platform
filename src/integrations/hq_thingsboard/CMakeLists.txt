@@ -19,7 +19,7 @@ set(TB_SOURCES
 
 if(ESP_PLATFORM)
   # The ThingsBoard public headers expose only opaque handles and standard
-  # types; osal, hq_mqtt and json (cJSON) are used solely by the
+  # types; hq_osal, hq_mqtt and json (cJSON) are used solely by the
   # implementation, so they are declared as private requirements.
   # tb_identity.h exposes hq_json_doc status codes (hq_app_services).
   # hq_integration is the integration-neutral contract implemented by
@@ -27,25 +27,25 @@ if(ESP_PLATFORM)
   idf_component_register(SRCS ${TB_SOURCES}
                          INCLUDE_DIRS ${TB_PUBLIC_INCLUDES}
                          REQUIRES hq_app_services
-                         PRIV_REQUIRES osal hq_mqtt json hq_integration)
+                         PRIV_REQUIRES hq_osal hq_mqtt json hq_integration)
 else()
   add_library(hq_thingsboard STATIC ${TB_SOURCES})
 
   target_include_directories(hq_thingsboard
     PUBLIC ${TB_PUBLIC_INCLUDES}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../connectivity/hq_mqtt/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/include
             ${HQ_CJSON_INCLUDE_DIRS}
             ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(hq_thingsboard
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/posix
     )
   elseif(CONFIG_HQ_PLATFORM_ESP)
     target_include_directories(hq_thingsboard
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/esp
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/esp
     )
   endif()
 

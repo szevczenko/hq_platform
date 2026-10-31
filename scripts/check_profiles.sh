@@ -177,7 +177,7 @@ check_dependency_graph() {
 
 # The *_core_only profiles are the reference "core only" images: they must not
 # only build, they must also run the unit tests of the components they ship
-# (osal, hal, app_services, platform). A profile that enables no other
+# (hq_osal, hq_hal, hq_app_services, platform). A profile that enables no other
 # component has no other tests, so `ctest -L unit` on that build tree is
 # exactly the core test set.
 run_core_tests() {

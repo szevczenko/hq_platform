@@ -5,7 +5,7 @@ if(ESP_PLATFORM)
   idf_component_register(
     SRCS ${HQ_STORAGE_SOURCES}
     INCLUDE_DIRS ${HQ_STORAGE_INCLUDE_DIRS}
-    REQUIRES osal
+    REQUIRES hq_osal
   )
 else()
   add_library(hq_storage STATIC ${HQ_STORAGE_SOURCES})

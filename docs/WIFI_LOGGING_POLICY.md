@@ -40,11 +40,11 @@ The following platform sources were audited for this guarantee:
 
 | File | Result |
 | --- | --- |
-| `src/wifi/platforms/esp/wifi_hal_driver.c` | `wifi_hal_connect()` no longer logs SSID or password length; only a plain `"connect requested"` transition line remains. |
-| `src/wifi/platforms/posix/wifi_hal_driver.c` | All SSID-bearing logs removed from `set_sta_config`, `set_ap_config`, `wifi_hal_connect` (including the not-found, wrong-password, connected, disconnect-timer and slow-connect paths) and `wifi_hal_disconnect`. |
-| `src/wifi/wifi_managment.c` | Logs state transitions, error codes and counters only; no credential values. |
-| `src/wifi/wifi_config.c` | Logs counts and error codes only; the persisted credential JSON document is never dumped to the log. |
-| `src/wifi_provisioning/*` | HTTP routes never include or log a Wi-Fi credential (see module header comment); status payloads expose SSID/ip only as documented API responses, not log output. |
+| `src/connectivity/hq_wifi/platforms/esp/wifi_hal_driver.c` | `wifi_hal_connect()` no longer logs SSID or password length; only a plain `"connect requested"` transition line remains. |
+| `src/connectivity/hq_wifi/platforms/posix/wifi_hal_driver.c` | All SSID-bearing logs removed from `set_sta_config`, `set_ap_config`, `wifi_hal_connect` (including the not-found, wrong-password, connected, disconnect-timer and slow-connect paths) and `wifi_hal_disconnect`. |
+| `src/connectivity/hq_wifi/wifi_managment.c` | Logs state transitions, error codes and counters only; no credential values. |
+| `src/connectivity/hq_wifi/wifi_config.c` | Logs counts and error codes only; the persisted credential JSON document is never dumped to the log. |
+| `src/connectivity/hq_wifi_provisioning/*` | HTTP routes never include or log a Wi-Fi credential (see module header comment); status payloads expose SSID/ip only as documented API responses, not log output. |
 
 ## Regression check
 

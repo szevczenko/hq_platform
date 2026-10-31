@@ -62,14 +62,14 @@ The ESP platform is selected automatically when `ESP_PLATFORM` is defined by the
 ## Integrating into a downstream ESP-IDF application
 
 Downstream ESP-IDF applications consume `hq_platform` as an external
-collection of ESP-IDF components. The components live under `src/`: one
-self-contained ESP-IDF component per subdirectory (`src/osal`, `src/hq_cmd`,
-...), each registered with `idf_component_register()` from its own
-`CMakeLists.txt`. (`src/hal` is the one exception: because ESP-IDF derives
-the component name from the directory basename and `hal` already names a
-framework component, the HAL's ESP-IDF entry point is the `src/hal/hq_hal/`
-subdirectory, whose basename supplies the collision-free name `hq_hal`.)
-Downstream projects point ESP-IDF at those component
+collection of ESP-IDF components. The components live under `src/<layer>/`:
+one self-contained ESP-IDF component per directory (for example
+`src/core/hq_osal`, `src/connectivity/hq_wifi`, `src/tools/hq_cmd`), each
+registered with `idf_component_register()` from its own `CMakeLists.txt`.
+Every component name carries the `hq_` prefix, so it never collides with a
+component shipped by ESP-IDF (see
+[docs/HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) section
+16). Downstream projects point ESP-IDF at those component
 directories via `EXTRA_COMPONENT_DIRS`; they never copy `hq_platform` source
 files into their own tree.
 
@@ -77,14 +77,14 @@ files into their own tree.
 
 | Path | Component (IDF name) | Notes |
 |------|----------------------|-------|
-| `src/osal` | `osal` | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
-| `src/hq_cmd` | `hq_cmd` | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
-| `src/mongoose` | `mongoose` | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
-| `src/hq_mqtt` | `hq_mqtt` | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
-| `src/hq_ota_http` | `hq_ota_http` | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `osal` and `mongoose`) |
-| `src/wifi` | `wifi` | Wi-Fi management |
-| `src/wifi_provisioning` | `wifi_provisioning` | Wi-Fi HTTP provisioning (optional) |
-| `src/thingsboard` | `thingsboard` | ThingsBoard client |
+| `src/core/hq_osal` | `hq_osal` | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
+| `src/tools/hq_cmd` | `hq_cmd` | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
+| `src/connectivity/hq_mongoose` | `hq_mongoose` | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
+| `src/connectivity/hq_mqtt` | `hq_mqtt` | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
+| `src/connectivity/hq_ota_http` | `hq_ota_http` | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `hq_osal` and `hq_mongoose`) |
+| `src/connectivity/hq_wifi` | `hq_wifi` | Wi-Fi management |
+| `src/connectivity/hq_wifi_provisioning` | `hq_wifi_provisioning` | Wi-Fi HTTP provisioning (optional) |
+| `src/integrations/hq_thingsboard` | `hq_thingsboard` | ThingsBoard client |
 | `src/hal/hq_hal` | `hq_hal` | Hardware abstraction layer. Public API: `src/hal/include`. The ESP-IDF component entry point is `src/hal/hq_hal/` (its basename supplies the collision-free component name `hq_hal` — registering `src/hal` directly would override the framework `hal` component); on host/POSIX builds the shared `src/hal/CMakeLists.txt` builds the `hq_hal` target |
 | `cmake/configure.cmake` | — | Generates `hq_config.h` / `hq_config.cmake` from Kconfig + defconfig |
 | `cmake/esp.cmake`, `cmake/modules.cmake` | — | ESP platform flags and vendored-library paths |
@@ -117,12 +117,12 @@ my_app/
 │     ├─ cmake/
 │     ├─ defconfig/
 │     ├─ src/
-│     │  ├─ osal/
-│     │  ├─ cmd/
-│     │  ├─ mongoose/
-│     │  ├─ wifi/
-│     │  ├─ wifi_provisioning/
-│     │  └─ thingsboard/
+│     │  ├─ core/hq_osal/
+│     │  ├─ connectivity/hq_wifi/
+│     │  ├─ connectivity/hq_wifi_provisioning/
+│     │  ├─ connectivity/hq_mongoose/
+│     │  ├─ integrations/hq_thingsboard/
+│     │  └─ tools/hq_cmd/
 │     └─ third_party/        # nested submodules
 └─ main/
    ├─ CMakeLists.txt
@@ -168,19 +168,19 @@ The component directories are not maintained by hand: `cmake/hq_components.cmake
 is the single registry of hq_platform components (name -> directory -> Kconfig
 symbol). Use it to fill `EXTRA_COMPONENT_DIRS`, naming the components the
 application needs — including the ones pulled in transitively (for example
-`osal` via `mongoose` or `wifi`), because ESP-IDF only scans the directories
+`hq_osal` via `hq_mongoose` or `hq_wifi`), because ESP-IDF only scans the directories
 it is given:
 
 ```cmake
 include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
 hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS
-  osal
-  mongoose
+  hq_osal
+  hq_mongoose
   hq_mqtt                # only if needed
-  wifi                   # only if needed
-  wifi_provisioning      # only if needed
-  thingsboard            # only if needed
-  cmd                    # only if needed
+  hq_wifi                # only if needed
+  hq_wifi_provisioning   # only if needed
+  hq_thingsboard         # only if needed
+  hq_cmd                 # only if needed
   hq_hal                 # only if needed
 )
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
@@ -199,8 +199,8 @@ Resolution rules:
 The includes must run before `$ENV{IDF_PATH}/tools/cmake/project.cmake`, and
 after `cmake/configure.cmake` + the generated `hq_config.cmake` (the registry
 reads the `CONFIG_*` values). The in-tree examples (`examples/esp/*`) use
-exactly this mechanism; `examples/esp/osal_demo` requests only `osal` and
-`mongoose`. See `docs/HQ_PLATFORM_BUILD_SYSTEM.md` §15 for the full
+exactly this mechanism; `examples/esp/osal_demo` requests only `hq_osal` and
+`hq_mongoose`. See `docs/HQ_PLATFORM_BUILD_SYSTEM.md` §15 for the full
 specification and for the documented reason why a disabled component is
 skipped instead of being registered as an empty component.
 
@@ -219,21 +219,21 @@ component:
 
 | Component | Public include directory | Public headers |
 |-----------|--------------------------|---------------|
-| `osal`    | `src/osal/include`       | `osal_assert.h`, `osal_bin_sem.h`, `osal_common_type.h`, `osal_count_sem.h`, `osal_dir.h`, `osal_error.h`, `osal_file.h`, `osal_log.h`, `osal_macro.h`, `osal_mount.h`, `osal_mutex.h`, `osal_ota.h`, `osal_ota_state.h`, `osal_queue.h`, `osal_task.h`, `osal_time.h`, `osal_timer.h` |
-| `hq_cmd`  | `src/hq_cmd/include`     | `hq_cmd.h` |
-| `mongoose`| `src/mongoose`           | `mongoose.h`, `mongoose_process.h`, `captive_dns_server.h` |
-| `hq_mqtt` | `src/hq_mqtt/include`    | `mqtt_app.h`, `mqtt_config.h` |
-| `hq_ota_http` | `src/hq_ota_http/include` | `hq_ota_http.h` |
-| `wifi`    | `src/wifi`              | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
-| `wifi_provisioning` | `src/wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
+| `hq_osal` | `src/core/hq_osal/include` | `osal_assert.h`, `osal_bin_sem.h`, `osal_common_type.h`, `osal_count_sem.h`, `osal_dir.h`, `osal_error.h`, `osal_file.h`, `osal_log.h`, `osal_macro.h`, `osal_mount.h`, `osal_mutex.h`, `osal_ota.h`, `osal_ota_state.h`, `osal_queue.h`, `osal_task.h`, `osal_time.h`, `osal_timer.h` |
+| `hq_cmd`  | `src/tools/hq_cmd/include` | `hq_cmd.h` |
+| `hq_mongoose` | `src/connectivity/hq_mongoose` | `mongoose.h`, `mongoose_process.h`, `captive_dns_server.h` |
+| `hq_mqtt` | `src/connectivity/hq_mqtt/include` | `mqtt_app.h`, `mqtt_config.h` |
+| `hq_ota_http` | `src/connectivity/hq_ota_http/include` | `hq_ota_http.h` |
+| `hq_wifi` | `src/connectivity/hq_wifi` | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
+| `hq_wifi_provisioning` | `src/connectivity/hq_wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
 | `hq_integration` | `src/integrations/hq_integration/include` | `hq_integration.h` (integration contract: init, publish_state, on_command, status) |
-| `thingsboard` | `src/thingsboard/include` | all `tb_*.h` (e.g. `tb_client.h`, `tb_telemetry.h`, `tb_attributes.h`, `tb_rpc.h`, `tb_provision.h`, `tb_claim.h`, `tb_firmware_update.h`) |
+| `hq_thingsboard` | `src/integrations/hq_thingsboard/include` | all `tb_*.h` (e.g. `tb_client.h`, `tb_telemetry.h`, `tb_attributes.h`, `tb_rpc.h`, `tb_provision.h`, `tb_claim.h`, `tb_firmware_update.h`) |
 
 Uses:
 
 ```c
-#include "osal_task.h"       /* OK: osal public header */
-#include "mongoose.h"        /* OK: mongoose public header */
+#include "osal_task.h"       /* OK: hq_osal public header */
+#include "mongoose.h"        /* OK: hq_mongoose public header */
 #include "hq_integration.h"  /* OK: integration contract (application code) */
 ```
 
@@ -249,15 +249,15 @@ Inclusion rules:
 
 - Include only public headers from the table above.
 - Never include implementation files or private/platform-specific headers:
-  - `src/osal/include/osal_log_impl.h` — an implementation helper that lives
+  - `src/core/hq_osal/include/osal_log_impl.h` — an implementation helper that lives
     in the public include directory but is not part of the public OSAL API,
-  - `src/osal/posix/**` and `src/osal/esp/**` (`osal_impl_*.h`, `*_impl.c`, ...),
-  - `src/osal/common/osal_sha256.h` — the internal SHA-256 core the OSAL OTA
+  - `src/core/hq_osal/posix/**` and `src/core/hq_osal/esp/**` (`osal_impl_*.h`, `*_impl.c`, ...),
+  - `src/core/hq_osal/common/osal_sha256.h` — the internal SHA-256 core the OSAL OTA
     slot uses to verify an image checksum; it is not part of the public OSAL
     API and no other component may depend on it,
-  - `src/hq_cmd/include/hq_cmd_internal.h`,
-  - `src/thingsboard/tb_provision_internal.h`,
-  - `src/wifi/wifidrv.h` — not part of the public Wi-Fi API: it
+  - `src/tools/hq_cmd/include/hq_cmd_internal.h`,
+  - `src/integrations/hq_thingsboard/tb_provision_internal.h`,
+  - `src/connectivity/hq_wifi/wifidrv.h` — not part of the public Wi-Fi API: it
     unconditionally includes `app_config.h`, which is provided by the
     application, not by `hq_platform`,
   - any `src/**/platforms/**` implementation headers,
@@ -270,8 +270,8 @@ Inclusion rules:
 
 ### OSAL filesystem mount/format semantics (no format on mount failure)
 
-The OSAL LittleFS backends (`src/osal/esp/osal_mount_impl.c`,
-`src/osal/posix/osal_mount_impl.c`) follow a strict mount/format contract
+The OSAL LittleFS backends (`src/core/hq_osal/esp/osal_mount_impl.c`,
+`src/core/hq_osal/posix/osal_mount_impl.c`) follow a strict mount/format contract
 (TASK-118):
 
 - **`osal_mount()` never formats.** If the filesystem is missing or corrupt,
@@ -289,7 +289,7 @@ The OSAL LittleFS backends (`src/osal/esp/osal_mount_impl.c`,
   manufacturing/provisioning flow), never an automatic reaction to a mount
   error.
 
-See `src/osal/include/osal_mount.h` and
+See `src/core/hq_osal/include/osal_mount.h` and
 `tests/osal/osal_mount_test.c`
 (`test_mount_failure_preserves_contents`,
 `test_explicit_format_paths_still_work`) for the normative behavior and the
@@ -316,11 +316,11 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
   exactly one platform symbol.
 - Component options are consumed by sources through the generated
   `hq_config.h`:
-  - `osal`: `CONFIG_OSAL_LOG_LEVEL`.
+  - `hq_osal`: `CONFIG_OSAL_LOG_LEVEL`.
   - `hq_cmd`: `CONFIG_HQ_CMD` (enable) and `CONFIG_CMD_ESP_OUTPUT_CONSOLE` / `CONFIG_CMD_ESP_OUTPUT_UART` (choice), `CONFIG_CMD_ESP_UART_NUM`, `CONFIG_CMD_ESP_UART_BAUDRATE`, `CONFIG_CMD_INPUT_TASK_STACK_SIZE`, `CONFIG_CMD_RX_BUFFER_SIZE`, `CONFIG_CMD_BUFFER_SIZE`, ...
-  - `mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, ...
+  - `hq_mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, ...
   - `hq_mqtt`: `CONFIG_HQ_MQTT_BACKEND_MONGOOSE` (choice `HQ_MQTT_BACKEND`) and `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, ...
-  - `wifi_provisioning`: `CONFIG_HQ_WIFI_PROVISIONING` and its sub-options (`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK`, `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_TTL`, `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
+  - `hq_wifi_provisioning`: `CONFIG_HQ_WIFI_PROVISIONING` and its sub-options (`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK`, `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_TTL`, `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
 - These options are generated into `build/config/hq_config.h` by
   `cmake/configure.cmake` (which also emits `build/config/hq_config.cmake`).
   They are not ESP-IDF sdkconfig options.
@@ -329,7 +329,7 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
 
 - The repository-defined minimum ESP-IDF version is **>= 5.0**: the OSAL
   LittleFS backend rejects older versions in
-  `src/osal/esp/littlefs_impl/esp_littlefs.c`
+  `src/core/hq_osal/esp/littlefs_impl/esp_littlefs.c`
   (`#error "esp_littlefs requires esp-idf >=5.0"`).
 - The repository's automated CI (GitHub Actions,
   `.github/workflows/build.yml`) builds the ESP examples and
@@ -351,7 +351,7 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
 
 ### Minimal downstream application
 
-A minimal app that uses `osal` and `mongoose`:
+A minimal app that uses `hq_osal` and `hq_mongoose`:
 
 `my_app/CMakeLists.txt`:
 
@@ -378,7 +378,7 @@ include(${HQ_REPO_ROOT}/cmake/modules.cmake)
 # shared registry; only components enabled in the configuration are offered to
 # ESP-IDF.
 include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
-hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal mongoose)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS hq_osal hq_mongoose)
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -391,7 +391,7 @@ project(my_app)
 idf_component_register(
   SRCS app_main.c
   INCLUDE_DIRS .
-  REQUIRES osal
+  REQUIRES hq_osal
 )
 ```
 

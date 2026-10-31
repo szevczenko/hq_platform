@@ -20,5 +20,5 @@ endif()
 idf_component_register(
   SRCS ${CMAKE_CURRENT_LIST_DIR}/../examples/common/cmd_demo.c
   INCLUDE_DIRS .
-  REQUIRES hq_cmd osal
+  REQUIRES hq_cmd hq_osal
 )

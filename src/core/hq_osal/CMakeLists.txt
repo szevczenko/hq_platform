@@ -55,7 +55,7 @@ if(ESP_PLATFORM)
   # OSAL has no connectivity dependency: the HTTP OTA transport that uses
   # Mongoose lives in the hq_ota_http component, and the OTA slot
   # implementation verifies the image checksum with the internal SHA-256 core
-  # in src/core/osal/common.
+  # in src/core/hq_osal/common.
   idf_component_register(SRCS ${OSAL_ALL_SOURCES}
                          INCLUDE_DIRS ${OSAL_PUBLIC_INCLUDES} ${OSAL_PLATFORM_INCLUDES}
                          REQUIRES freertos

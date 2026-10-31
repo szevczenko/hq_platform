@@ -25,9 +25,13 @@ component (``idf_component_register``) or declares a POSIX library
 basename; when a directory only carries the shared build description that is
 ``include()``-ed by a single child directory (``src/hal`` ->
 ``src/hal/hq_hal``), the child basename is the component name and the parent
-directory provides the sources and headers.  The POSIX ``hq_`` prefix is
-accepted as an alias everywhere (``hq_osal`` == ``osal``), so both build
-branches describe the same component.
+directory provides the sources and headers.  Every component name carries the
+``hq_`` prefix and is identical in both build branches (ESP-IDF component name
+== POSIX library target), so there is one name per component.  The name is
+additionally normalized (lower case, ``-`` -> ``_``, leading ``hq_`` dropped)
+before it is compared with the layer matrix, which keeps the lookup
+case-insensitive and prefix-insensitive (``hq_osal``, ``osal`` and ``HQ_OSAL``
+all describe the same component).
 
 Header lookup
 -------------
@@ -104,9 +108,9 @@ _LINK_KEYWORDS = {"PUBLIC", "PRIVATE", "INTERFACE", "SYSTEM"}
 def normalize_name(name: str) -> str:
     """Return the build-system independent form of a component name.
 
-    ``hq_osal`` and ``osal`` describe the same component: the POSIX build
-    prefixes its library targets with ``hq_`` while ESP-IDF uses the bare
-    directory name.
+    ``hq_osal`` and ``osal`` describe the same component.  Both build branches
+    use the prefixed name, so the leading ``hq_`` is dropped only to keep the
+    layer-matrix lookup tolerant of a name written without the prefix.
     """
 
     normalized = name.strip().lower().replace("-", "_")

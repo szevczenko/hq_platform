@@ -6,7 +6,7 @@ set(HQ_DEFCONFIG "${HQ_REPO_ROOT}/defconfig/esp.defconfig")
 include(${HQ_REPO_ROOT}/cmake/configure.cmake)
 include(${HQ_CONFIG_CMAKE})
 include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
-hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS hq_osal)
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 set(SDKCONFIG_DEFAULTS "sdkconfig.default")

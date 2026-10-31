@@ -39,30 +39,30 @@ else()
 endif()
 
 if(ESP_PLATFORM)
-  # osal is the public dependency; the transport backend (mongoose) and json
+  # hq_osal is the public dependency; the transport backend (hq_mongoose) and json
   # (cJSON, used by mqtt_config) are implementation details, so a consumer of
   # hq_mqtt never inherits mongoose.h or its include path.
   idf_component_register(
     SRCS ${HQ_MQTT_SOURCES}
     INCLUDE_DIRS ${HQ_MQTT_PUBLIC_INCLUDES}
     PRIV_INCLUDE_DIRS ${HQ_MQTT_PRIVATE_INCLUDES}
-    REQUIRES osal
+    REQUIRES hq_osal
     PRIV_REQUIRES ${HQ_MQTT_BACKEND_PRIV_REQUIRES} json
   )
 else()
   list(APPEND HQ_MQTT_PRIVATE_INCLUDES
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../hq_mongoose
     ${HQ_CJSON_INCLUDE_DIRS}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     list(APPEND HQ_MQTT_PRIVATE_INCLUDES
-      ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/posix
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/posix
     )
   elseif(CONFIG_HQ_PLATFORM_ESP)
     list(APPEND HQ_MQTT_PRIVATE_INCLUDES
-      ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/esp
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/esp
     )
   endif()
 

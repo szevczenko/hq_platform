@@ -1,6 +1,6 @@
 # hq_cmd — configuration-driven command line
 
-`hq_cmd` (`src/hq_cmd`) is the embedded command line interface of the platform.
+`hq_cmd` (`src/tools/hq_cmd`) is the embedded command line interface of the platform.
 It is a **diagnostic/developer tool**, not a product feature: an image that is
 shipped to the field carries no shell. The component is therefore gated by an
 optional Kconfig symbol, `HQ_CMD`, which is **disabled by default** and enabled
@@ -8,9 +8,9 @@ only by the test/diagnostic profiles and by the examples:
 
 | Profile | `CONFIG_HQ_CMD` | Commands |
 |---------|-----------------|----------|
-| `defconfig/posix.defconfig` | `y` | core + everything the profile enables (`wifi`, `mqtt`, `tb`) |
-| `defconfig/posix_minimal.defconfig` | `y` | core + `wifi`, `mqtt`, `tb` |
-| `defconfig/posix_provisioning.defconfig` | `y` | core + `wifi`, `mqtt`, `tb` |
+| `defconfig/posix.defconfig` | `y` | core + everything the profile enables (`hq_wifi`, `hq_mqtt`, `hq_thingsboard`) |
+| `defconfig/posix_minimal.defconfig` | `y` | core + `hq_wifi`, `hq_mqtt`, `hq_thingsboard` |
+| `defconfig/posix_provisioning.defconfig` | `y` | core + `hq_wifi`, `hq_mqtt`, `hq_thingsboard` |
 | `defconfig/posix_core_only.defconfig`, `defconfig/esp_core_only.defconfig` | `y` | core only (no module is enabled) |
 | `defconfig/esp.defconfig`, `defconfig/esp_provisioning.defconfig` | `y` | core + everything the profile enables |
 | `defconfig/posix_no_net.defconfig` | `n` (default) | image without a shell |
@@ -20,7 +20,7 @@ only by the test/diagnostic profiles and by the examples:
 `hq_cmd` is split into an engine and a set of *command providers*:
 
 ```
-src/hq_cmd/
+src/tools/hq_cmd/
 ├── hq_cmd_core.c        # engine: CLI instance, input task, print, tokenizer
 ├── hq_cmd_registry.c    # the provider table (see below)
 ├── include/hq_cmd.h     # public API: hq_cmd_init(), hq_cmd_register(), ...
@@ -33,7 +33,7 @@ src/hq_cmd/
 └── platforms/{posix,esp}/hq_cmd_platform.c
 ```
 
-The engine depends on the platform core (`osal`) only. It knows no product
+The engine depends on the platform core (`hq_osal`) only. It knows no product
 command and no module.
 
 The integration command provider (`commands/hq_cmd_tb.c`) speaks only the
@@ -48,7 +48,7 @@ integration (Home Assistant, Node-RED) later. See
 **Chosen mechanism: an explicit, configuration-gated provider table.**
 Every provider exposes exactly one registration entry point
 (`hq_cmd_hello_register()`, `hq_cmd_wifi_register()`, ...). The table in
-`src/hq_cmd/hq_cmd_registry.c` lists the providers and is compiled together
+`src/tools/hq_cmd/hq_cmd_registry.c` lists the providers and is compiled together
 with the configuration:
 
 ```c
@@ -70,12 +70,12 @@ void hq_cmd_register_builtin_commands(void)
 ```
 
 The same `CONFIG_*` symbol controls the source list and the dependency list of
-the component in `src/hq_cmd/CMakeLists.txt`:
+the component in `src/tools/hq_cmd/CMakeLists.txt`:
 
 ```cmake
 if(CONFIG_HQ_WIFI)
   list(APPEND CMD_COMMAND_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/commands/hq_cmd_wifi.c)
-  list(APPEND CMD_DEPENDENCIES wifi)
+  list(APPEND CMD_DEPENDENCIES hq_wifi)
 endif()
 ```
 
@@ -85,13 +85,13 @@ Consequences:
   the CLI on, each module symbol turns its commands on. A module command is
   neither compiled nor registered nor linked into an image whose defconfig
   disables the module, so a `core_only` image contains the core commands only.
-* **There is no hard `REQUIRES` on `wifi`, `mongoose` or `thingsboard`.** The
+* **There is no hard `REQUIRES` on `hq_wifi`, `hq_mongoose` or `hq_thingsboard`.** The
   dependency list of `hq_cmd` is assembled from the enabled modules; with
-  `HQ_CMD=y` and every module disabled the component links `osal` alone.
+  `HQ_CMD=y` and every module disabled the component links `hq_osal` alone.
 * **The component graph stays acyclic.** The dependency always points from the
-  tool down to the module (`hq_cmd` → `wifi`/`hq_mqtt`/`thingsboard`), never the
+  tool down to the module (`hq_cmd` → `hq_wifi`/`hq_mqtt`/`hq_thingsboard`), never the
   other way round: no module includes a `hq_cmd` header. This is why the
-  provider files live in `src/hq_cmd/commands/` and not inside the modules.
+  provider files live in `src/tools/hq_cmd/commands/` and not inside the modules.
   `tools/layers.yml` documents the rule (`tools` may depend on every layer
   below it; no layer depends on `tools`), and `tools/check_deps.py` enforces it.
 * **An inconsistent configuration fails at configure time.** `hq_cmd` is
@@ -109,7 +109,7 @@ command set with the same symbols that describe the component set.
 
 Why not `hq_cmd_register()` called from the module init (the third option): it
 would make every module depend on the tool (`wifi` → `hq_cmd`) while the tool
-already depends on the modules (`hq_cmd` → `wifi`), i.e. a dependency cycle,
+already depends on the modules (`hq_cmd` → `hq_wifi`), i.e. a dependency cycle,
 which the layer matrix forbids. It would also tie the presence of a command to
 an application calling `wifi_mgmt_init()` / `mqtt_app_init()` /
 `tb_client_*()`: an image that enables a module but never initialises it (the
@@ -118,11 +118,11 @@ table, the command set is a property of the configuration only.
 
 ## Adding a command
 
-1. Create `src/hq_cmd/commands/hq_cmd_<name>.c` with
+1. Create `src/tools/hq_cmd/commands/hq_cmd_<name>.c` with
    `void hq_cmd_<name>_register(void)` that adds its `hq_cmd_binding_t`
    binding(s) with `hq_cmd_register()` and prints through `hq_cmd_print()`.
 2. Core command (OSAL only): add the file to `CMD_COMMAND_SOURCES` in
-   `src/hq_cmd/CMakeLists.txt` and call the entry point unconditionally from
+   `src/tools/hq_cmd/CMakeLists.txt` and call the entry point unconditionally from
    `hq_cmd_register_builtin_commands()`.
 3. Module command: add the file to `CMD_COMMAND_SOURCES` *and* the module to
    `CMD_DEPENDENCIES` inside the `if(CONFIG_HQ_<MODULE>)` block, and call the

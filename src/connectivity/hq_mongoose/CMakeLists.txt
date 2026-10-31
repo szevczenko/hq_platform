@@ -19,17 +19,17 @@ endif()
 
 if(CONFIG_HQ_PLATFORM_POSIX)
   set(MONGOOSE_PLATFORM_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/posix)
-  set(MONGOOSE_OSAL_PLATFORM_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/posix)
+  set(MONGOOSE_OSAL_PLATFORM_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/posix)
 elseif(CONFIG_HQ_PLATFORM_ESP OR ESP_PLATFORM)
   set(MONGOOSE_PLATFORM_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/esp)
-  set(MONGOOSE_OSAL_PLATFORM_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/esp)
+  set(MONGOOSE_OSAL_PLATFORM_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/esp)
 endif()
 
 # ---------------------------------------------------------------------------
 # Mongoose packed filesystem generation.
 #
 # When Wi-Fi HTTP provisioning is enabled, the provisioning web assets under
-# src/connectivity/wifi_provisioning/web/ are packed by the vendored Mongoose pack utility
+# src/connectivity/hq_wifi_provisioning/web/ are packed by the vendored Mongoose pack utility
 # (third_party/mongoose/test/pack.c) into a Mongoose packed_fs.c source.  The
 # generated source is placed exclusively under the build directory and enabled
 # through the MG_ENABLE_PACKED_FS macro so every target that pulls in the
@@ -49,7 +49,7 @@ if(CONFIG_HQ_WIFI_PROVISIONING)
     set(MONGOOSE_REPO_ROOT "${CMAKE_SOURCE_DIR}")
   endif()
   set(MONGOOSE_PACK_SOURCE "${MONGOOSE_REPO_ROOT}/third_party/mongoose/test/pack.c")
-  set(MONGOOSE_WEB_DIR "${MONGOOSE_REPO_ROOT}/src/connectivity/wifi_provisioning/web")
+  set(MONGOOSE_WEB_DIR "${MONGOOSE_REPO_ROOT}/src/connectivity/hq_wifi_provisioning/web")
   set(MONGOOSE_PACKED_FS_DIR "${CMAKE_BINARY_DIR}/generated/mongoose_web")
   set(MONGOOSE_PACKED_FS "${MONGOOSE_PACKED_FS_DIR}/packed_fs.c")
   set(MONGOOSE_PACK_GENERATOR "${MONGOOSE_REPO_ROOT}/cmake/packed_fs_generate.cmake")
@@ -83,20 +83,20 @@ if(ESP_PLATFORM)
 
     # mongoose.h (a public header) includes esp_ota_ops.h, esp_timer.h and the
     # mbedtls headers on ESP32 (MG_TLS_MBED), so app_update, esp_timer and
-    # mbedtls are public (REQUIRES).  osal/json/esp_partition are used only by
+    # mbedtls are public (REQUIRES).  hq_osal/json/esp_partition are used only by
     # the implementation and stay private (PRIV_REQUIRES).
     idf_component_register(SRCS "${MONGOOSE_PACKED_FS}" ${MONGOOSE_COMMON_SOURCES}
                            INCLUDE_DIRS "${CMAKE_BINARY_DIR}/config"
                                        ${MONGOOSE_PUBLIC_INCLUDES}
                                        ${MONGOOSE_PLATFORM_INCLUDES}
                            REQUIRES app_update esp_timer mbedtls
-                           PRIV_REQUIRES osal esp_partition json)
+                           PRIV_REQUIRES hq_osal esp_partition json)
     unset(_MONGOOSE_PACK_ESP_RESULT)
   else()
     idf_component_register(SRCS ${MONGOOSE_COMMON_SOURCES}
                            INCLUDE_DIRS ${MONGOOSE_PUBLIC_INCLUDES} ${MONGOOSE_PLATFORM_INCLUDES}
                            REQUIRES app_update esp_timer mbedtls
-                           PRIV_REQUIRES osal esp_partition json)
+                           PRIV_REQUIRES hq_osal esp_partition json)
   endif()
 else()
   add_library(hq_mongoose STATIC ${MONGOOSE_COMMON_SOURCES})
@@ -104,7 +104,7 @@ else()
   target_include_directories(hq_mongoose
     PUBLIC ${MONGOOSE_PUBLIC_INCLUDES}
     PRIVATE ${MONGOOSE_PLATFORM_INCLUDES}
-            ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/include
             ${MONGOOSE_OSAL_PLATFORM_INCLUDE}
             ${HQ_CJSON_INCLUDE_DIRS}
   )
@@ -120,7 +120,7 @@ else()
   if(CONFIG_HQ_WIFI_PROVISIONING)
     # Build the vendored Mongoose pack utility as a host tool and wire up a
     # build-time custom command that regenerates packed_fs.c whenever a web
-    # asset under src/connectivity/wifi_provisioning/web/ changes.
+    # asset under src/connectivity/hq_wifi_provisioning/web/ changes.
     set(MONGOOSE_PACK_TOOL "${CMAKE_CURRENT_BINARY_DIR}/mongoose_pack")
 
     add_executable(mongoose_pack "${MONGOOSE_PACK_SOURCE}")

@@ -1,5 +1,5 @@
 idf_component_register(
   SRCS main.c
   INCLUDE_DIRS .
-  REQUIRES osal wifi thingsboard hq_integration
+  REQUIRES hq_osal hq_wifi hq_thingsboard hq_integration
 )

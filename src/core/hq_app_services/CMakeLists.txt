@@ -12,7 +12,7 @@ if(ESP_PLATFORM)
   idf_component_register(
     SRCS ${HQ_APP_SERVICES_SOURCES}
     INCLUDE_DIRS ${HQ_APP_SERVICES_INCLUDE_DIRS}
-    REQUIRES osal json
+    REQUIRES hq_osal json
   )
 else()
   add_library(hq_app_services STATIC ${HQ_APP_SERVICES_SOURCES})

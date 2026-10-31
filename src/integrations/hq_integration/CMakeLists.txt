@@ -1,7 +1,7 @@
 # hq_integration — integration interface (integrations layer)
 #
 # Header-only contract component: it carries hq_integration.h and no source
-# file. The selected integration component (thingsboard today, homeassistant /
+# file. The selected integration component (hq_thingsboard today, homeassistant /
 # nodered_bridge later) implements the functions declared in the header; the
 # interface itself contains no implementation, so enabling it adds no code to
 # the image.

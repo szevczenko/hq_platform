@@ -45,7 +45,7 @@ jobs:
       - name: Setup build environment
         uses: ./.github/actions/setup-hq
 
-      # The reference "core only" image: osal, hq_storage, hq_app_services,
+      # The reference "core only" image: hq_osal, hq_storage, hq_app_services,
       # hq_hal, hq_input and hq_cmd, no connectivity stack at all. It must
       # build and pass its unit tests (which are exactly the core test set,
       # because the profile enables no other component).

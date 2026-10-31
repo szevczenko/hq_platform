@@ -62,7 +62,7 @@ config HQ_INTEGRATION_THINGSBOARD
   depends on HQ_MQTT
   help
     ThingsBoard telemetry, attributes, RPC, claim, provisioning and firmware
-    update (component src/thingsboard, symbol HQ_THINGSBOARD).
+    update (component src/integrations/hq_thingsboard, symbol HQ_THINGSBOARD).
 
 config HQ_INTEGRATION_HOMEASSISTANT
   bool "Home Assistant (MQTT discovery)"
@@ -155,17 +155,17 @@ config HQ_APP_GATE_HEARTBEAT
 
 endmenu
 
-source "src/core/osal/Kconfig"
+source "src/core/hq_osal/Kconfig"
 source "src/hal/hq_hal/Kconfig"
 source "src/core/hq_storage/Kconfig"
 source "src/core/hq_app_services/Kconfig"
 source "src/io/hq_input/Kconfig"
-source "src/connectivity/wifi/Kconfig"
+source "src/connectivity/hq_wifi/Kconfig"
 source "src/connectivity/hq_mongoose/Kconfig"
 source "src/connectivity/hq_mqtt/Kconfig"
 source "src/connectivity/hq_ota_http/Kconfig"
 source "src/connectivity/hq_net/Kconfig"
 source "src/integrations/hq_integration/Kconfig"
-source "src/integrations/thingsboard/Kconfig"
+source "src/integrations/hq_thingsboard/Kconfig"
 source "src/tools/hq_cmd/Kconfig"
-source "src/connectivity/wifi_provisioning/Kconfig"
+source "src/connectivity/hq_wifi_provisioning/Kconfig"

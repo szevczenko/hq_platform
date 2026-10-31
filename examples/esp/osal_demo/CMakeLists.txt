@@ -23,7 +23,7 @@ include(${HQ_REPO_ROOT}/cmake/modules.cmake)
 # HTTP OTA transport (hq_ota_http) is the component that requests mongoose, not
 # OSAL.
 include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
-hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS hq_osal)
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

@@ -6,9 +6,9 @@ cmake_minimum_required(VERSION 3.16)
 # README.md "Integrating into a downstream ESP-IDF application"). The repository
 # root must NOT be listed in EXTRA_COMPONENT_DIRS — only the component
 # directories are registered, and they come from the shared registry in
-# cmake/hq_components.cmake (including the ones pulled in transitively: osal via
-# wifi/thingsboard, mongoose via hq_mqtt/thingsboard, hq_integration via
-# thingsboard). No hq_platform source file is copied into this example.
+# cmake/hq_components.cmake (including the ones pulled in transitively: hq_osal via
+# hq_wifi/hq_thingsboard, hq_mongoose via hq_mqtt/hq_thingsboard, hq_integration via
+# hq_thingsboard). No hq_platform source file is copied into this example.
 
 get_filename_component(HQ_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 
@@ -29,7 +29,7 @@ include(${HQ_REPO_ROOT}/cmake/modules.cmake)
 # is compiled. The components named below are additionally requested by this
 # example; a configuration that disables one of them fails at configure time.
 include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
-hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal hq_mqtt wifi thingsboard hq_integration hq_mongoose hq_app_services)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS hq_osal hq_mqtt hq_wifi hq_thingsboard hq_integration hq_mongoose hq_app_services)
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

@@ -15,19 +15,19 @@ Kconfig (root)
 ├── platform choice: HQ_PLATFORM_{POSIX,ESP,STM32,NXP}
 ├── integration choice: HQ_INTEGRATION_{NONE,THINGSBOARD,HOMEASSISTANT,NODERED}
 ├── lifecycle gates: HQ_APP_GATE_{NETWORK,PROVISIONING,TLS,SYNC,HEARTBEAT}
-├── source "src/osal/Kconfig"
+├── source "src/core/hq_osal/Kconfig"
 ├── source "src/hal/Kconfig"
 ├── source "src/hq_storage/Kconfig"
 ├── source "src/hq_app_services/Kconfig"
 ├── source "src/hq_input/Kconfig"
-├── source "src/wifi/Kconfig"
-├── source "src/mongoose/Kconfig"
+├── source "src/connectivity/hq_wifi/Kconfig"
+├── source "src/connectivity/hq_mongoose/Kconfig"
 ├── source "src/hq_mqtt/Kconfig"
 ├── source "src/hq_ota_http/Kconfig"
 ├── source "src/hq_net/Kconfig"
-├── source "src/thingsboard/Kconfig"
-├── source "src/hq_cmd/Kconfig"
-└── source "src/wifi_provisioning/Kconfig"
+├── source "src/integrations/hq_thingsboard/Kconfig"
+├── source "src/tools/hq_cmd/Kconfig"
+└── source "src/connectivity/hq_wifi_provisioning/Kconfig"
 ```
 
 The root `Kconfig` sources every component in `src/`. Each component owns
@@ -201,22 +201,22 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 
 | Component | Symbol | Depends on | Default |
 |-----------|--------|------------|---------|
-| `src/osal` | `HQ_OSAL` | — | `y` |
+| `src/core/hq_osal` | `HQ_OSAL` | — | `y` |
 | `src/hal` | `HQ_HAL` | — | `y` |
 | `src/hq_storage` | `HQ_STORAGE` | `HQ_OSAL` | `y` |
 | `src/hq_app_services` | `HQ_APP_SERVICES` | `HQ_OSAL` | `y` |
 | `src/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |
-| `src/wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
-| `src/mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
+| `src/connectivity/hq_wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
+| `src/connectivity/hq_mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
 | `src/hq_mqtt` | `HQ_MQTT` | `HQ_OSAL`, `HQ_NET`, a backend (`HQ_MQTT_BACKEND_MONGOOSE` today) | `y` |
 | `src/hq_mqtt` (Mongoose backend) | `HQ_MQTT_BACKEND_MONGOOSE` | `HQ_MONGOOSE` | `y` |
 | `src/hq_ota_http` | `HQ_OTA_HTTP` | `HQ_OSAL`, `HQ_MONGOOSE` | `y` |
 | `src/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
 | `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
 | `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | `HQ_PLATFORM_ESP` (stub until `esp_eth` lands) | `n` |
-| `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
-| `src/hq_cmd` | `HQ_CMD` | `HQ_OSAL` (a module command is added only when the module is enabled) | `n` |
-| `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
+| `src/integrations/hq_thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
+| `src/tools/hq_cmd` | `HQ_CMD` | `HQ_OSAL` (a module command is added only when the module is enabled) | `n` |
+| `src/connectivity/hq_wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
 
 Defaults preserve the historical build: every component is enabled for the
 `posix`, `posix_minimal`, `posix_provisioning`, `esp` and `esp_provisioning`
@@ -276,7 +276,7 @@ Consequences of the closure:
 - `HQ_WIFI_PROVISIONING` depends on `HQ_NET` and `HQ_NET_WIFI`: there is no
   provisioning portal without the Wi-Fi network service.
 - The network service has no hard dependency on Wi-Fi: each backend source
-  (`src/hq_net/backends/wifi`, `src/hq_net/backends/eth`) is compiled only when
+  (`src/connectivity/hq_net/backends/wifi`, `src/connectivity/hq_net/backends/eth`) is compiled only when
   its symbol is enabled. The Wi-Fi backend carries the Wi-Fi-specific public
   types (`hq_net_wifi.h`); `hq_net.h` exposes only the backend-independent
   service API.

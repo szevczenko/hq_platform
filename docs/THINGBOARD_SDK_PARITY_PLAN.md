@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document tracks the work needed to evolve `src/thingsboard` into a
+This document tracks the work needed to evolve `src/integrations/hq_thingsboard` into a
 production-ready embedded device client comparable to the ThingsBoard Python
 device MQTT SDK. It complements
 [THINGBOARD_FIRMWARE_UPDATE_PLAN.md](THINGBOARD_FIRMWARE_UPDATE_PLAN.md), which

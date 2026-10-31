@@ -4,7 +4,7 @@
 # downward-only dependency direction (docs/MIGRATION_PLAN.md, M2 exit
 # criterion): exactly the six core components are built -
 #
-#   osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
+#   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
 #
 # and nothing else. No connectivity stack at all: no Wi-Fi component, no
 # Mongoose, no network service, no MQTT client and no broker integration
@@ -14,12 +14,12 @@
 # to the image.
 #
 # Because no module is enabled, the CLI carries the core commands (hello, fs)
-# and nothing else — the wifi/mqtt/tb commands are neither compiled nor
-# registered. defconfig/posix_no_net.defconfig is the same core platform
-# without the diagnostic tool (a production-like image).
+# and nothing else — the hq_wifi/hq_mqtt/hq_thingsboard commands are neither
+# compiled nor registered. defconfig/posix_no_net.defconfig is the same core
+# platform without the diagnostic tool (a production-like image).
 #
 # Built and tested by scripts/check_profiles.sh, which also runs the core unit
-# tests (osal, hal, app_services, platform) for this profile.
+# tests (hq_osal, hq_hal, hq_app_services, platform) for this profile.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n

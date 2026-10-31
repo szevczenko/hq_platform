@@ -33,22 +33,22 @@ via `uart_write_bytes()`. UART mode also supports input:
 
 | File | Role |
 |------|------|
-| `src/hq_cmd/Kconfig` | Configuration symbols under "Command line" (`HQ_CMD` and the `CMD_*` options) |
-| `src/hq_cmd/platforms/esp/hq_cmd_platform.c` | ESP output HAL |
-| `src/hq_cmd/platforms/posix/hq_cmd_platform.c` | POSIX output HAL |
+| `src/tools/hq_cmd/Kconfig` | Configuration symbols under "Command line" (`HQ_CMD` and the `CMD_*` options) |
+| `src/tools/hq_cmd/platforms/esp/hq_cmd_platform.c` | ESP output HAL |
+| `src/tools/hq_cmd/platforms/posix/hq_cmd_platform.c` | POSIX output HAL |
 
 ## Adding new commands
 
-A command is a provider file `src/hq_cmd/commands/hq_cmd_<name>.c` that exposes
+A command is a provider file `src/tools/hq_cmd/commands/hq_cmd_<name>.c` that exposes
 one `hq_cmd_<name>_register()` entry point, uses `hq_cmd_print()` for output and
 adds its bindings with the public `hq_cmd_register()` API (`hq_cmd_binding_t`):
 
 * a command that needs the platform core (OSAL) only is a *core* command: add
   the file to `CMD_COMMAND_SOURCES` and call its entry point from
-  `hq_cmd_register_builtin_commands()` in `src/hq_cmd/hq_cmd_registry.c`;
-* a command that drives a module (`wifi`, `mqtt`, `tb`, ...) is a *module*
+  `hq_cmd_register_builtin_commands()` in `src/tools/hq_cmd/hq_cmd_registry.c`;
+* a command that drives a module (`hq_wifi`, `hq_mqtt`, `hq_thingsboard`, ...) is a *module*
   command: add both the source file and the module dependency to the matching
-  `if(CONFIG_HQ_<MODULE>)` block of `src/hq_cmd/CMakeLists.txt`, and guard the
+  `if(CONFIG_HQ_<MODULE>)` block of `src/tools/hq_cmd/CMakeLists.txt`, and guard the
   call in `hq_cmd_registry.c` with the same symbol.
 
 The result is configuration driven: a module command exists in an image

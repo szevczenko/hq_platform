@@ -66,7 +66,7 @@ python3 scripts/validate_config.py Kconfig defconfig/posix.defconfig
 ```
 
 **Output:**
-- Built libraries: `build_posix/src/osal/libhq_osal.a`, `build_posix/src/mongoose/libhq_mongoose.a`
+- Built libraries: `build_posix/src/hq_osal/libhq_osal.a`, `build_posix/src/hq_mongoose/libhq_mongoose.a`
 - Test executable: `build_posix/tests/osal_tests`
 
 **Run tests:**

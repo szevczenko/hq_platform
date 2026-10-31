@@ -5,7 +5,7 @@ adds two build-system contracts:
 
 * ``defconfig/posix_core_only.defconfig`` and
   ``defconfig/esp_core_only.defconfig`` contain the platform core only —
-  ``osal``, ``hq_storage``, ``hq_app_services``, ``hq_hal``, ``hq_input`` —
+  ``hq_osal``, ``hq_storage``, ``hq_app_services``, ``hq_hal``, ``hq_input`` —
   plus the diagnostic CLI ``hq_cmd``, and no connectivity component at all;
 * ``tools/check_deps.py`` runs in blocking mode (``--strict``) in
   ``scripts/check_profiles.sh`` and in CI, so the layer matrix in
@@ -35,7 +35,7 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build.yml"
 
 #: The six components a core-only image ships, symbol -> component name.
 CORE_COMPONENTS = {
-    "HQ_OSAL": "osal",
+    "HQ_OSAL": "hq_osal",
     "HQ_STORAGE": "hq_storage",
     "HQ_APP_SERVICES": "hq_app_services",
     "HQ_HAL": "hq_hal",
@@ -120,7 +120,7 @@ def test_core_only_profile_exists(profile: str) -> None:
 
 @pytest.mark.parametrize("profile", CORE_ONLY_PROFILES)
 def test_core_only_profile_enables_the_six_core_components(profile: str) -> None:
-    """osal, hq_storage, hq_app_services, hq_hal, hq_input and hq_cmd."""
+    """hq_osal, hq_storage, hq_app_services, hq_hal, hq_input and hq_cmd."""
 
     tree = load_profile(profile)
 

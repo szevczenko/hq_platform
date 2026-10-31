@@ -6,7 +6,7 @@
 # code is deliberately excluded:
 #   - third_party/ (not under src/, but listed for clarity),
 #   - src/connectivity/hq_mongoose/mongoose.c and src/connectivity/hq_mongoose/mongoose.h (upstream Mongoose),
-#   - src/core/osal/esp/littlefs_impl/ (upstream littlefs VFS adapter),
+#   - src/core/hq_osal/esp/littlefs_impl/ (upstream littlefs VFS adapter),
 #   - tests/unity (not under src/, but listed for clarity).
 #
 # Usage:
@@ -59,7 +59,7 @@ done < <(
     find "$PROJECT_DIR/src" -type f \( -name '*.c' -o -name '*.h' \) \
         ! -path "$PROJECT_DIR/src/connectivity/hq_mongoose/mongoose.c" \
         ! -path "$PROJECT_DIR/src/connectivity/hq_mongoose/mongoose.h" \
-        ! -path "$PROJECT_DIR/src/core/osal/esp/littlefs_impl/*" \
+        ! -path "$PROJECT_DIR/src/core/hq_osal/esp/littlefs_impl/*" \
         -print0 | sort -z
 )
 

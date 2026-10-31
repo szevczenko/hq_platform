@@ -4,7 +4,7 @@
 # the downward-only dependency direction (docs/MIGRATION_PLAN.md, M2 exit
 # criterion): exactly the six core components are built -
 #
-#   osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
+#   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
 #
 # and nothing else. No Wi-Fi component, no Mongoose, no network service, no
 # MQTT client and no broker integration (HQ_INTEGRATION_NONE). The only other
@@ -13,7 +13,8 @@
 # hq_integration.h and adds neither code nor a dependency to the image.
 #
 # Because no module is enabled, hq_cmd carries the core commands (hello, fs)
-# only - the wifi/mqtt/tb commands are neither compiled nor registered.
+# only - the hq_wifi/hq_mqtt/hq_thingsboard commands are neither compiled nor
+# registered.
 #
 # Built by scripts/check_profiles.sh when ESP-IDF is available (IDF_PATH).
 

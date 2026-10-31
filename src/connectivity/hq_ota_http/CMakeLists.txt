@@ -4,14 +4,14 @@ set(OTA_HTTP_PUBLIC_INCLUDES
 )
 
 # The HTTP transport is the only part of the OTA feature that needs Mongoose.
-# osal is the public dependency (the public header exposes the OSAL OTA
+# hq_osal is the public dependency (the public header exposes the OSAL OTA
 # descriptor and status types); mongoose is used by the implementation only, so
 # it stays private and a consumer never sees mongoose.h through this component.
 if(ESP_PLATFORM)
   idf_component_register(
     SRCS "hq_ota_http.c"
     INCLUDE_DIRS ${OTA_HTTP_PUBLIC_INCLUDES}
-    REQUIRES osal
+    REQUIRES hq_osal
     PRIV_REQUIRES hq_mongoose
   )
 else()

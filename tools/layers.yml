@@ -8,13 +8,14 @@
 #   docs/MIGRATION_PLAN.md, section 3 (docelowa struktura repo)
 #   c4_model/documentation/04-hq-platform-repo-layout.md, section 4
 #
-# `components` maps a component (the ESP-IDF component name; the POSIX `hq_`
-# prefix is accepted as an alias) to its layer.  Components that are not
-# listed are reported as warnings so the matrix stays in sync with the tree.
+# `components` maps a component (the ESP-IDF component name, which is the
+# directory basename and carries the `hq_` prefix in both build branches) to
+# its layer.  Components that are not listed are reported as warnings so the
+# matrix stays in sync with the tree.
 version: 1
 
 layers:
-  # core           - osal, storage, app services: no dependencies on other layers
+  # core           - hq_osal, storage, app services: no dependencies on other layers
   core: {allowed: []}
   # hal            - hardware abstraction on top of core only
   hal: {allowed: [core]}
@@ -26,7 +27,7 @@ layers:
   connectivity: {allowed: [core, hal]}
   # fieldbus       - can, canopen, j1939, isobus; core + hal
   fieldbus: {allowed: [core, hal]}
-  # integrations   - thingsboard, homeassistant, nodered_bridge
+  # integrations   - hq_thingsboard, homeassistant, nodered_bridge
   integrations: {allowed: [core, domain, connectivity, fieldbus]}
   # tools          - diagnostic/developer tooling. A tool sits at the top of
   #                  the stack: it may inspect every layer below it (hq_cmd
@@ -37,7 +38,7 @@ layers:
 
 components:
   # core
-  osal: core
+  hq_osal: core
   hq_storage: core
   hq_app_services: core
   # hal
@@ -50,12 +51,12 @@ components:
   # connectivity
   hq_net: connectivity
   hq_mqtt: connectivity
-  wifi: connectivity
-  wifi_provisioning: connectivity
+  hq_wifi: connectivity
+  hq_wifi_provisioning: connectivity
   hq_mongoose: connectivity
   hq_ota_http: connectivity
   # integrations
   hq_integration: integrations
-  thingsboard: integrations
+  hq_thingsboard: integrations
   # tools
   hq_cmd: tools

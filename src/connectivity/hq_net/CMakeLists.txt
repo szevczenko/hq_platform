@@ -24,11 +24,11 @@ set(HQ_NET_BACKEND_LIBRARIES "")
 # ESP-IDF evaluates a component CMakeLists.txt twice: once in a separate
 # CMake script while expanding the component requirements, before the
 # generated Kconfig variables are loaded, and once for the real configuration.
-# The Wi-Fi source and its `wifi` requirement must already be declared in the
+# The Wi-Fi source and its `hq_wifi` requirement must already be declared in the
 # first pass, otherwise the real pass adds the source without the include path
 # of the Wi-Fi component. cmake/configure.cmake exports the generated fragment
 # path in HQ_CONFIG_CMAKE so the early pass reads the same Kconfig symbols; a
-# Wi-Fi-less ESP image therefore never asks for the wifi component, not even
+# Wi-Fi-less ESP image therefore never asks for the hq_wifi component, not even
 # during the requirements expansion.
 if(NOT DEFINED CONFIG_HQ_NET_WIFI AND DEFINED ENV{HQ_CONFIG_CMAKE})
   include("$ENV{HQ_CONFIG_CMAKE}")
@@ -38,7 +38,7 @@ if(CONFIG_HQ_NET_WIFI)
   list(APPEND HQ_NET_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/backends/wifi/hq_net_backend_wifi.c
   )
-  list(APPEND HQ_NET_BACKEND_REQUIRES wifi)
+  list(APPEND HQ_NET_BACKEND_REQUIRES hq_wifi)
   list(APPEND HQ_NET_BACKEND_LIBRARIES hq_wifi)
 endif()
 
@@ -64,7 +64,7 @@ if(ESP_PLATFORM)
     SRCS ${HQ_NET_SOURCES}
     INCLUDE_DIRS ${HQ_NET_PUBLIC_INCLUDES}
     PRIV_INCLUDE_DIRS ${HQ_NET_PRIVATE_INCLUDES}
-    REQUIRES osal
+    REQUIRES hq_osal
     PRIV_REQUIRES ${HQ_NET_BACKEND_REQUIRES}
   )
 else()

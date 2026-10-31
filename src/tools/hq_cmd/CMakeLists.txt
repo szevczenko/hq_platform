@@ -7,8 +7,8 @@ get_filename_component(HQ_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUT
 
 set(CMD_EMBEDDED_CLI_DIR ${CMAKE_CURRENT_LIST_DIR}/../../../third_party/embedded-cli)
 set(CMD_LITTLEFS_DIR ${HQ_REPO_ROOT}/third_party/littlefs)
-set(CMD_OSAL_POSIX_DIR ${HQ_REPO_ROOT}/src/core/osal/posix)
-set(CMD_OSAL_ESP_DIR ${HQ_REPO_ROOT}/src/core/osal/esp)
+set(CMD_OSAL_POSIX_DIR ${HQ_REPO_ROOT}/src/core/hq_osal/posix)
+set(CMD_OSAL_ESP_DIR ${HQ_REPO_ROOT}/src/core/hq_osal/esp)
 
 set(CMD_PRIVATE_INCLUDES
   ${CMD_EMBEDDED_CLI_DIR}/lib/include
@@ -66,13 +66,13 @@ if(NOT DEFINED CONFIG_HQ_CMD AND DEFINED ENV{HQ_CONFIG_CMAKE})
   include("$ENV{HQ_CONFIG_CMAKE}")
 endif()
 
-set(CMD_DEPENDENCIES osal)
+set(CMD_DEPENDENCIES hq_osal)
 
 if(CONFIG_HQ_WIFI)
   list(APPEND CMD_COMMAND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/commands/hq_cmd_wifi.c
   )
-  list(APPEND CMD_DEPENDENCIES wifi)
+  list(APPEND CMD_DEPENDENCIES hq_wifi)
 endif()
 
 if(CONFIG_HQ_MQTT)
@@ -88,7 +88,7 @@ if(CONFIG_HQ_THINGSBOARD)
   )
   # The command provider speaks the integration-neutral API (hq_integration);
   # the selected integration component provides its implementation.
-  list(APPEND CMD_DEPENDENCIES thingsboard hq_integration)
+  list(APPEND CMD_DEPENDENCIES hq_thingsboard hq_integration)
 endif()
 
 if(CONFIG_CMD_ESP_OUTPUT_UART)

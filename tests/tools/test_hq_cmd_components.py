@@ -4,8 +4,8 @@
 contract:
 
 * the component is optional (``HQ_CMD``, disabled by default);
-* it has no hard dependency on a module (``wifi``, ``mongoose``,
-  ``thingsboard``): every module command is compiled *and* registered only when
+* it has no hard dependency on a module (``hq_wifi``, ``hq_mongoose``,
+  ``hq_thingsboard``): every module command is compiled *and* registered only when
   the module is enabled in the configuration, so the command set of an image
   follows the defconfig;
 * nothing depends on the tool: the component graph stays acyclic, which
@@ -35,9 +35,9 @@ DEFCONFIG_DIR = REPO_ROOT / "defconfig"
 
 #: Module command -> the Kconfig symbol that owns it.
 MODULE_COMMANDS = {
-    "wifi": "HQ_WIFI",
+    "hq_wifi": "HQ_WIFI",
     "hq_mqtt": "HQ_MQTT",
-    "thingsboard": "HQ_THINGSBOARD",
+    "hq_thingsboard": "HQ_THINGSBOARD",
 }
 
 #: Commands that only use the platform core and are always compiled in.
@@ -155,7 +155,7 @@ def test_core_commands_are_unconditional() -> None:
 
     # The only unconditional dependency is the platform core; every module
     # dependency is added inside its own Kconfig gate.
-    assert "set(CMD_DEPENDENCIES osal)" in text
+    assert "set(CMD_DEPENDENCIES hq_osal)" in text
     appended = occurrences(HQ_CMD_CMAKE, "list(APPEND CMD_DEPENDENCIES")
     assert appended, "no module dependency is added"
     assert all(conditions for conditions in appended), (
@@ -173,9 +173,9 @@ def test_module_provider_is_registered_under_its_symbol(module: str, symbol: str
     """The registry calls a module provider only inside its own #if block."""
 
     register_function = {
-        "wifi": "hq_cmd_wifi_register",
+        "hq_wifi": "hq_cmd_wifi_register",
         "hq_mqtt": "hq_cmd_mqtt_register",
-        "thingsboard": "hq_cmd_tb_register",
+        "hq_thingsboard": "hq_cmd_tb_register",
     }[module]
 
     lines = HQ_CMD_REGISTRY.read_text(encoding="utf-8").splitlines()

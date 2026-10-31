@@ -3,11 +3,13 @@
 ## 1. Scope and naming
 
 - Main project name: **hq_platform**.
-- `osal` is **not** the main project. It is one component under `src/`.
+- `hq_osal` is **not** the main project. It is one component under `src/`.
+- Every component name carries the `hq_` prefix (see Section 16).
 - Build tool: CMake (minimum version **3.16**).
 - C language standard: **C99** (`-std=c99`).
 - Use file name `CMakeLists.txt` (not `CMakeFile.txt`).
-- Static library naming convention: `hq_<component>` (e.g., `hq_osal`).
+- Static library naming convention: `hq_<component>` — identical to the
+  component name (e.g. `hq_osal`, `hq_wifi`, `hq_thingsboard`).
 
 ## 2. Target directory structure
 
@@ -24,13 +26,15 @@ hq_platform/
 │  └─ hq_components.cmake      # single source of truth for the component list
 ├─ src/
 │  ├─ CMakeLists.txt
-│  ├─ osal/
-│  │  ├─ CMakeLists.txt
-│  │  ├─ include/
-│  │  ├─ common/
-│  │  ├─ posix/
-│  │  └─ esp/
-│  └─ <other_components>/
+│  ├─ core/
+│  │  └─ hq_osal/
+│  │     ├─ CMakeLists.txt
+│  │     ├─ Kconfig
+│  │     ├─ include/
+│  │     ├─ common/
+│  │     ├─ posix/
+│  │     └─ esp/
+│  └─ <layer>/<hq_component>/
 │     ├─ CMakeLists.txt
 │     └─ ...
 ├─ tests/
@@ -101,10 +105,12 @@ Keep this contract identical across all components to avoid build drift.
 ## 6. Component policy (src)
 
 - Each component in `src/` builds as a static library.
-- `osal` implementation split:
-  - `src/osal/` for platform-independent code
-  - `src/osal/posix/` for POSIX backend
-  - `src/osal/esp/` for ESP backend
+- The component name (ESP-IDF component name == POSIX library target) is the
+  directory basename and always carries the `hq_` prefix.
+- `hq_osal` implementation split:
+  - `src/core/hq_osal/` for platform-independent code
+  - `src/core/hq_osal/posix/` for POSIX backend
+  - `src/core/hq_osal/esp/` for ESP backend
 - Only the selected backend sources are compiled.
 
 ## 7. Header visibility and dependencies
@@ -196,7 +202,7 @@ Rules:
 
 1. Using global include/compile flags instead of target-based properties.
 2. Wrong `PUBLIC`/`PRIVATE` causing missing transitive includes.
-3. Compiling both `src/osal/posix/*` and `src/osal/esp/*` in one build.
+3. Compiling both `src/core/hq_osal/posix/*` and `src/core/hq_osal/esp/*` in one build.
 4. Relative include paths that break when called from subdirectories.
 5. Silent fallback when platform is unset (must be fatal at configure time).
 
@@ -254,10 +260,10 @@ component list. Every component is declared exactly once, together with the
 Kconfig symbol that enables it:
 
 ```cmake
-hq_register_component(osal              DIR src/osal              SYMBOL HQ_OSAL)
-hq_register_component(hq_hal            DIR src/hal ESP_DIR src/hal/hq_hal SYMBOL HQ_HAL)
-hq_register_component(wifi              DIR src/wifi              SYMBOL HQ_WIFI)
-hq_register_component(wifi_provisioning DIR src/wifi_provisioning SYMBOL HQ_WIFI_PROVISIONING)
+hq_register_component(hq_osal             DIR src/core/hq_osal              SYMBOL HQ_OSAL)
+hq_register_component(hq_hal              DIR src/hal/hq_hal                SYMBOL HQ_HAL)
+hq_register_component(hq_wifi             DIR src/connectivity/hq_wifi     SYMBOL HQ_WIFI)
+hq_register_component(hq_wifi_provisioning DIR src/connectivity/hq_wifi_provisioning SYMBOL HQ_WIFI_PROVISIONING)
 ```
 
 Arguments:
@@ -292,7 +298,7 @@ Consequences:
 
    ```cmake
    include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
-   hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal mongoose wifi wifi_provisioning)
+   hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS hq_osal hq_mongoose hq_wifi hq_wifi_provisioning)
    set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
    ```
 
@@ -308,8 +314,8 @@ Consequences:
    verifiable without inspecting the build tree:
 
    ```text
-   -- Components enabled:  osal;hq_hal;hq_storage;hq_app_services;hq_input;wifi;mongoose;hq_mqtt;hq_ota_http;hq_net;thingsboard;cmd
-   -- Components disabled: wifi_provisioning
+   -- Components enabled:  hq_osal;hq_hal;hq_storage;hq_app_services;hq_input;hq_wifi;hq_mongoose;hq_mqtt;hq_ota_http;hq_net;hq_thingsboard;hq_cmd
+   -- Components disabled: hq_wifi_provisioning
    ```
 
 6. Consumers of a disabled component follow the same gate: the ThingsBoard
@@ -386,15 +392,15 @@ POSIX: configure a defconfig with `CONFIG_HQ_INTEGRATION_NONE=y` (the
 `HQ_INTEGRATION` choice disables the ThingsBoard component) and
 `# CONFIG_HQ_WIFI_PROVISIONING is not set`, then compare the target lists.
 `HQ_CMD` no longer depends on any module: the CLI keeps building, and only the
-commands of the disabled modules (`wifi`, `mqtt`, `tb`) leave the image (see
+commands of the disabled modules (`hq_wifi`, `hq_mqtt`, `hq_thingsboard`) leave the image (see
 `docs/HQ_CMD.md`):
 
 ```bash
 cmake -B build_notb -DHQ_DEFCONFIG=<that defconfig> -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON
 cmake --build build_notb
 cmake --build build_notb --target help | sort > targets_notb.txt
-ls build_notb/src        # no thingsboard/, no wifi_provisioning/
-grep -r "/src/thingsboard/\|/src/wifi_provisioning/" build_notb --include=build.make   # no match
+ls build_notb/src        # no hq_thingsboard/, no hq_wifi_provisioning/
+grep -r "/hq_thingsboard/\|/hq_wifi_provisioning/" build_notb --include=build.make   # no match
 ```
 
 The target list difference against the full `posix` profile contains exactly
@@ -405,10 +411,80 @@ the ThingsBoard and provisioning artefacts (`hq_thingsboard`,
 ESP-IDF: the same defconfig change is enough. Measured on an ESP example
 project that requests every enabled component (`hq_components_esp_dirs()` with
 no `COMPONENTS`): the configure log reports
-`-- Components disabled: thingsboard;cmd;wifi_provisioning`, and the generated
-`build.ninja` contains no reference to `hq_platform/src/thingsboard` or
-`hq_platform/src/wifi_provisioning` — only the enabled component directories.
-When checking a component by name, use the component *path*: `wifi_provisioning`
-also names a framework component shipped with ESP-IDF
-(`$IDF_PATH/components/wifi_provisioning`), which is what remains in the build
-when the hq_platform component of that name is disabled.
+`-- Components disabled: hq_thingsboard;hq_cmd;hq_wifi_provisioning`, and the
+generated `build.ninja` contains no reference to
+`hq_platform/src/integrations/hq_thingsboard` or
+`hq_platform/src/connectivity/hq_wifi_provisioning` — only the enabled
+component directories.
+Because every hq_platform component carries the `hq_` prefix (Section 16), a
+component name never collides with a framework component any more: before the
+rename, `wifi_provisioning` also named a component shipped with ESP-IDF
+(`$IDF_PATH/components/wifi_provisioning`), so a *name* lookup could not tell
+the two apart and the check had to compare component paths.
+
+## 16. Component naming (`hq_` prefix)
+
+Every component of this repository carries the `hq_` prefix, and the prefix is
+the *component* name, not only the POSIX target name. One name is used
+everywhere:
+
+| Where | Value |
+| ----- | ----- |
+| component directory | `src/<layer>/<name>` (basename == component name) |
+| ESP-IDF component name | `<name>` (derived from the directory basename) |
+| POSIX library target | `<name>` (`add_library(<name> STATIC ...)`) |
+| POSIX `target_link_libraries` | `<name>` |
+| `REQUIRES` / `PRIV_REQUIRES` | `<name>` |
+| `tools/layers.yml`, `tools/check_deps.py` | `<name>` |
+| Kconfig symbol (unchanged) | `HQ_<NAME>` |
+
+### 16.1 Rename (migration stage M3)
+
+| Before | After |
+| ------ | ----- |
+| `osal` (`src/osal`) | `hq_osal` (`src/core/hq_osal`) |
+| `wifi` (`src/wifi`) | `hq_wifi` (`src/connectivity/hq_wifi`) |
+| `wifi_provisioning` (`src/wifi_provisioning`) | `hq_wifi_provisioning` (`src/connectivity/hq_wifi_provisioning`) |
+| `thingsboard` (`src/thingsboard`) | `hq_thingsboard` (`src/integrations/hq_thingsboard`) |
+| `mongoose` | already `hq_mongoose` — unchanged |
+| `cmd` | already `hq_cmd` (done in an earlier stage) |
+
+The directory part of the table is the layer layout of the target
+architecture (`docs/MIGRATION_PLAN.md` section 3) applied in the same stage.
+
+The Kconfig symbols are **not** renamed: `HQ_OSAL`, `HQ_WIFI`,
+`HQ_WIFI_PROVISIONING` and `HQ_THINGSBOARD` stay as they are (they are
+configuration API, not component names), and `defconfig/` files are therefore
+untouched apart from comments.
+
+Public header file names are unchanged: no header is renamed, so no `#include`
+directive changes. `hq_osal` publishes `osal_*.h`, `hq_wifi` publishes
+`wifi_*.h`, `hq_thingsboard` publishes `tb_*.h`; the include directories are
+unchanged (a component's `include/` or its root directory), only the component
+that owns them is renamed.
+
+### 16.2 Decisions and risk assessment
+
+Each rename was checked against the components shipped with ESP-IDF
+(`$IDF_PATH/components`) and against the component registry:
+
+* `osal` — no framework component of that name. Renamed.
+* `wifi` — no framework component of that name (`esp_wifi` is the framework
+  one). Renamed.
+* `thingsboard` — no framework component of that name. Renamed.
+* `wifi_provisioning` — **collides** with `$IDF_PATH/components/wifi_provisioning`.
+  So far the hq_platform component of that name shadowed the framework one,
+  which is why Section 15.3 had to identify components by path instead of by
+  name. The rename removes the collision, so this is the *low-risk* direction,
+  not a reason to keep the old name. Renamed.
+* `mongoose` — already carries the prefix. Unchanged.
+* `hq_hal` — already carries the prefix (`src/hal/hq_hal`); see Section 15.1
+  for why it must not be `hal`. Unchanged.
+
+No component kept a prefix-less name, so no exception has to be recorded here.
+Since the project has no products and no releases, no alias, shim or
+deprecation path is provided for the old names: no build description, script,
+test or documentation of the current tree uses them any more. The only file
+that still shows them is `docs/MIGRATION_BASELINE.md`, a snapshot of the
+measurements taken before the migration started, which is kept unchanged as a
+historical record.
