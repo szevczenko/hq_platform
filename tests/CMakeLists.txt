@@ -1028,6 +1028,11 @@ if(NOT ESP_PLATFORM)
   endif()
 
   # ---- ThingsBoard client tests (uses mock MQTT) ----
+  # The ThingsBoard integration is an optional component (CONFIG_HQ_THINGSBOARD).
+  # Its test targets compile the component sources directly, so they follow the
+  # same Kconfig gate: a configuration that disables the component builds no
+  # ThingsBoard test binary at all.
+  if(CONFIG_HQ_THINGSBOARD)
   set(TB_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard)
   set(TB_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/thingsboard)
 
@@ -1153,6 +1158,7 @@ if(NOT ESP_PLATFORM)
   )
 
   message(STATUS "Tests: Building ThingsBoard TLS integration test (tb_tls_integration_tests)")
+  endif() # CONFIG_HQ_THINGSBOARD
 
   # ---- Python tooling tests (tools/check_deps.py) ----
   # The dependency checker only needs the standard library and PyYAML; its

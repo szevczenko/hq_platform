@@ -20,7 +20,8 @@ hq_platform/
 │  └─ esp.defconfig
 ├─ cmake/
 │  ├─ posix.cmake
-│  └─ esp.cmake
+│  ├─ esp.cmake
+│  └─ hq_components.cmake      # single source of truth for the component list
 ├─ src/
 │  ├─ CMakeLists.txt
 │  ├─ osal/
@@ -68,6 +69,17 @@ Top-level responsibilities:
    - always: `src/`
    - optional: `tests/`, `examples/` using options
 6. Define top-level integration target if needed (for host app or aggregate link).
+
+Rules:
+
+- The Kconfig configuration (`cmake/configure.cmake` + the generated
+  `hq_config.cmake`) is loaded **before** any configuration-dependent logic:
+  platform validation, component registration and the ESP-IDF component list
+  all read it.
+- The component list is never written in this file. It is declared once in
+  `cmake/hq_components.cmake` (§15). Under ESP-IDF the root project derives
+  `EXTRA_COMPONENT_DIRS` from that registry
+  (`hq_components_esp_dirs()`); nothing else is added to it.
 
 Recommended root options:
 
@@ -232,3 +244,167 @@ Examples:
 - `osal_task.h` → `OSAL_TASK_H`
 - `osal_common_type.h` → `OSAL_COMMON_TYPE_H`
 - `osal_impl_task.h` → `OSAL_IMPL_TASK_H`
+
+## 15. Component selection (Kconfig-gated registration)
+
+### 15.1 Mechanism
+
+`cmake/hq_components.cmake` is the **single source of truth** for the
+component list. Every component is declared exactly once, together with the
+Kconfig symbol that enables it:
+
+```cmake
+hq_register_component(osal              DIR src/osal              SYMBOL HQ_OSAL)
+hq_register_component(hq_hal            DIR src/hal ESP_DIR src/hal/hq_hal SYMBOL HQ_HAL)
+hq_register_component(wifi              DIR src/wifi              SYMBOL HQ_WIFI)
+hq_register_component(wifi_provisioning DIR src/wifi_provisioning SYMBOL HQ_WIFI_PROVISIONING)
+```
+
+Arguments:
+
+- `DIR` — component directory for the host/POSIX tree (repository-root
+  relative).
+- `ESP_DIR` — ESP-IDF entry directory, declared only when the ESP component
+  name differs from the host directory name (`src/hal/hq_hal` exists because
+  ESP-IDF derives the component name from the directory basename and a
+  `src/hal` component would shadow the framework `hal` component).
+- `SYMBOL` — the Kconfig symbol that enables the component.
+
+The gate is evaluated from the generated configuration: a component is
+registered only when `CONFIG_<SYMBOL>` is `ON` in the `hq_config.cmake`
+fragment produced by `cmake/configure.cmake`. A disabled component is absent
+from the build on every target:
+
+| Target | What "register" means | Disabled component |
+| ------ | --------------------- | ------------------ |
+| Host/POSIX (`src/CMakeLists.txt`) | `hq_register_component()` calls `add_subdirectory()` immediately | the subdirectory is never added: no target, no source file, no include path |
+| ESP-IDF (root project and every example) | `hq_components_esp_dirs()` returns the enabled component directories, the project uses them as `EXTRA_COMPONENT_DIRS` | the directory is never offered to ESP-IDF, so the component's `CMakeLists.txt` (and its `idf_component_register()`) is never executed |
+
+Consequences:
+
+1. `src/CMakeLists.txt` contains **no** component list — it only includes
+   `cmake/hq_components.cmake`.
+2. `EXTRA_COMPONENT_DIRS` is derived from the same registry, so the POSIX tree
+   and the ESP-IDF tree are driven by one list; no component directory string
+   is repeated anywhere else in the repository.
+3. An ESP-IDF project that needs only part of the platform names the
+   *components* it uses instead of directories:
+
+   ```cmake
+   include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
+   hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal mongoose wifi wifi_provisioning)
+   set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
+   ```
+
+   The names are resolved through the registry, so directories stay in one
+   place, and naming a component that the current configuration disables is a
+   fatal configure error (the requesting project cannot work without it).
+4. Order of includes is mandatory: `cmake/configure.cmake` and the generated
+   `hq_config.cmake` must be included **before** `cmake/hq_components.cmake`.
+   A missing configuration, a duplicate component declaration, or a component
+   gated by a symbol that does not exist in the Kconfig tree aborts the
+   configure step with a `FATAL_ERROR`.
+5. The configure log lists the resulting component set, so the selection is
+   verifiable without inspecting the build tree:
+
+   ```text
+   -- Components enabled:  osal;hq_hal;hq_storage;hq_app_services;hq_input;wifi;mongoose;hq_net;thingsboard;cmd
+   -- Components disabled: wifi_provisioning
+   ```
+
+6. Consumers of a disabled component follow the same gate: the ThingsBoard
+   test targets and the `examples/posix` demos (`osal_demo`, `cmd_demo`,
+   `iot_device_template`, `mqtt_demo`, `thingboard_*`, `wifi_provisioning_demo`)
+   are each wrapped in the symbol of the component they exercise, and every
+   ESP example requests its components explicitly through the registry.
+
+### 15.2 ESP-IDF: "skip" versus "empty registration" (experimental result)
+
+ESP-IDF component discovery runs **before** the framework configuration pass,
+so a component directory cannot decide on its own whether it should exist. Two
+candidate methods were evaluated on ESP-IDF v5.5:
+
+**A. Register the component as empty** — keep the directory in
+`EXTRA_COMPONENT_DIRS` and call `idf_component_register()` without sources
+when the symbol is disabled. Measured behaviour:
+
+- `idf_component_register()` without `SRCS` is accepted: ESP-IDF creates an
+  `INTERFACE` library (`COMPONENT_TYPE CONFIG_ONLY`) and compiles no object
+  file — verified with a scratch component that had a `.c` file in its
+  directory: the file was not compiled, only an empty component directory was
+  created under `build/esp-idf/<component>`.
+- However, the obvious way to gate it —
+
+  ```cmake
+  if(CONFIG_HQ_X)
+    idf_component_register(SRCS ... REQUIRES ...)
+  else()
+    idf_component_register()
+  endif()
+  ```
+
+  is **broken**, and it breaks the *enabled* case. ESP-IDF collects
+  `REQUIRES`/`PRIV_REQUIRES` in an early expansion pass that runs each
+  component's `CMakeLists.txt` in a separate CMake script instance
+  (`tools/cmake/scripts/component_get_requirements.cmake`). Project-level
+  variables such as the generated `CONFIG_*` values do not exist in that
+  instance, so the gate always takes the `else()` branch there: the component
+  is recorded with **no** requirements, while the build pass then registers the
+  real sources. The resulting build fails with
+
+  ```text
+  Compilation failed because gated_comp.h (in "gated_comp" component) includes
+  driver/gpio.h, provided by esp_driver_gpio component(s).
+  However, esp_driver_gpio component(s) is not in the requirements list of "gated_comp".
+  ```
+
+  Making method A work would require every component's `CMakeLists.txt` to gate
+  only `SRCS` (never `REQUIRES`/`PRIV_REQUIRES`/`INCLUDE_DIRS`) — one more
+  duplicated gate per component, with a silent failure mode when a gate is
+  forgotten.
+
+**B. Skip the component** — the directory of a disabled component is not
+placed in `EXTRA_COMPONENT_DIRS`, so ESP-IDF never reads its
+`CMakeLists.txt`. Measured behaviour: the component has no CMakeLists run, no
+target, no sources, and does not appear in the ESP-IDF component list
+(`-- Components: ...`); builds of `examples/esp/wifi_provisioning_demo`
+(provisioning enabled) and of the skipped-component configurations are
+unaffected.
+
+**Chosen method: B (skip).** A single gate in `cmake/hq_components.cmake`
+covers both build trees, the disabled component disappears completely (source
+files *and* target, which is what the component checklist asks for), and no
+component `CMakeLists.txt` needs its own gate. The requirement that an enabled
+component may only reference enabled components is guaranteed by the Kconfig
+`depends on` graph; a violation is reported at configure time by ESP-IDF
+(`Failed to resolve component '...'`) or by the registry itself, never at link
+time.
+
+### 15.3 Verification
+
+POSIX: configure a defconfig with `# CONFIG_HQ_THINGSBOARD is not set` and
+`# CONFIG_HQ_WIFI_PROVISIONING is not set`, then compare the target lists:
+
+```bash
+cmake -B build_notb -DHQ_DEFCONFIG=<that defconfig> -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON
+cmake --build build_notb
+cmake --build build_notb --target help | sort > targets_notb.txt
+ls build_notb/src        # no thingsboard/, no wifi_provisioning/
+grep -r "/src/thingsboard/\|/src/wifi_provisioning/" build_notb --include=build.make   # no match
+```
+
+The target list difference against the full `posix` profile contains exactly
+the ThingsBoard and provisioning artefacts (`hq_thingsboard`,
+`hq_wifi_provisioning`, `tb_tests`, `tb_*_integration_tests`,
+`thingboard_*_demo`, `wifi_*_tests`, `wifi_provisioning_demo`, …).
+
+ESP-IDF: the same defconfig change is enough. Measured on an ESP example
+project that requests every enabled component (`hq_components_esp_dirs()` with
+no `COMPONENTS`): the configure log reports
+`-- Components disabled: thingsboard;cmd;wifi_provisioning`, and the generated
+`build.ninja` contains no reference to `hq_platform/src/thingsboard` or
+`hq_platform/src/wifi_provisioning` — only the enabled component directories.
+When checking a component by name, use the component *path*: `wifi_provisioning`
+also names a framework component shipped with ESP-IDF
+(`$IDF_PATH/components/wifi_provisioning`), which is what remains in the build
+when the hq_platform component of that name is disabled.

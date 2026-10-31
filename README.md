@@ -128,8 +128,8 @@ my_app/
 ```
 
 Whatever location is chosen, the same path must be used for `HQ_REPO_ROOT` and
-in the `EXTRA_COMPONENT_DIRS` list (see below), and only the `src/*` component
-directories are listed there — never the repository root.
+for the component registry (see `cmake/hq_components.cmake` below), and only the
+`src/*` component directories are registered — never the repository root.
 
 ### Expected directory layout: Git submodule
 
@@ -162,28 +162,44 @@ my_app/
 
 ### Component discovery via `EXTRA_COMPONENT_DIRS`
 
-Because the components live under `src/`, list every hq_platform component
-the application needs — including transitive ones — explicitly. ESP-IDF only
-scans the directories listed in `EXTRA_COMPONENT_DIRS`, so a component that is
-pulled in transitively (for example `osal` via `mongoose` or `wifi`) still has
-to be listed there, exactly as the in-tree examples do:
+The component directories are not maintained by hand: `cmake/hq_components.cmake`
+is the single registry of hq_platform components (name -> directory -> Kconfig
+symbol). Use it to fill `EXTRA_COMPONENT_DIRS`, naming the components the
+application needs — including the ones pulled in transitively (for example
+`osal` via `mongoose` or `wifi`), because ESP-IDF only scans the directories
+it is given:
 
 ```cmake
-set(EXTRA_COMPONENT_DIRS
-  ${HQ_REPO_ROOT}/src/osal
-  ${HQ_REPO_ROOT}/src/cmd              # only if needed
-  ${HQ_REPO_ROOT}/src/mongoose
-  ${HQ_REPO_ROOT}/src/wifi             # only if needed
-  ${HQ_REPO_ROOT}/src/wifi_provisioning  # only if needed
-  ${HQ_REPO_ROOT}/src/thingsboard      # only if needed
-  ${HQ_REPO_ROOT}/src/hal/hq_hal       # only if needed
+include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS
+  osal
+  mongoose
+  wifi                   # only if needed
+  wifi_provisioning      # only if needed
+  thingsboard            # only if needed
+  cmd                    # only if needed
+  hq_hal                 # only if needed
 )
+set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 ```
 
-Set the list in your top-level `CMakeLists.txt` before including
-`$ENV{IDF_PATH}/tools/cmake/project.cmake`. The in-tree examples
-(`examples/esp/*`) use exactly this mechanism; `examples/esp/osal_demo`
-lists only `src/osal` and `src/mongoose`.
+Resolution rules:
+
+- Component names are resolved through the registry, so directory paths (and
+  the `src/hal/hq_hal` ESP entry point of the HAL) are never copied.
+- Only components enabled in the Kconfig configuration are returned; a
+  component disabled by the defconfig is never offered to ESP-IDF and none of
+  its sources is compiled.
+- Naming a component that the configuration disables is a fatal configure
+  error, not a link error.
+
+The includes must run before `$ENV{IDF_PATH}/tools/cmake/project.cmake`, and
+after `cmake/configure.cmake` + the generated `hq_config.cmake` (the registry
+reads the `CONFIG_*` values). The in-tree examples (`examples/esp/*`) use
+exactly this mechanism; `examples/esp/osal_demo` requests only `osal` and
+`mongoose`. See `docs/HQ_PLATFORM_BUILD_SYSTEM.md` §15 for the full
+specification and for the documented reason why a disabled component is
+skipped instead of being registered as an empty component.
 
 ### ESP-IDF component-manager integration
 
@@ -331,21 +347,21 @@ get_filename_component(HQ_REPO_ROOT
 # hq_platform compile-time configuration (Kconfig preset).
 set(HQ_DEFCONFIG "${HQ_REPO_ROOT}/defconfig/esp.defconfig")
 
-# Discover hq_platform components under src/.
-set(EXTRA_COMPONENT_DIRS
-  ${HQ_REPO_ROOT}/src/osal
-  ${HQ_REPO_ROOT}/src/mongoose
-)
-
 # hq_platform CMake helpers: Kconfig -> hq_config.h, ESP flags, lib paths.
 include(${HQ_REPO_ROOT}/cmake/configure.cmake)
 # Load the generated CMake configuration (CONFIG_* variables). Required for
-# every consumer of the generated hq_platform configuration: the ESP component
-# CMakeLists.txt files branch on these variables (e.g.
-# CONFIG_HQ_WIFI_PROVISIONING in src/mongoose and src/wifi_provisioning).
+# every consumer of the generated hq_platform configuration: the component
+# registry gates each component on these variables.
 include(${HQ_CONFIG_CMAKE})
 include(${HQ_REPO_ROOT}/cmake/esp.cmake)
 include(${HQ_REPO_ROOT}/cmake/modules.cmake)
+
+# Discover hq_platform components under src/. The directories come from the
+# shared registry; only components enabled in the configuration are offered to
+# ESP-IDF.
+include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal mongoose)
+set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(my_app)
@@ -392,8 +408,8 @@ idf.py build
 idf.py -p /dev/ttyUSB0 flash monitor
 ```
 
-To use more components, extend both `EXTRA_COMPONENT_DIRS` and the
-`REQUIRES` list of your `main` component.
+To use more components, add their names to the `COMPONENTS` list passed to
+`hq_components_esp_dirs()` and to the `REQUIRES` list of your `main` component.
 
 > Note: the CMake example above is a downstream copy of the pattern used by the
 > in-tree ESP examples (`examples/esp/osal_demo` is the smallest example).

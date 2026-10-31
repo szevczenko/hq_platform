@@ -1,3 +1,11 @@
+# examples/posix/CMakeLists.txt — host demo applications
+#
+# Every demo links one hq_platform component, so every demo follows the same
+# Kconfig gate as the component it demonstrates: a demo whose component is
+# disabled in the configuration is not built at all. The component list itself
+# lives in cmake/hq_components.cmake; only the symbol names appear here.
+
+if(CONFIG_HQ_OSAL)
 add_executable(osal_demo
   ${CMAKE_CURRENT_LIST_DIR}/../common/osal_demo.c
 )
@@ -16,7 +24,9 @@ target_link_libraries(osal_demo
 set_target_properties(osal_demo PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
 )
+endif() # CONFIG_HQ_OSAL
 
+if(CONFIG_HQ_CMD)
 add_executable(cmd_demo
   ${CMAKE_CURRENT_LIST_DIR}/../common/cmd_demo.c
 )
@@ -35,7 +45,9 @@ target_link_libraries(cmd_demo
 set_target_properties(cmd_demo PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
 )
+endif() # CONFIG_HQ_CMD
 
+if(CONFIG_HQ_APP_SERVICES AND CONFIG_HQ_NET)
 add_executable(iot_device_template
   ${CMAKE_CURRENT_LIST_DIR}/../common/iot_device_template.c
 )
@@ -55,7 +67,9 @@ target_link_libraries(iot_device_template
 set_target_properties(iot_device_template PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
 )
+endif() # CONFIG_HQ_APP_SERVICES AND CONFIG_HQ_NET
 
+if(CONFIG_HQ_MONGOOSE)
 add_executable(mqtt_demo
   ${CMAKE_CURRENT_LIST_DIR}/../common/mqtt_demo.c
 )
@@ -74,8 +88,14 @@ target_link_libraries(mqtt_demo
 set_target_properties(mqtt_demo PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
 )
+endif() # CONFIG_HQ_MONGOOSE
 
 # -- thingboard_rgb_lamp example --
+# The ThingsBoard integration is an optional component (CONFIG_HQ_THINGSBOARD);
+# its demos follow the same Kconfig gate as the component itself, so a
+# configuration that disables the integration builds none of them.
+if(CONFIG_HQ_THINGSBOARD)
+
 # Configure via cmake -D flags:
 #   -DLAMP_CLIENT_ID="my_lamp"
 #   -DLAMP_USERNAME="token"
@@ -587,6 +607,8 @@ target_link_libraries(thingboard_tls_demo
 set_target_properties(thingboard_tls_demo PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
 )
+
+endif() # CONFIG_HQ_THINGSBOARD (ThingsBoard demos)
 
 # -- wifi_provisioning_demo example --
 # POSIX Wi-Fi provisioning demo running against the simulated Wi-Fi HAL.

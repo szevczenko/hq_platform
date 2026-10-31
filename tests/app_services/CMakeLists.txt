@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(hq_app_services_tests LANGUAGES C)
 
+# The suite covers the application services together with the ThingsBoard
+# identity store (tb_identity.c is compiled into this binary), so it belongs to
+# the ThingsBoard-dependent test surface and follows the component's Kconfig
+# gate (CONFIG_HQ_THINGSBOARD).
+if(CONFIG_HQ_THINGSBOARD)
 set(PLATFORM_ROOT ${CMAKE_CURRENT_LIST_DIR}/../..)
 set(APP_SERVICES_DIR ${PLATFORM_ROOT}/src/hq_app_services)
 set(TB_DIR ${PLATFORM_ROOT}/src/thingsboard)
@@ -42,3 +47,6 @@ target_link_libraries(hq_app_services_tests PRIVATE Threads::Threads)
 enable_testing()
 add_test(NAME hq_app_services_tests COMMAND hq_app_services_tests)
 set_tests_properties(hq_app_services_tests PROPERTIES LABELS "unit;platform;app_services")
+else()
+  message(STATUS "Tests: hq_app_services_tests skipped (CONFIG_HQ_THINGSBOARD is disabled)")
+endif()
