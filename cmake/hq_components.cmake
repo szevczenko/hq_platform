@@ -216,7 +216,7 @@ hq_register_component(hq_mqtt             DIR src/hq_mqtt                       
 hq_register_component(hq_ota_http         DIR src/hq_ota_http                           SYMBOL HQ_OTA_HTTP)
 hq_register_component(hq_net              DIR src/hq_net                                SYMBOL HQ_NET)
 hq_register_component(thingsboard         DIR src/thingsboard                           SYMBOL HQ_THINGSBOARD)
-hq_register_component(cmd                 DIR src/cmd                                   SYMBOL HQ_CMD)
+hq_register_component(hq_cmd              DIR src/hq_cmd                                SYMBOL HQ_CMD)
 hq_register_component(wifi_provisioning   DIR src/wifi_provisioning                     SYMBOL HQ_WIFI_PROVISIONING)
 
 # Report the result so the configured component set is visible in the CMake

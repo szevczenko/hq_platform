@@ -1,16 +1,29 @@
-menu "Command Line"
+menu "Command line"
 
+# hq_cmd is a diagnostic/developer tool, not a product feature: an image that
+# ships to the field carries no shell. The symbol is therefore optional and
+# disabled by default; the test/diagnostic profiles (defconfig/posix*.defconfig)
+# and the examples enable it explicitly. defconfig/{posix,esp}_core_only.defconfig
+# are the reference core-only images: CLI on, no module behind it.
+#
+# The component has no dependency on the modules whose commands it exposes.
+# Every module command lives in its own provider file
+# (commands/hq_cmd_<module>.c), compiled and registered only when the module is
+# enabled in the configuration, so the command set follows the defconfig:
+#
+#   HQ_CMD=y, HQ_WIFI=n         -> core commands only (hello, fs)
+#   HQ_CMD=y, HQ_WIFI=y, ...    -> plus the wifi/mqtt/tb commands
+#
+# See docs/HQ_CMD.md for the registration mechanism.
 config HQ_CMD
-  bool "Command line interface"
-  default y
+  bool "Command line interface (diagnostic tool)"
+  default n
   depends on HQ_OSAL
-  depends on HQ_WIFI
-  depends on HQ_MQTT
-  depends on HQ_THINGSBOARD
   help
-    Build the embedded command line interface and its diagnostic commands.
-    Today the command set is provided by the Wi-Fi, MQTT and ThingsBoard
-    components, so all of them must be enabled.
+    Build the embedded command line interface (hq_cmd) together with the
+    commands of the modules enabled in this configuration. Diagnostic and
+    developer tool: disabled by default, enabled by the test profiles and the
+    examples.
 
 if HQ_CMD
 

@@ -4,6 +4,32 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/**
+ * hq_cmd - embedded command line interface (diagnostic/developer tool).
+ *
+ * Command set
+ * -----------
+ * The CLI is an engine plus a set of command providers. The engine itself
+ * knows no product command, and hq_cmd depends on the platform core (OSAL)
+ * only. Two groups of commands exist:
+ *
+ *   * core commands (hello, fs) are always part of the image;
+ *   * module commands (wifi, mqtt, tb, ...) are compiled into hq_cmd and
+ *     registered only when the module is enabled in the configuration
+ *     (`CONFIG_HQ_WIFI`, `CONFIG_HQ_MQTT`, `CONFIG_HQ_THINGSBOARD`, ...).
+ *
+ * The command set therefore depends solely on the defconfig
+ * (`CONFIG_HQ_CMD` plus the module symbols); see docs/HQ_CMD.md. There is no
+ * hard dependency on any module: hq_cmd may use a module, a module never uses
+ * hq_cmd.
+ *
+ * Registering a command
+ * ---------------------
+ * hq_cmd_register() adds a binding to the CLI. It must be called after
+ * hq_cmd_init() created the CLI instance (commands added by the engine itself
+ * are registered during hq_cmd_init()).
+ */
+
 /** Opaque CLI instance type (hides the underlying EmbeddedCli library). */
 typedef struct EmbeddedCli hq_cmd_cli_t;
 

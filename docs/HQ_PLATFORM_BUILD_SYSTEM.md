@@ -385,8 +385,9 @@ time.
 POSIX: configure a defconfig with `CONFIG_HQ_INTEGRATION_NONE=y` (the
 `HQ_INTEGRATION` choice disables the ThingsBoard component) and
 `# CONFIG_HQ_WIFI_PROVISIONING is not set`, then compare the target lists.
-`HQ_CMD` still depends on `HQ_THINGSBOARD`, so the CLI targets disappear as
-well until M2 removes that dependency:
+`HQ_CMD` no longer depends on any module: the CLI keeps building, and only the
+commands of the disabled modules (`wifi`, `mqtt`, `tb`) leave the image (see
+`docs/HQ_CMD.md`):
 
 ```bash
 cmake -B build_notb -DHQ_DEFCONFIG=<that defconfig> -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON

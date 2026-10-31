@@ -32,7 +32,7 @@ add_executable(cmd_demo
 )
 
 target_include_directories(cmd_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/cmd/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_cmd/include
   PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
   PRIVATE ${HQ_CONFIG_DIR}
 )

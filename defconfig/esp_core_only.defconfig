@@ -1,0 +1,29 @@
+# ESP32 core-only profile: the core platform plus the diagnostic CLI.
+#
+# ESP counterpart of defconfig/posix_core_only.defconfig: no Wi-Fi component,
+# no Mongoose, no network service, no MQTT client and no broker integration.
+# Because no module is enabled, hq_cmd carries the core commands (hello, fs)
+# only - the wifi/mqtt/tb commands are neither compiled nor registered.
+
+CONFIG_HQ_PLATFORM_POSIX=n
+CONFIG_HQ_PLATFORM_ESP=y
+CONFIG_HQ_CMD=y
+CONFIG_CMD_ESP_OUTPUT_CONSOLE=y
+# CONFIG_CMD_ESP_OUTPUT_UART is not set
+CONFIG_CMD_INPUT_TASK_STACK_SIZE=8192
+CONFIG_CMD_INPUT_TASK_PRIORITY=5
+CONFIG_CMD_RX_BUFFER_SIZE=256
+CONFIG_CMD_BUFFER_SIZE=256
+CONFIG_CMD_HISTORY_BUFFER_SIZE=512
+CONFIG_CMD_MAX_BINDING_COUNT=32
+CONFIG_CMD_ENABLE_AUTOCOMPLETE=y
+CONFIG_CMD_INVITATION="hq> "
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
+# CONFIG_HQ_WIFI is not set
+# CONFIG_HQ_MONGOOSE is not set
+# CONFIG_HQ_NET is not set
+# CONFIG_HQ_MQTT is not set
+# CONFIG_HQ_OTA_HTTP is not set
+# CONFIG_HQ_WIFI_PROVISIONING is not set
+CONFIG_HQ_INTEGRATION_NONE=y

@@ -1,0 +1,32 @@
+# POSIX core-only profile: the core platform plus the diagnostic CLI.
+#
+# No connectivity stack at all: no Wi-Fi component, no Mongoose, no network
+# service, no MQTT client and no broker integration (HQ_INTEGRATION_NONE). The
+# image contains the platform core (OSAL, HAL, storage, application services,
+# input) together with the hq_cmd diagnostic tool.
+#
+# The profile is the reference for the "core only" build of hq_cmd: because no
+# module is enabled, the CLI carries the core commands (hello, fs) and nothing
+# else — the wifi/mqtt/tb commands are neither compiled nor registered. It is
+# the counterpart of defconfig/posix_no_net.defconfig, which is the same core
+# platform without the diagnostic tool (a production-like image).
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_PLATFORM_ESP=n
+CONFIG_HQ_CMD=y
+CONFIG_CMD_INPUT_TASK_STACK_SIZE=65536
+CONFIG_CMD_INPUT_TASK_PRIORITY=5
+CONFIG_CMD_RX_BUFFER_SIZE=256
+CONFIG_CMD_BUFFER_SIZE=256
+CONFIG_CMD_HISTORY_BUFFER_SIZE=512
+CONFIG_CMD_MAX_BINDING_COUNT=32
+CONFIG_CMD_ENABLE_AUTOCOMPLETE=y
+CONFIG_CMD_INVITATION="hq> "
+CONFIG_OSAL_LOG_LEVEL=0
+# CONFIG_HQ_WIFI is not set
+# CONFIG_HQ_MONGOOSE is not set
+# CONFIG_HQ_NET is not set
+# CONFIG_HQ_MQTT is not set
+# CONFIG_HQ_OTA_HTTP is not set
+# CONFIG_HQ_WIFI_PROVISIONING is not set
+CONFIG_HQ_INTEGRATION_NONE=y

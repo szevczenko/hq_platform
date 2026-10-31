@@ -26,7 +26,7 @@ Kconfig (root)
 ├── source "src/hq_ota_http/Kconfig"
 ├── source "src/hq_net/Kconfig"
 ├── source "src/thingsboard/Kconfig"
-├── source "src/cmd/Kconfig"
+├── source "src/hq_cmd/Kconfig"
 └── source "src/wifi_provisioning/Kconfig"
 ```
 
@@ -215,13 +215,20 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
 | `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | `HQ_PLATFORM_ESP` (stub until `esp_eth` lands) | `n` |
 | `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
-| `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MQTT`, `HQ_THINGSBOARD` | `y` |
+| `src/hq_cmd` | `HQ_CMD` | `HQ_OSAL` (a module command is added only when the module is enabled) | `n` |
 | `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
 
 Defaults preserve the historical build: every component is enabled for the
 `posix`, `posix_minimal`, `posix_provisioning`, `esp` and `esp_provisioning`
 profiles, except `HQ_WIFI_PROVISIONING`, which is enabled explicitly by the
 `posix`, `posix_provisioning` and `esp_provisioning` defconfigs.
+
+`HQ_CMD` is the exception in the other direction: the CLI is a diagnostic tool
+and defaults to `n`, so a production-like image (`defconfig/posix_no_net.defconfig`)
+carries no shell. The test/diagnostic profiles enable it explicitly: `posix`,
+`posix_minimal`, `posix_provisioning`, `esp`, `esp_provisioning`,
+`posix_core_only` and `esp_core_only` (the latter two are the reference
+core-only images: CLI on, no module behind it). See `docs/HQ_CMD.md`.
 
 Platform selection is a choice:
 

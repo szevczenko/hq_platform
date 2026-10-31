@@ -63,7 +63,7 @@ The ESP platform is selected automatically when `ESP_PLATFORM` is defined by the
 
 Downstream ESP-IDF applications consume `hq_platform` as an external
 collection of ESP-IDF components. The components live under `src/`: one
-self-contained ESP-IDF component per subdirectory (`src/osal`, `src/cmd`,
+self-contained ESP-IDF component per subdirectory (`src/osal`, `src/hq_cmd`,
 ...), each registered with `idf_component_register()` from its own
 `CMakeLists.txt`. (`src/hal` is the one exception: because ESP-IDF derives
 the component name from the directory basename and `hal` already names a
@@ -78,7 +78,7 @@ files into their own tree.
 | Path | Component (IDF name) | Notes |
 |------|----------------------|-------|
 | `src/osal` | `osal` | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
-| `src/cmd` | `cmd` | Command-line interface |
+| `src/hq_cmd` | `hq_cmd` | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
 | `src/mongoose` | `mongoose` | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
 | `src/hq_mqtt` | `hq_mqtt` | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
 | `src/hq_ota_http` | `hq_ota_http` | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `osal` and `mongoose`) |
@@ -220,7 +220,7 @@ component:
 | Component | Public include directory | Public headers |
 |-----------|--------------------------|---------------|
 | `osal`    | `src/osal/include`       | `osal_assert.h`, `osal_bin_sem.h`, `osal_common_type.h`, `osal_count_sem.h`, `osal_dir.h`, `osal_error.h`, `osal_file.h`, `osal_log.h`, `osal_macro.h`, `osal_mount.h`, `osal_mutex.h`, `osal_ota.h`, `osal_ota_state.h`, `osal_queue.h`, `osal_task.h`, `osal_time.h`, `osal_timer.h` |
-| `cmd`     | `src/cmd/include`        | `hq_cmd.h` |
+| `hq_cmd`  | `src/hq_cmd/include`     | `hq_cmd.h` |
 | `mongoose`| `src/mongoose`           | `mongoose.h`, `mongoose_process.h`, `captive_dns_server.h` |
 | `hq_mqtt` | `src/hq_mqtt/include`    | `mqtt_app.h`, `mqtt_config.h` |
 | `hq_ota_http` | `src/hq_ota_http/include` | `hq_ota_http.h` |
@@ -246,7 +246,7 @@ Inclusion rules:
   - `src/osal/common/osal_sha256.h` — the internal SHA-256 core the OSAL OTA
     slot uses to verify an image checksum; it is not part of the public OSAL
     API and no other component may depend on it,
-  - `src/cmd/include/hq_cmd_internal.h`,
+  - `src/hq_cmd/include/hq_cmd_internal.h`,
   - `src/thingsboard/tb_provision_internal.h`,
   - `src/wifi/wifidrv.h` — not part of the public Wi-Fi API: it
     unconditionally includes `app_config.h`, which is provided by the
@@ -308,7 +308,7 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
 - Component options are consumed by sources through the generated
   `hq_config.h`:
   - `osal`: `CONFIG_OSAL_LOG_LEVEL`.
-  - `cmd`: `CONFIG_CMD_ESP_OUTPUT_CONSOLE` / `CONFIG_CMD_ESP_OUTPUT_UART` (choice), `CONFIG_CMD_ESP_UART_NUM`, `CONFIG_CMD_ESP_UART_BAUDRATE`, `CONFIG_CMD_INPUT_TASK_STACK_SIZE`, `CONFIG_CMD_RX_BUFFER_SIZE`, `CONFIG_CMD_BUFFER_SIZE`, ...
+  - `hq_cmd`: `CONFIG_HQ_CMD` (enable) and `CONFIG_CMD_ESP_OUTPUT_CONSOLE` / `CONFIG_CMD_ESP_OUTPUT_UART` (choice), `CONFIG_CMD_ESP_UART_NUM`, `CONFIG_CMD_ESP_UART_BAUDRATE`, `CONFIG_CMD_INPUT_TASK_STACK_SIZE`, `CONFIG_CMD_RX_BUFFER_SIZE`, `CONFIG_CMD_BUFFER_SIZE`, ...
   - `mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, ...
   - `hq_mqtt`: `CONFIG_HQ_MQTT_BACKEND_MONGOOSE` (choice `HQ_MQTT_BACKEND`) and `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, ...
   - `wifi_provisioning`: `CONFIG_HQ_WIFI_PROVISIONING` and its sub-options (`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK`, `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_TTL`, `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
@@ -438,6 +438,7 @@ Available config options:
 |--------|--------|-------------|
 | `CONFIG_HQ_PLATFORM_POSIX` | y/n | Enable POSIX backend |
 | `CONFIG_HQ_PLATFORM_ESP` | y/n | Enable ESP backend |
+| `CONFIG_HQ_CMD` | y/n | Build the `hq_cmd` diagnostic CLI (default `n`) |
 | `CONFIG_CMD_ESP_OUTPUT_CONSOLE` | y/n | CMD output via ESP-IDF console UART |
 | `CONFIG_CMD_ESP_OUTPUT_UART` | y/n | CMD output via direct UART driver |
 | `CONFIG_CMD_ESP_UART_NUM` | 0-2 | UART port for direct UART mode |
@@ -453,6 +454,7 @@ For ESP-IDF settings required by each CMD output mode, see [ESP_UART_Configurati
 - [HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) - Build system details
 - [DEVICE_INFO.md](docs/DEVICE_INFO.md) - Device-info and manufacturing JSON documents
 - [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md) - ESP CMD output configuration
+- [HQ_CMD.md](docs/HQ_CMD.md) - hq_cmd: configuration-driven diagnostic command line
 - [OSAL_Task_Management.md](docs/OSAL_Task_Management.md) - Task API
 - [OSAL_Semaphore_API.md](docs/OSAL_Semaphore_API.md) - Semaphore API
 - [OSAL_Queue_API.md](docs/OSAL_Queue_API.md) - Queue API

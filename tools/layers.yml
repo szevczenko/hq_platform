@@ -28,10 +28,12 @@ layers:
   fieldbus: {allowed: [core, hal]}
   # integrations   - thingsboard, homeassistant, nodered_bridge
   integrations: {allowed: [core, domain, connectivity, fieldbus]}
-  # tools          - cli and other developer tooling; core (+ hal) only.
-  #                  Commands are registered by the modules themselves, so
-  #                  hq_cmd must not depend on connectivity or integrations.
-  tools: {allowed: [core, hal]}
+  # tools          - diagnostic/developer tooling. A tool sits at the top of
+  #                  the stack: it may inspect every layer below it (hq_cmd
+  #                  builds the commands of the modules the configuration
+  #                  enables), and no other layer may depend on tools - the
+  #                  dependency direction stays acyclic.
+  tools: {allowed: [core, hal, io, domain, connectivity, fieldbus, integrations]}
 
 components:
   # core
@@ -55,4 +57,4 @@ components:
   # integrations
   thingsboard: integrations
   # tools
-  cmd: tools
+  hq_cmd: tools

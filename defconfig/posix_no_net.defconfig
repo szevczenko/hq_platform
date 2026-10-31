@@ -5,10 +5,15 @@
 # connectivity stack follows the Kconfig graph: no hq_net, no MQTT client, no
 # Mongoose (HTTP/DNS/process) and no broker integration are built. The result
 # is the core platform: OSAL, HAL, storage, application services and input.
+#
+# hq_cmd is a diagnostic tool and is disabled by default (CONFIG_HQ_CMD=n), so
+# this production-like image carries no shell. Use
+# defconfig/posix_core_only.defconfig for the same core platform with the CLI.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n
 CONFIG_OSAL_LOG_LEVEL=0
+# CONFIG_HQ_CMD is not set
 # CONFIG_HQ_WIFI is not set
 # CONFIG_HQ_MONGOOSE is not set
 # CONFIG_HQ_NET is not set
