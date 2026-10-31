@@ -6,10 +6,9 @@ menu "Network"
 # HQ_WIFI_PROVISIONING and the HQ_APP_GATE_NETWORK lifecycle gate) disappear
 # together, and no consumer has to be disabled by hand.
 #
-# Only the Wi-Fi backend is implemented in this migration stage, so a
-# configuration that reaches the network through the Ethernet backend alone is
-# rejected at CMake time (cmake/hq_components.cmake). The Ethernet backend and
-# the optional Wi-Fi component are the hq_net decoupling of stage M2.
+# The service has no hard dependency on the Wi-Fi component: each backend
+# declares the components it needs, and the backend sources are compiled only
+# when the corresponding symbol is enabled.
 
 config HQ_NET
   bool "Network service"
@@ -30,16 +29,18 @@ config HQ_NET_WIFI
   help
     Provide the network service in front of the Wi-Fi management component.
     Every consumer of IP connectivity that runs over Wi-Fi (HQ_MQTT,
-    HQ_WIFI_PROVISIONING) requires this backend, and it is the only backend
-    implemented today.
+    HQ_WIFI_PROVISIONING) requires this backend. The backend configuration
+    (startup mode and provisioning access-point credentials) is declared in
+    hq_net_wifi.h, never in the generic hq_net.h API.
 
 config HQ_NET_ETH
   bool "Ethernet network backend"
+  depends on HQ_PLATFORM_ESP
   help
     Provide the network service on top of an Ethernet interface, for devices
-    that carry no Wi-Fi component at all. The backend implementation lands
-    with the hq_net decoupling (migration stage M2), so the option is defined
-    and validated now but does not provide a transport yet: a configuration
-    that selects it without the Wi-Fi backend is rejected at configure time.
+    that carry no Wi-Fi component at all. The ESP-IDF esp_eth backend is
+    introduced when Ethernet hardware is part of a product; until then the
+    backend implements the interface and reports that the link cannot be
+    brought up, so an Ethernet-only configuration still compiles and links.
 
 endmenu

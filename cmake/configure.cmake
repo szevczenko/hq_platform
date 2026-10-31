@@ -149,6 +149,13 @@ if(NOT _hq_cmake_config_result EQUAL 0)
     "stderr:\n${_hq_cmake_config_stderr}\n")
 endif()
 
+# ESP-IDF evaluates component CMakeLists.txt files once in a separate CMake
+# script (component_get_requirements.cmake) before the generated configuration
+# is loaded into the main build. Export the fragment path so a component can
+# read its own Kconfig symbols during that early-expansion pass (see
+# src/hq_net/CMakeLists.txt).
+set(ENV{HQ_CONFIG_CMAKE} "${HQ_CONFIG_CMAKE}")
+
 # Clean up local variables
 unset(_hq_python)
 unset(_genconfig_result)

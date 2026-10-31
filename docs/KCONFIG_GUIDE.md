@@ -213,7 +213,7 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/hq_ota_http` | `HQ_OTA_HTTP` | `HQ_OSAL`, `HQ_MONGOOSE` | `y` |
 | `src/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
 | `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
-| `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | — (implementation in stage M2) | `n` |
+| `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | `HQ_PLATFORM_ESP` (stub until `esp_eth` lands) | `n` |
 | `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
 | `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MQTT`, `HQ_THINGSBOARD` | `y` |
 | `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
@@ -253,7 +253,7 @@ selectable, so "no backend" is exactly "no network":
 |--------|---------|------------|---------|
 | `HQ_NET` | Network service (IP connectivity) | `HQ_OSAL`; a backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
 | `HQ_NET_WIFI` | Wi-Fi network backend | `HQ_WIFI` | `y` |
-| `HQ_NET_ETH` | Ethernet network backend (implementation in stage M2) | — | `n` |
+| `HQ_NET_ETH` | Ethernet network backend (ESP stub until `esp_eth` lands) | `HQ_PLATFORM_ESP` | `n` |
 
 Consequences of the closure:
 
@@ -268,13 +268,18 @@ Consequences of the closure:
   the backend supplies the network transport.
 - `HQ_WIFI_PROVISIONING` depends on `HQ_NET` and `HQ_NET_WIFI`: there is no
   provisioning portal without the Wi-Fi network service.
-- Only the Wi-Fi backend is implemented in this migration stage. The Ethernet
-  backend is defined, documented and selectable, and its implementation lands
-  with the hq_net decoupling in stage M2 (`docs/MIGRATION_PLAN.md`, M2 item 3,
-  which also makes the Wi-Fi component optional). A configuration that reaches
-  the network through the Ethernet backend alone is rejected at configure time
-  by the stage check in `cmake/hq_components.cmake` instead of building a
-  Wi-Fi transport into an Ethernet-only device.
+- The network service has no hard dependency on Wi-Fi: each backend source
+  (`src/hq_net/backends/wifi`, `src/hq_net/backends/eth`) is compiled only when
+  its symbol is enabled. The Wi-Fi backend carries the Wi-Fi-specific public
+  types (`hq_net_wifi.h`); `hq_net.h` exposes only the backend-independent
+  service API.
+- `HQ_NET_ETH` is an ESP-IDF platform backend (`depends on HQ_PLATFORM_ESP`).
+  The interface and its compilation are in place; the backend is a stub that
+  reports the link cannot be brought up until the `esp_eth` implementation
+  lands with Ethernet hardware.
+- A no-network profile disables `HQ_WIFI`, `HQ_NET`, `HQ_MONGOOSE` and
+  `HQ_MQTT` explicitly (see `defconfig/posix_no_net.defconfig`); the component
+  list then contains none of the connectivity components.
 
 ### Lifecycle gates
 
@@ -352,11 +357,10 @@ time. Three mechanisms are involved:
        unmet: CONFIG_HQ_NET=n.
        Enable the missing dependency or disable CONFIG_HQ_MQTT.
    ```
-3. **`cmake/hq_components.cmake`** holds the stage checks for symbols that are
-   defined but not implemented yet. Today it rejects a network service built
-   from the Ethernet backend only (`CONFIG_HQ_NET` without
-   `CONFIG_HQ_NET_WIFI`), so an Ethernet-only device cannot silently receive a
-   Wi-Fi transport.
+3. **The component `CMakeLists.txt` files** reject a configuration that enables
+   a component without a compiled backend (for example `HQ_NET` with neither
+   `HQ_NET_WIFI` nor `HQ_NET_ETH`). The network service sources are selected
+   per backend, so a disabled backend is never compiled into the service.
 
 `scripts/check_profiles.sh` drives both directions: it builds every defconfig
 in `defconfig/` (POSIX always, ESP-IDF profiles when `IDF_PATH` is exported)
@@ -371,7 +375,7 @@ the message declared on its `# expect:` lines:
 | `integration_without_mqtt.defconfig` | an integration without `HQ_MQTT` |
 | `provisioning_without_net_wifi.defconfig` | `HQ_WIFI_PROVISIONING` without `HQ_NET_WIFI` |
 | `network_without_wifi.defconfig` | `HQ_NET` without any network backend |
-| `eth_backend_without_wifi.defconfig` | `HQ_NET` reached through the Ethernet backend only (not implemented in this stage) |
+| `eth_backend_without_wifi.defconfig` | the ESP-only Ethernet backend requested on a POSIX profile |
 | `gate_tls_without_mqtt.defconfig` | `HQ_APP_GATE_TLS` without `HQ_MQTT` |
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration |
 

@@ -219,7 +219,39 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building HTTP OTA transport test application (hq_ota_http_tests)")
   endif()
 
+  # ---- Network service public API contract test ----
+  # Includes only hq_net.h, proving the generic service API needs no
+  # backend-specific header. The test follows the HQ_NET gate, so a no-network
+  # profile builds no network test binary.
+  if(CONFIG_HQ_NET)
+    add_executable(hq_net_api_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_net/hq_net_api_test.c
+    )
+
+    target_include_directories(hq_net_api_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_net/include
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    target_compile_options(hq_net_api_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_net_api_tests
+      hq_net
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_net_api_tests COMMAND hq_net_api_tests)
+    set_tests_properties(hq_net_api_tests PROPERTIES LABELS "unit;hq_net")
+
+    message(STATUS "Tests: Building network service API test (hq_net_api_tests)")
+  endif() # CONFIG_HQ_NET
+
   # ---- Wi-Fi tests (uses mock HAL instead of platform HAL) ----
+  # The Wi-Fi component is optional: its tests follow the same Kconfig gate as
+  # the component itself, so a configuration without HQ_WIFI builds no Wi-Fi
+  # test binary at all.
+  if(CONFIG_HQ_WIFI)
   set(WIFI_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi)
   set(WIFI_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi)
 
@@ -314,6 +346,7 @@ if(NOT ESP_PLATFORM)
 
     message(STATUS "Tests: Building POSIX Wi-Fi HAL test application (wifi_hal_posix_tests)")
   endif()
+  endif() # CONFIG_HQ_WIFI
 
   # ---- MQTT client tests (hq_mqtt) ----
   # The MQTT client is an optional component: its tests follow the same Kconfig
@@ -396,6 +429,10 @@ if(NOT ESP_PLATFORM)
   endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Mongoose process poll-thread invocation tests ----
+  # Mongoose is an optional component: its tests follow the same Kconfig gate
+  # as the component itself, so a configuration without HQ_MONGOOSE builds no
+  # Mongoose test binary at all.
+  if(CONFIG_HQ_MONGOOSE)
   add_executable(mongoose_process_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mongoose/mongoose_process_test.c
   )
@@ -422,6 +459,7 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(mongoose_process_tests PROPERTIES LABELS "unit;mongoose")
 
   message(STATUS "Tests: Building Mongoose process test application (mongoose_process_tests)")
+  endif() # CONFIG_HQ_MONGOOSE
 
   # ---- Captive DNS server tests (codec + UDP service) ----
   # The captive DNS responder is part of the Wi-Fi HTTP provisioning feature

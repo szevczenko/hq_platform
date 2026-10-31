@@ -4,7 +4,7 @@
  */
 
 #include "hq_app_state.h"
-#include "hq_net.h"
+#include "hq_net_wifi.h"
 
 #include <stdio.h>
 
@@ -38,11 +38,14 @@ int main(void)
 	const hq_app_state_config_t state_config = {
 		.on_safe_state = set_product_safe_state,
 	};
-	const hq_net_config_t net_config = {
-		.backend = HQ_NET_BACKEND_WIFI,
-		.startup_mode = HQ_NET_STARTUP_MODE_PROVISIONING,
+	const hq_net_wifi_config_t wifi_config = {
+		.startup_mode = HQ_NET_WIFI_STARTUP_MODE_PROVISIONING,
 		.provisioning_ap_name = "hq-device-setup",
 		.provisioning_ap_password = "change-me-now",
+	};
+	const hq_net_config_t net_config = {
+		.backend = HQ_NET_BACKEND_WIFI,
+		.backend_config = &wifi_config,
 	};
 	const hq_net_callbacks_t net_callbacks = {
 		.on_connected = on_network_connected,

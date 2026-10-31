@@ -130,13 +130,12 @@ def test_network_service_and_backends_are_visible(config):
 
     # HQ_NET is not selectable without a backend, so "no backend" means "no
     # network". The Wi-Fi backend needs the Wi-Fi component; the Ethernet
-    # backend has no dependency of its own and is defined for stage M2.
+    # backend is an ESP-IDF platform backend.
     assert {"HQ_NET_WIFI", "HQ_NET_ETH"} <= expression_names(config.syms["HQ_NET"].direct_dep)
     assert "HQ_OSAL" in expression_names(config.syms["HQ_NET"].direct_dep)
     assert "HQ_WIFI" in expression_names(config.syms["HQ_NET_WIFI"].direct_dep)
-    # The Ethernet backend is not gated on the Wi-Fi component either; only the
-    # constant "true" symbol remains in its dependency expression.
-    assert expression_names(config.syms["HQ_NET_ETH"].direct_dep) <= {"y"}
+    assert "HQ_WIFI" not in expression_names(config.syms["HQ_NET_ETH"].direct_dep)
+    assert "HQ_PLATFORM_ESP" in expression_names(config.syms["HQ_NET_ETH"].direct_dep)
 
 
 def test_network_service_is_not_bound_to_wifi(config):
@@ -224,6 +223,39 @@ def test_no_network_profile_disables_every_consumer(tmp_path):
         "HQ_APP_GATE_TLS": "n",
         "HQ_APP_GATE_SYNC": "n",
         "HQ_APP_GATE_HEARTBEAT": "y",
+    }
+
+
+def test_no_network_profile_disables_the_connectivity_stack():
+    """The shipped no-network profile builds none of the network components."""
+
+    tree = kconfiglib.Kconfig(str(KCONFIG))
+    tree.load_config(str(REPO_ROOT / "defconfig" / "posix_no_net.defconfig"))
+    resolved = values(
+        tree,
+        (
+            "HQ_NET",
+            "HQ_NET_WIFI",
+            "HQ_NET_ETH",
+            "HQ_WIFI",
+            "HQ_MONGOOSE",
+            "HQ_MQTT",
+            "HQ_THINGSBOARD",
+            "HQ_WIFI_PROVISIONING",
+            "HQ_OTA_HTTP",
+        ),
+    )
+
+    assert resolved == {
+        "HQ_NET": "n",
+        "HQ_NET_WIFI": "n",
+        "HQ_NET_ETH": "n",
+        "HQ_WIFI": "n",
+        "HQ_MONGOOSE": "n",
+        "HQ_MQTT": "n",
+        "HQ_THINGSBOARD": "n",
+        "HQ_WIFI_PROVISIONING": "n",
+        "HQ_OTA_HTTP": "n",
     }
 
 

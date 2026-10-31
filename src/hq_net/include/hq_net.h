@@ -11,24 +11,23 @@ extern "C" {
 #define HQ_NET_START_TIMEOUT_MS 10000u
 #define HQ_NET_WAIT_POLL_INTERVAL_MS 50u
 
-/** Available transport backends for this platform build. */
-typedef enum hq_net_backend { HQ_NET_BACKEND_WIFI = 0 } hq_net_backend_t;
+/** Transport backends the network service can be built on. */
+typedef enum hq_net_backend {
+	/** Wi-Fi link, provided by the Wi-Fi management component. */
+	HQ_NET_BACKEND_WIFI = 0,
+	/** Ethernet link, provided by a platform Ethernet backend. */
+	HQ_NET_BACKEND_ETH = 1
+} hq_net_backend_t;
 
-/** Startup behavior selected by the consuming project. */
-typedef enum hq_net_startup_mode {
-	/** Fresh Wi-Fi devices start AP+station; saved credentials use station. */
-	HQ_NET_STARTUP_MODE_PROVISIONING = 0,
-	/** Always start the station interface only. */
-	HQ_NET_STARTUP_MODE_STATION_ONLY = 1
-} hq_net_startup_mode_t;
-
-/** Backend and startup policy; contains no backend-specific types. */
+/**
+ * Backend and startup policy. The struct carries no backend-specific types:
+ * backend_config points at the configuration structure of the selected
+ * backend (for the Wi-Fi backend hq_net_wifi_config_t from
+ * "hq_net_wifi.h") and is only read during hq_net_start().
+ */
 typedef struct hq_net_config {
 	hq_net_backend_t backend;
-	hq_net_startup_mode_t startup_mode;
-	/** Required for provisioning mode; the password must be non-empty. */
-	const char *provisioning_ap_name;
-	const char *provisioning_ap_password;
+	const void *backend_config;
 } hq_net_config_t;
 
 /**
@@ -61,11 +60,6 @@ void hq_net_stop(void);
 bool hq_net_is_connected(void);
 bool hq_net_wait_connected(uint32_t timeout_ms);
 int hq_net_reconnect(void);
-bool hq_net_get_rssi(int *rssi_dbm);
-/* RSSI maps linearly from -100 dBm (0%) to -50 dBm (100%), clamped. */
-bool hq_net_get_link_quality(uint8_t *quality_percent, int *rssi_dbm);
-/** Erase persisted network credentials without exposing their contents. */
-bool hq_net_forget_credentials(void);
 
 #ifdef __cplusplus
 }

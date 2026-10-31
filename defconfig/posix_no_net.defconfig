@@ -1,0 +1,17 @@
+# POSIX profile without any network stack.
+#
+# The network service is not selectable without a backend, and this profile
+# disables both the Wi-Fi component and the network service itself. The whole
+# connectivity stack follows the Kconfig graph: no hq_net, no MQTT client, no
+# Mongoose (HTTP/DNS/process) and no broker integration are built. The result
+# is the core platform: OSAL, HAL, storage, application services and input.
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_PLATFORM_ESP=n
+CONFIG_OSAL_LOG_LEVEL=0
+# CONFIG_HQ_WIFI is not set
+# CONFIG_HQ_MONGOOSE is not set
+# CONFIG_HQ_NET is not set
+# CONFIG_HQ_MQTT is not set
+# CONFIG_HQ_WIFI_PROVISIONING is not set
+CONFIG_HQ_INTEGRATION_NONE=y
