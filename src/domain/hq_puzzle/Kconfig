@@ -1,0 +1,19 @@
+menu "Domain logic"
+
+config HQ_PUZZLE
+  bool "Puzzle API (escape room)"
+  default y
+  help
+    Build the escape-room puzzle domain logic: the C vtable
+    (start/stop/solve/read/write), the puzzle state machine
+    (init/armed/active/solved/fault), the common traits (stable id, name,
+    type, state, attempt counter, solved flag, persistent configuration), the
+    compile-time puzzle list and the startup configuration loading through an
+    injected store. A sample implementation (digital input -> solved) is part
+    of the component for the unit tests. See
+    c4_model/documentation/02-escape-room.md.
+
+    The component has no I/O, network or fieldbus dependency: channels,
+    storage and transport are injected by the profile.
+
+endmenu

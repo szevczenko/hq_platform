@@ -20,6 +20,7 @@ hq_platform/
 ├─ core/            hq_osal, hq_storage, hq_app_services
 ├─ hal/             hq_hal
 ├─ io/              hq_input
+├─ domain/          hq_safety, hq_puzzle
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard
@@ -33,16 +34,20 @@ The paths below `src/` are the ones that exist in this tree:
 | core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
 | hal | `src/hal/hq_hal` |
 | io | `src/io/hq_input` |
+| domain | `src/domain/hq_safety`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
 | integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard` |
 | tools | `src/tools/hq_cmd` |
 
-Two layers of the C4 target model are not populated yet:
+The domain layer is populated by `hq_safety` (heartbeat watchdog, manual mode,
+timeout policy) and `hq_puzzle` (escape-room puzzle API: C vtable, state
+machine, static puzzle list and startup configuration loading). A domain
+component may use only the core and io interfaces; channels, storage, clock and
+transport are injected by the profile (see
+`c4_model/documentation/02-escape-room.md`).
 
-* **domain** — pure application logic (`hq_safety`, `hq_puzzle`,
-  `hq_hvac_ctrl`), introduced in migration stage M4. A domain component may
-  use only the core and io interfaces; the transport is injected by the
-  profile.
+One layer of the C4 target model is not populated yet:
+
 * **fieldbus** — `hq_can`, `hq_canopen`, `hq_j1939`, `hq_isobus`,
   `hq_update_can`, deferred to the CAN task plan. The layer already has a row
   in the matrix so the direction is fixed before the components land.

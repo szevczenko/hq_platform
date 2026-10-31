@@ -47,6 +47,7 @@ components:
   hq_input: io
   # domain
   hq_safety: domain
+  hq_puzzle: domain
   # connectivity
   hq_net: connectivity
   hq_mqtt: connectivity

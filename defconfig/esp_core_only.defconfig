@@ -8,9 +8,11 @@
 #
 # and nothing else. No Wi-Fi component, no Mongoose, no network service, no
 # MQTT client and no broker integration (HQ_INTEGRATION_NONE). The only other
-# component the configuration enables is the header-only hq_integration
-# contract (HQ_INTEGRATION_API, a non-prompt symbol): it publishes
-# hq_integration.h and adds neither code nor a dependency to the image.
+# components the configuration enables are the pure domain logic components
+# (hq_safety, hq_puzzle: default y, no I/O and no connectivity dependency) and
+# the header-only hq_integration contract (HQ_INTEGRATION_API, a non-prompt
+# symbol): it publishes hq_integration.h and adds neither code nor a dependency
+# to the image.
 #
 # Because no module is enabled, hq_cmd carries the core commands (hello, fs)
 # only - the hq_wifi/hq_mqtt/hq_thingsboard commands are neither compiled nor

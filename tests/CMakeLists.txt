@@ -24,6 +24,30 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building hq_safety domain test application (hq_safety_tests)")
   endif()
 
+  # ---- hq_puzzle domain logic tests ----
+  # The component is pure logic as well: the tests drive the vtable with a
+  # recording ops table, the persistent configuration with an in-memory store
+  # and the sample puzzle with a scripted digital input, so the state machine
+  # (allowed and disallowed transitions), the compile-time puzzle list and the
+  # startup configuration loading are verified without I/O and without time.
+  if(CONFIG_HQ_PUZZLE)
+    add_executable(hq_puzzle_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_puzzle/hq_puzzle_test.c
+    )
+
+    target_compile_options(hq_puzzle_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_puzzle_tests
+      hq_puzzle
+      unity
+    )
+
+    add_test(NAME hq_puzzle_tests COMMAND hq_puzzle_tests)
+    set_tests_properties(hq_puzzle_tests PROPERTIES LABELS "unit;domain;puzzle")
+
+    message(STATUS "Tests: Building hq_puzzle domain test application (hq_puzzle_tests)")
+  endif()
+
   # Optional focused sanitizer build for the race regression
   # executable.  Accepted values: ""/none (default), "address" (ASan + UBSan),
   # "thread" (clang TSan data-race detector where supported).
