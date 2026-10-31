@@ -1,0 +1,23 @@
+menu "OTA over HTTP"
+
+# OSAL owns the OTA slot: osal_ota_begin/write/verify/finish/abort and the
+# rollback/boot-confirmation API. The HTTP transport that downloads the image
+# needs a networking stack and therefore lives here, in the connectivity layer,
+# instead of inside the core OSAL component: OSAL stays usable in an image that
+# has no connectivity component at all, and HQ_MONGOOSE can be disabled without
+# touching OSAL.
+
+config HQ_OTA_HTTP
+  bool "OTA over HTTP (firmware download)"
+  default y
+  depends on HQ_OSAL
+  depends on HQ_MONGOOSE
+  help
+    Build the HTTP OTA transport: download a firmware image over HTTP with
+    Mongoose, stream it into the OSAL OTA slot and complete the session
+    through the OSAL OTA API. Requires both OSAL (the OTA slot) and Mongoose
+    (the HTTP client); with either of them disabled the transport is absent,
+    while OSAL keeps the OTA slot API, image write, rollback and boot
+    confirmation.
+
+endmenu

@@ -190,6 +190,35 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building unified test application (osal_tests)")
 
+  # ---- HTTP OTA transport tests ----
+  # Built only when the optional hq_ota_http component is enabled (it requires
+  # both OSAL and Mongoose). Drives the real transport against a loopback HTTP
+  # server and the real OSAL POSIX OTA slot: checksum gating, size bounding,
+  # truncated transfers, HTTP error answers, refused connections and argument
+  # validation.
+  if(CONFIG_HQ_OTA_HTTP)
+    add_executable(hq_ota_http_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_ota_http/hq_ota_http_test.c
+    )
+
+    target_include_directories(hq_ota_http_tests
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    target_link_libraries(hq_ota_http_tests
+      hq_ota_http
+      hq_osal
+      hq_mongoose
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_ota_http_tests COMMAND hq_ota_http_tests)
+    set_tests_properties(hq_ota_http_tests PROPERTIES LABELS "unit;hq_ota_http")
+
+    message(STATUS "Tests: Building HTTP OTA transport test application (hq_ota_http_tests)")
+  endif()
+
   # ---- Wi-Fi tests (uses mock HAL instead of platform HAL) ----
   set(WIFI_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi)
   set(WIFI_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi)

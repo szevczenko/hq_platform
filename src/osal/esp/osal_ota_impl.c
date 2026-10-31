@@ -14,11 +14,11 @@
 #include "esp_system.h"
 #include "bootloader_common.h"
 
-#include "mongoose.h"
 #include "osal_log.h"
+#include "osal_sha256.h"
 
-#define OSAL_OTA_SHA256_DIGEST_LEN 32U
-#define OSAL_OTA_SHA256_HEX_LEN (OSAL_OTA_SHA256_DIGEST_LEN * 2U)
+#define OSAL_OTA_SHA256_DIGEST_LEN OSAL_SHA256_DIGEST_LEN
+#define OSAL_OTA_SHA256_HEX_LEN OSAL_SHA256_HEX_LEN
 #define OSAL_OTA_PREFLIGHT_SIZE                                            \
 	(sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + \
 	 sizeof(esp_app_desc_t))
@@ -34,7 +34,7 @@ typedef struct {
 	uint8_t expected_digest[OSAL_OTA_SHA256_DIGEST_LEN];
 	uint8_t preflight[OSAL_OTA_PREFLIGHT_SIZE];
 	bool preflight_complete;
-	mg_sha256_ctx sha256_ctx;
+	osal_sha256_ctx_t sha256_ctx;
 } osal_ota_ctx_t;
 
 static osal_ota_ctx_t s_ota_ctx;
@@ -296,7 +296,7 @@ osal_status_t osal_ota_begin(const osal_ota_descriptor_t *descriptor)
 	s_ota_ctx.handle = handle;
 	s_ota_ctx.update_partition = update_partition;
 	s_ota_ctx.total_size = descriptor->total_size;
-	mg_sha256_init(&s_ota_ctx.sha256_ctx);
+	osal_sha256_init(&s_ota_ctx.sha256_ctx);
 
 	osal_log_info(
 		"[osal_ota] OTA begin: title=%s version=%s size=%zu partition=0x%08" PRIx32,
@@ -332,7 +332,7 @@ osal_status_t osal_ota_write(const uint8_t *data, size_t len)
 		s_ota_ctx.preflight_size += staged;
 
 		if (s_ota_ctx.preflight_size < OSAL_OTA_PREFLIGHT_SIZE) {
-			mg_sha256_update(&s_ota_ctx.sha256_ctx, data, len);
+			osal_sha256_update(&s_ota_ctx.sha256_ctx, data, len);
 			s_ota_ctx.written_size += len;
 			return OSAL_SUCCESS;
 		}
@@ -364,7 +364,7 @@ osal_status_t osal_ota_write(const uint8_t *data, size_t len)
 		return osal_ota_from_esp_err(err);
 	}
 
-	mg_sha256_update(&s_ota_ctx.sha256_ctx, data, len);
+	osal_sha256_update(&s_ota_ctx.sha256_ctx, data, len);
 	s_ota_ctx.written_size += len;
 	return OSAL_SUCCESS;
 }
@@ -386,7 +386,7 @@ osal_status_t osal_ota_verify(void)
 		return OSAL_SUCCESS;
 	}
 
-	mg_sha256_final(actual_digest, &s_ota_ctx.sha256_ctx);
+	osal_sha256_final(actual_digest, &s_ota_ctx.sha256_ctx);
 	if (memcmp(actual_digest, s_ota_ctx.expected_digest,
 		   sizeof(actual_digest)) != 0) {
 		osal_log_error("[osal_ota] Firmware checksum mismatch");

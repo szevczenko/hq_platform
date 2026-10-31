@@ -308,7 +308,7 @@ Consequences:
    verifiable without inspecting the build tree:
 
    ```text
-   -- Components enabled:  osal;hq_hal;hq_storage;hq_app_services;hq_input;wifi;mongoose;hq_net;thingsboard;cmd
+   -- Components enabled:  osal;hq_hal;hq_storage;hq_app_services;hq_input;wifi;mongoose;hq_ota_http;hq_net;thingsboard;cmd
    -- Components disabled: wifi_provisioning
    ```
 

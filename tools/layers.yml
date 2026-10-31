@@ -50,6 +50,7 @@ components:
   wifi: connectivity
   wifi_provisioning: connectivity
   mongoose: connectivity
+  hq_ota_http: connectivity
   # integrations
   thingsboard: integrations
   # tools

@@ -22,6 +22,7 @@ Kconfig (root)
 ├── source "src/hq_input/Kconfig"
 ├── source "src/wifi/Kconfig"
 ├── source "src/mongoose/Kconfig"
+├── source "src/hq_ota_http/Kconfig"
 ├── source "src/hq_net/Kconfig"
 ├── source "src/thingsboard/Kconfig"
 ├── source "src/cmd/Kconfig"
@@ -207,6 +208,7 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
 | `src/mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
 | `src/mongoose` (MQTT) | `HQ_MQTT` | `HQ_MONGOOSE`, `HQ_NET` | `y` |
+| `src/hq_ota_http` | `HQ_OTA_HTTP` | `HQ_OSAL`, `HQ_MONGOOSE` | `y` |
 | `src/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
 | `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
 | `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | — (implementation in stage M2) | `n` |

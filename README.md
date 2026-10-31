@@ -80,6 +80,7 @@ files into their own tree.
 | `src/osal` | `osal` | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
 | `src/cmd` | `cmd` | Command-line interface |
 | `src/mongoose` | `mongoose` | Mongoose/MQTT networking layer |
+| `src/hq_ota_http` | `hq_ota_http` | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `osal` and `mongoose`) |
 | `src/wifi` | `wifi` | Wi-Fi management |
 | `src/wifi_provisioning` | `wifi_provisioning` | Wi-Fi HTTP provisioning (optional) |
 | `src/thingsboard` | `thingsboard` | ThingsBoard client |
@@ -219,6 +220,7 @@ component:
 | `osal`    | `src/osal/include`       | `osal_assert.h`, `osal_bin_sem.h`, `osal_common_type.h`, `osal_count_sem.h`, `osal_dir.h`, `osal_error.h`, `osal_file.h`, `osal_log.h`, `osal_macro.h`, `osal_mount.h`, `osal_mutex.h`, `osal_ota.h`, `osal_ota_state.h`, `osal_queue.h`, `osal_task.h`, `osal_time.h`, `osal_timer.h` |
 | `cmd`     | `src/cmd/include`        | `hq_cmd.h` |
 | `mongoose`| `src/mongoose`           | `mongoose.h`, `mongoose_process.h`, `mqtt_app.h`, `mqtt_config.h`, `captive_dns_server.h` |
+| `hq_ota_http` | `src/hq_ota_http/include` | `hq_ota_http.h` |
 | `wifi`    | `src/wifi`              | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
 | `wifi_provisioning` | `src/wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
 | `thingsboard` | `src/thingsboard/include` | all `tb_*.h` (e.g. `tb_client.h`, `tb_telemetry.h`, `tb_attributes.h`, `tb_rpc.h`, `tb_provision.h`, `tb_claim.h`, `tb_firmware_update.h`) |
@@ -238,6 +240,9 @@ Inclusion rules:
   - `src/osal/include/osal_log_impl.h` — an implementation helper that lives
     in the public include directory but is not part of the public OSAL API,
   - `src/osal/posix/**` and `src/osal/esp/**` (`osal_impl_*.h`, `*_impl.c`, ...),
+  - `src/osal/common/osal_sha256.h` — the internal SHA-256 core the OSAL OTA
+    slot uses to verify an image checksum; it is not part of the public OSAL
+    API and no other component may depend on it,
   - `src/cmd/include/hq_cmd_internal.h`,
   - `src/thingsboard/tb_provision_internal.h`,
   - `src/wifi/wifidrv.h` — not part of the public Wi-Fi API: it

@@ -15,6 +15,7 @@ if(CONFIG_HQ_PLATFORM_POSIX)
   )
   set(OSAL_PLATFORM_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/posix
+    ${CMAKE_CURRENT_SOURCE_DIR}/common
     ${OSAL_LITTLEFS_DIR}
     ${OSAL_LITTLEFS_DIR}/bd
   )
@@ -33,6 +34,7 @@ elseif(CONFIG_HQ_PLATFORM_ESP OR ESP_PLATFORM)
   set(OSAL_PLATFORM_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/esp
     ${CMAKE_CURRENT_SOURCE_DIR}/esp/littlefs_impl
+    ${CMAKE_CURRENT_SOURCE_DIR}/common
     ${OSAL_LITTLEFS_DIR}
   )
   set(OSAL_LITTLEFS_SOURCES
@@ -49,18 +51,20 @@ if(ESP_PLATFORM)
   # public OSAL headers and expose FreeRTOS handle types, so `freertos` is a
   # public (REQUIRES) dependency.  Everything else is used only by the
   # implementation and stays private (PRIV_REQUIRES).
+  #
+  # OSAL has no connectivity dependency: the HTTP OTA transport that uses
+  # Mongoose lives in the hq_ota_http component, and the OTA slot
+  # implementation verifies the image checksum with the internal SHA-256 core
+  # in src/osal/common.
   idf_component_register(SRCS ${OSAL_ALL_SOURCES}
                          INCLUDE_DIRS ${OSAL_PUBLIC_INCLUDES} ${OSAL_PLATFORM_INCLUDES}
                          REQUIRES freertos
-                         PRIV_REQUIRES app_update bootloader_support efuse esp_app_format esp_partition vfs spi_flash mongoose
+                         PRIV_REQUIRES app_update bootloader_support efuse esp_app_format esp_partition vfs spi_flash
                          KCONFIG ${COMPONENT_DIR}/esp/littlefs_impl/Kconfig)
   target_compile_definitions(${COMPONENT_LIB} PRIVATE LFS_CONFIG=lfs_config.h)
 else()
   add_library(hq_osal STATIC ${OSAL_ALL_SOURCES})
   target_include_directories(hq_osal
     PUBLIC ${OSAL_PUBLIC_INCLUDES} ${OSAL_PLATFORM_INCLUDES}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../mongoose
   )
-
-  target_link_libraries(hq_osal PUBLIC hq_mongoose)
 endif()

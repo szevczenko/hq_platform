@@ -18,8 +18,12 @@ include(${HQ_REPO_ROOT}/cmake/modules.cmake)
 # configuration is therefore never offered to ESP-IDF, so none of its sources
 # is compiled. The components named below are additionally requested by this
 # example; a configuration that disables one of them fails at configure time.
+#
+# This example uses OSAL only: OSAL has no connectivity dependency, so the
+# HTTP OTA transport (hq_ota_http) is the component that requests mongoose, not
+# OSAL.
 include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
-hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal mongoose)
+hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS osal)
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

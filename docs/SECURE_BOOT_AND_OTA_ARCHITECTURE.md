@@ -38,6 +38,23 @@ the ESP native signature or, in future, the MCUboot signature.
 The POSIX backend reports no hardware enforcement and supports contract testing.
 The ESP backend reads runtime security state without changing eFuses.
 
+## Component Split
+
+The OTA feature is split along the dependency layers:
+
+- `osal` (core) owns the slot: `osal_ota_begin()`, `osal_ota_write()`,
+  `osal_ota_verify()`, `osal_ota_finish[_ex]()`, `osal_ota_abort()`, the
+  rollback/boot-confirmation calls and the persisted download state. It
+  verifies the image checksum with its own SHA-256 core
+  (`src/osal/common/osal_sha256.[ch]`) and has no connectivity dependency.
+- `hq_ota_http` (connectivity) owns the HTTP transfer: it downloads the image
+  with Mongoose (`hq_ota_http_download()`), streams it into the OSAL slot and
+  completes the session through the OSAL API. It requires `osal` and
+  `mongoose` (`HQ_OTA_HTTP`), so an image without a networking stack keeps the
+  slot API and loses only the HTTP transport.
+- Integrations (`thingsboard`) drive their own transport (MQTT chunks) against
+  the same OSAL slot API.
+
 Future Zephyr support should map the same concepts to MCUboot image signatures,
 primary/secondary slots, test upgrades, confirmation, and rollback. DTS,
 Partition Manager, MCUboot keys, and trailer details remain backend/product

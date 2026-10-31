@@ -2,11 +2,11 @@
 
 #include <string.h>
 
-#include "mongoose.h"
 #include "osal_log.h"
+#include "osal_sha256.h"
 
-#define OSAL_OTA_SHA256_DIGEST_LEN 32U
-#define OSAL_OTA_SHA256_HEX_LEN (OSAL_OTA_SHA256_DIGEST_LEN * 2U)
+#define OSAL_OTA_SHA256_DIGEST_LEN OSAL_SHA256_DIGEST_LEN
+#define OSAL_OTA_SHA256_HEX_LEN OSAL_SHA256_HEX_LEN
 
 typedef struct {
 	bool active;
@@ -14,7 +14,7 @@ typedef struct {
 	size_t total_size;
 	size_t written_size;
 	uint8_t expected_digest[OSAL_OTA_SHA256_DIGEST_LEN];
-	mg_sha256_ctx sha256_ctx;
+	osal_sha256_ctx_t sha256_ctx;
 } osal_ota_ctx_t;
 
 static osal_ota_ctx_t s_ota_ctx;
@@ -117,7 +117,7 @@ osal_status_t osal_ota_begin(const osal_ota_descriptor_t *descriptor)
 
 	s_ota_ctx.active = true;
 	s_ota_ctx.total_size = descriptor->total_size;
-	mg_sha256_init(&s_ota_ctx.sha256_ctx);
+	osal_sha256_init(&s_ota_ctx.sha256_ctx);
 
 	osal_log_info(
 		"[osal_ota] POSIX dummy begin: title=%s version=%s size=%zu",
@@ -142,7 +142,7 @@ osal_status_t osal_ota_write(const uint8_t *data, size_t len)
 		return OSAL_ERR_OUTPUT_TOO_LARGE;
 	}
 
-	mg_sha256_update(&s_ota_ctx.sha256_ctx, data, len);
+	osal_sha256_update(&s_ota_ctx.sha256_ctx, data, len);
 	s_ota_ctx.written_size += len;
 	return OSAL_SUCCESS;
 }
@@ -161,7 +161,7 @@ osal_status_t osal_ota_verify(void)
 		return OSAL_SUCCESS;
 	}
 
-	mg_sha256_final(actual_digest, &s_ota_ctx.sha256_ctx);
+	osal_sha256_final(actual_digest, &s_ota_ctx.sha256_ctx);
 	if (memcmp(actual_digest, s_ota_ctx.expected_digest,
 		   sizeof(actual_digest)) != 0) {
 		return OSAL_ERROR;
