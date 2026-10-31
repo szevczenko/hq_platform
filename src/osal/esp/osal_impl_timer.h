@@ -6,6 +6,6 @@
 
 typedef TimerHandle_t osal_timer_id_t;
 
-#define OSAL_TIMER_STATIC_SIZE  (sizeof(StaticTimer_t))
+#define OSAL_TIMER_STATIC_SIZE (sizeof(StaticTimer_t))
 
 #endif /* OSAL_IMPL_TIMER_H */

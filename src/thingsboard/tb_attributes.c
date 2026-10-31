@@ -132,8 +132,8 @@ static cJSON *select_shared_attrs_root(cJSON *root)
 	return root;
 }
 
-static tb_shared_attribute_subscription_t *find_key_sub_slot_by_handle(
-	tb_shared_attribute_subscription_t *subscription)
+static tb_shared_attribute_subscription_t *
+find_key_sub_slot_by_handle(tb_shared_attribute_subscription_t *subscription)
 {
 	if (subscription == NULL) {
 		return NULL;
@@ -214,7 +214,8 @@ static void pending_timeout_timer_cb(osal_timer_id_t timer_id)
 
 	for (int i = 0; i < callback_count; i++) {
 		if (callbacks[i] != NULL) {
-			callbacks[i](TB_REQUEST_RESULT_TIMEOUT, NULL, user_data[i]);
+			callbacks[i](TB_REQUEST_RESULT_TIMEOUT, NULL,
+				     user_data[i]);
 		}
 	}
 }
@@ -253,7 +254,8 @@ static bool ensure_pending_init(void)
 			      TB_ATTR_SWEEP_PERIOD_MS, true,
 			      pending_timeout_timer_cb, NULL, NULL,
 			      0) != OSAL_SUCCESS) {
-		osal_log_error("[tb_attr] Failed to create timeout sweep timer");
+		osal_log_error(
+			"[tb_attr] Failed to create timeout sweep timer");
 		(void)osal_mutex_delete(s_pending_mutex);
 		s_pending_init_failed = true;
 		return false;
@@ -314,7 +316,8 @@ static void attr_response_handler(const char *topic, const char *payload,
 		if (s_pending[i].active && s_pending[i].request_id == req_id) {
 			cb = s_pending[i].cb;
 			ud = s_pending[i].user_data;
-			timed_out = time_reached(now_ms, s_pending[i].deadline_ms);
+			timed_out =
+				time_reached(now_ms, s_pending[i].deadline_ms);
 			s_pending[i].active = false;
 			osal_mutex_give(s_pending_mutex);
 			break;
@@ -360,7 +363,7 @@ static void shared_attr_handler(const char *topic, const char *payload,
 			if (s_key_subs[i].active && s_key_subs[i].cb != NULL) {
 				s_key_subs[i].dispatching = true;
 				s_key_subs[i].cb(s_key_subs[i].key, NULL,
-						s_key_subs[i].user_data);
+						 s_key_subs[i].user_data);
 				s_key_subs[i].dispatching = false;
 				if (s_key_subs[i].pending_remove ||
 				    !s_key_subs[i].active) {
@@ -387,13 +390,14 @@ static void shared_attr_handler(const char *topic, const char *payload,
 				continue;
 			}
 
-			if (cJSON_GetObjectItemCaseSensitive(attrs,
-						    s_key_subs[i].key) == NULL) {
+			if (cJSON_GetObjectItemCaseSensitive(
+				    attrs, s_key_subs[i].key) == NULL) {
 				continue;
 			}
 
 			char key_copy[TB_ATTR_MAX_KEY_LEN];
-			strncpy(key_copy, s_key_subs[i].key, sizeof(key_copy) - 1);
+			strncpy(key_copy, s_key_subs[i].key,
+				sizeof(key_copy) - 1);
 			key_copy[sizeof(key_copy) - 1] = '\0';
 
 			tb_shared_attribute_key_cb_t key_cb = s_key_subs[i].cb;
@@ -403,7 +407,8 @@ static void shared_attr_handler(const char *topic, const char *payload,
 			key_cb(key_copy, buf, ud);
 			s_key_subs[i].dispatching = false;
 
-			if (s_key_subs[i].pending_remove || !s_key_subs[i].active) {
+			if (s_key_subs[i].pending_remove ||
+			    !s_key_subs[i].active) {
 				clear_key_subscription(&s_key_subs[i]);
 			}
 		}
@@ -561,11 +566,11 @@ static bool build_key_list(char *out, size_t cap, const char *const keys[],
 	return true;
 }
 
-static int attr_request_common(tb_client_t *client,
-			       const char *const client_keys[], size_t client_count,
-			       const char *const shared_keys[], size_t shared_count,
-			       tb_attribute_response_cb_t cb, void *user_data,
-			       uint32_t timeout_ms)
+static int
+attr_request_common(tb_client_t *client, const char *const client_keys[],
+		    size_t client_count, const char *const shared_keys[],
+		    size_t shared_count, tb_attribute_response_cb_t cb,
+		    void *user_data, uint32_t timeout_ms)
 {
 	if (client == NULL || cb == NULL ||
 	    (client_count == 0u && shared_count == 0u) ||
@@ -695,14 +700,14 @@ int tb_attributes_request_shared(tb_client_t *client, const char *const keys[],
 				   user_data, timeout_ms);
 }
 
-int tb_attributes_request(tb_client_t *client,
-			  const char *const client_keys[], size_t client_count,
-			  const char *const shared_keys[], size_t shared_count,
-			  tb_attribute_response_cb_t cb, void *user_data,
-			  uint32_t timeout_ms)
+int tb_attributes_request(tb_client_t *client, const char *const client_keys[],
+			  size_t client_count, const char *const shared_keys[],
+			  size_t shared_count, tb_attribute_response_cb_t cb,
+			  void *user_data, uint32_t timeout_ms)
 {
 	return attr_request_common(client, client_keys, client_count,
-				   shared_keys, shared_count, cb, user_data, timeout_ms);
+				   shared_keys, shared_count, cb, user_data,
+				   timeout_ms);
 }
 
 int tb_attributes_subscribe(tb_client_t *client, tb_shared_attribute_cb_t cb,
@@ -726,7 +731,8 @@ int tb_attributes_subscribe_key(
 	tb_client_t *client, const char *key, tb_shared_attribute_key_cb_t cb,
 	void *user_data, tb_shared_attribute_subscription_t **subscription)
 {
-	if (client == NULL || key == NULL || cb == NULL || subscription == NULL) {
+	if (client == NULL || key == NULL || cb == NULL ||
+	    subscription == NULL) {
 		return -1;
 	}
 

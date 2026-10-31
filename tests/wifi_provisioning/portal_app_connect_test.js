@@ -3,7 +3,7 @@
  * (run with: node tests/wifi_provisioning/portal_app_connect_test.js)
  *
  * Drives src/wifi_provisioning/web/app.js inside a minimal in-memory DOM and
- * verifies the TASK-126 Definition of Done:
+ * verifies the acceptance criteria:
  *
  *   1. Secured, open, and hidden-network connections submit credentials as a
  *      JSON request body (supports selected and manually entered SSIDs).

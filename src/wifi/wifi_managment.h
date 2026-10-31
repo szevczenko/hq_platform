@@ -31,16 +31,16 @@
  */
 
 /** @brief Maximum SSID length in characters (without null terminator). */
-#define MAX_SSID_SIZE        32
+#define MAX_SSID_SIZE 32
 
 /** @brief Maximum password length in characters (without null terminator). */
-#define MAX_PASSWORD_SIZE    64
+#define MAX_PASSWORD_SIZE 64
 
 /** @brief Maximum number of APs returned by a single scan. */
 #define WIFI_DRV_MAX_SCAN_AP 32
 
 /** @brief Default access point IP address. */
-#define DEFAULT_AP_IP      "10.10.0.1"
+#define DEFAULT_AP_IP "10.10.0.1"
 
 /** @brief Default access point gateway address. Should match @c DEFAULT_AP_IP. */
 #define DEFAULT_AP_GATEWAY "10.10.0.1"
@@ -55,18 +55,16 @@
 /* Public types --------------------------------------------------------------*/
 
 /** @brief Selects the operating role of the Wi-Fi driver. */
-typedef enum
-{
-  T_WIFI_TYPE_SERVER  = 1, /**< Access-point only mode. */
-  T_WIFI_TYPE_CLIENT  = 2, /**< Station (client) only mode. */
-  T_WIFI_TYPE_CLI_SER = 3, /**< Simultaneous AP + station mode. */
+typedef enum {
+	T_WIFI_TYPE_SERVER = 1, /**< Access-point only mode. */
+	T_WIFI_TYPE_CLIENT = 2, /**< Station (client) only mode. */
+	T_WIFI_TYPE_CLI_SER = 3, /**< Simultaneous AP + station mode. */
 } wifi_type_t;
 
 /** @brief Stores SSID and password of the last saved connection. */
-typedef struct
-{
-  char ssid[33];
-  char password[64];
+typedef struct {
+	char ssid[33];
+	char password[64];
 } wifi_mgmt_con_data_t;
 
 /**
@@ -76,42 +74,45 @@ typedef struct
  *          0 = connected, 1 = failed attempt, 2 = user disconnect,
  *          3 = lost connection.
  */
-typedef struct
-{
-  char ssid[MAX_SSID_SIZE + 1]; /**< SSID of the associated access point.   */
-  char ip[16];                  /**< Station IPv4 address string.            */
-  char netmask[16];             /**< Subnet mask string.                     */
-  char gw[16];                  /**< Default gateway string.                 */
-  int  urc;                     /**< Update reason code.                     */
+typedef struct {
+	char ssid[MAX_SSID_SIZE +
+		  1]; /**< SSID of the associated access point.   */
+	char ip[16]; /**< Station IPv4 address string.            */
+	char netmask[16]; /**< Subnet mask string.                     */
+	char gw[16]; /**< Default gateway string.                 */
+	int urc; /**< Update reason code.                     */
 } wifi_mgmt_ip_info_t;
 
 /** @brief Metadata for one access point returned by a scan. */
-typedef struct
-{
-  char ssid[MAX_SSID_SIZE + 1]; /**< SSID of the access point.   */
-  int  chan;                    /**< Wi-Fi channel number.        */
-  int  rssi;                   /**< Signal strength in dBm.      */
-  int  auth;                   /**< Authentication mode value.   */
+typedef struct {
+	char ssid[MAX_SSID_SIZE + 1]; /**< SSID of the access point.   */
+	int chan; /**< Wi-Fi channel number.        */
+	int rssi; /**< Signal strength in dBm.      */
+	int auth; /**< Authentication mode value.   */
 } wifi_mgmt_ap_info_t;
 
 /** @brief Collection of access point records from the last scan. */
-typedef struct
-{
-  uint16_t            count;                       /**< Number of valid entries. */
-  wifi_mgmt_ap_info_t items[WIFI_DRV_MAX_SCAN_AP]; /**< AP record array.         */
+typedef struct {
+	uint16_t count; /**< Number of valid entries. */
+	wifi_mgmt_ap_info_t
+		items[WIFI_DRV_MAX_SCAN_AP]; /**< AP record array.         */
 } wifi_mgmt_ap_list_t;
 
 /** @brief Prototype for connect/disconnect event callbacks (legacy API). */
-typedef void ( *wifi_mgmt_callback_t )( void );
+typedef void (*wifi_mgmt_callback_t)(void);
 
 /** @brief Typed Wi-Fi management events delivered to subscribers. */
-typedef enum
-{
-  WIFI_MGMT_EVENT_CONNECTED      = 0, /**< Station connected and obtained IP.   */
-  WIFI_MGMT_EVENT_DISCONNECTED   = 1, /**< Station disconnected (user or lost). */
-  WIFI_MGMT_EVENT_CONNECT_FAILED = 2, /**< Connect attempt failed.              */
-  WIFI_MGMT_EVENT_SCAN_COMPLETED = 3, /**< Scan finished; results are available. */
-  WIFI_MGMT_EVENT_MODE_CHANGED   = 4, /**< Driver operating mode changed.       */
+typedef enum {
+	WIFI_MGMT_EVENT_CONNECTED =
+		0, /**< Station connected and obtained IP.   */
+	WIFI_MGMT_EVENT_DISCONNECTED =
+		1, /**< Station disconnected (user or lost). */
+	WIFI_MGMT_EVENT_CONNECT_FAILED =
+		2, /**< Connect attempt failed.              */
+	WIFI_MGMT_EVENT_SCAN_COMPLETED =
+		3, /**< Scan finished; results are available. */
+	WIFI_MGMT_EVENT_MODE_CHANGED =
+		4, /**< Driver operating mode changed.       */
 } wifi_mgmt_event_t;
 
 /**
@@ -119,7 +120,7 @@ typedef enum
  * @param [in] event     - event that triggered the callback
  * @param [in] user_data - user context supplied at subscription time
  */
-typedef void ( *wifi_mgmt_event_cb_t )( wifi_mgmt_event_t event, void* user_data );
+typedef void (*wifi_mgmt_event_cb_t)(wifi_mgmt_event_t event, void *user_data);
 
 /* Public functions ----------------------------------------------------------*/
 
@@ -130,7 +131,7 @@ typedef void ( *wifi_mgmt_event_cb_t )( wifi_mgmt_event_t event, void* user_data
  * @note    Applies the mode change synchronously. Prefer
  *          @c wifi_mgmt_request_mode for runtime transitions.
  */
-void wifi_mgmt_set_wifi_type( wifi_type_t type );
+void wifi_mgmt_set_wifi_type(wifi_type_t type);
 
 /**
  * @brief   Set the provisioning soft-AP identity (broadcast name + password).
@@ -161,7 +162,7 @@ void wifi_mgmt_set_wifi_type( wifi_type_t type );
  *          identity.  Products MUST set their own identity; the platform does
  *          not impose one and ships no secret default.
  */
-bool wifi_mgmt_set_ap_credentials( const char* name, const char* password );
+bool wifi_mgmt_set_ap_credentials(const char *name, const char *password);
 
 /**
  * @brief   Asynchronously request a runtime transition to @p type.
@@ -179,7 +180,7 @@ bool wifi_mgmt_set_ap_credentials( const char* name, const char* password );
  * @note    This call never blocks on the transition result; a HAL start
  *          failure leaves the worker in a defined, recoverable state.
  */
-bool wifi_mgmt_request_mode( wifi_type_t type );
+bool wifi_mgmt_request_mode(wifi_type_t type);
 
 /**
  * @brief   Query the effective Wi-Fi operating mode.
@@ -197,7 +198,7 @@ bool wifi_mgmt_request_mode( wifi_type_t type );
  * @note    Only meaningful while the module is running; a stopped module
  *          reports the last committed mode.
  */
-wifi_type_t wifi_mgmt_get_mode( void );
+wifi_type_t wifi_mgmt_get_mode(void);
 
 /**
  * @brief   Initialize the Wi-Fi management module and spawn the worker task.
@@ -214,7 +215,7 @@ wifi_type_t wifi_mgmt_get_mode( void );
  *          Calling this function again after a successful init is a no-op.
  *          Call @c wifi_mgmt_set_wifi_type before this function.
  */
-void wifi_mgmt_init( void );
+void wifi_mgmt_init(void);
 
 /**
  * @brief   Request an acknowledged, restartable Wi-Fi stop.
@@ -237,7 +238,7 @@ void wifi_mgmt_init( void );
  * @note    Stop-before-init and repeated stop after an acknowledged clean stop
  *          return true without a fresh HAL round.
  */
-bool wifi_mgmt_stop( void );
+bool wifi_mgmt_stop(void);
 
 /**
  * @brief   Final deinitialization: join the Wi-Fi worker and release every
@@ -245,7 +246,7 @@ bool wifi_mgmt_stop( void );
  *
  * @details Bounded, owner-driven teardown that builds on the restartable
  *          @c wifi_mgmt_stop() protocol and the transactional init from
- *          TASK-135A.  Dependents must unsubscribe and cease all Wi-Fi
+ *          Dependents must unsubscribe and cease all Wi-Fi
  *          management calls before calling this; deinit does not race
  *          arbitrary published entry points.
  *
@@ -269,13 +270,13 @@ bool wifi_mgmt_stop( void );
  *          retry is retained; a parked worker after a failed task deletion
  *          remains represented as live and retryable.
  */
-bool wifi_mgmt_deinit( void );
+bool wifi_mgmt_deinit(void);
 
 /**
  * @brief   Start the Wi-Fi management state machine.
  * @note    Has no effect if already started.
  */
-void wifi_mgmt_start( void );
+void wifi_mgmt_start(void);
 
 /**
  * @brief   Wait until Wi-Fi startup completes.
@@ -294,14 +295,14 @@ void wifi_mgmt_start( void );
  * @note    When the module has not been started, or after @c wifi_mgmt_stop,
  *          the call returns false once @p timeout_ms elapses.
  */
-bool wifi_mgmt_wait_ready( uint32_t timeout_ms );
+bool wifi_mgmt_wait_ready(uint32_t timeout_ms);
 
 /**
  * @brief   Select the station to connect to from the last scan result.
  * @param   [in] num - zero-based index into the scanned AP list
  * @return  true if the index is valid, otherwise false
  */
-bool wifi_mgmt_set_from_ap_list( uint8_t num );
+bool wifi_mgmt_set_from_ap_list(uint8_t num);
 
 /**
  * @brief   Set the station SSID to connect to.
@@ -309,7 +310,7 @@ bool wifi_mgmt_set_from_ap_list( uint8_t num );
  * @param   [in] len  - length of @p name, must be < @c WIFI_HAL_SSID_MAX_LEN
  * @return  true if success, otherwise false
  */
-bool wifi_mgmt_set_ap_name( const char* name, size_t len );
+bool wifi_mgmt_set_ap_name(const char *name, size_t len);
 
 /**
  * @brief   Set the station password.
@@ -317,50 +318,50 @@ bool wifi_mgmt_set_ap_name( const char* name, size_t len );
  * @param   [in] len    - length of @p passwd
  * @return  true if success, otherwise false
  */
-bool wifi_mgmt_set_password( const char* passwd, size_t len );
+bool wifi_mgmt_set_password(const char *passwd, size_t len);
 
 /**
  * @brief   Request an asynchronous connect operation.
  * @return  false when driver is in AP-only mode, otherwise true
  */
-bool wifi_mgmt_connect( void );
+bool wifi_mgmt_connect(void);
 
 /**
  * @brief   Request an asynchronous disconnect operation.
  * @return  false when driver is in AP-only mode, otherwise true
  */
-bool wifi_mgmt_disconnect( void );
+bool wifi_mgmt_disconnect(void);
 
 /**
  * @brief   Check whether the driver is in the idle state and can connect.
  * @return  true if ready to accept @c wifi_mgmt_connect, otherwise false
  */
-bool wifi_mgmt_ready_to_connect( void );
+bool wifi_mgmt_ready_to_connect(void);
 
 /**
  * @brief   Check whether a connection attempt is currently in progress.
  * @return  true if connecting or waiting for IP, otherwise false
  */
-bool wifi_mgmt_trying_connect( void );
+bool wifi_mgmt_trying_connect(void);
 
 /**
  * @brief   Start a blocking Wi-Fi scan and wait for results.
  * @return  true if the scan was started successfully, otherwise false
  */
-bool wifi_mgmt_start_scan( void );
+bool wifi_mgmt_start_scan(void);
 
 /**
  * @brief   Start a non-blocking Wi-Fi scan; results delivered via event callback.
  * @return  true if the scan was started successfully, otherwise false
  */
-bool wifi_mgmt_start_scan_no_block( void );
+bool wifi_mgmt_start_scan_no_block(void);
 
 /**
  * @brief   Get the configured station SSID.
  * @param   [out] name - buffer to receive a null-terminated SSID string
  * @return  true if success, otherwise false
  */
-bool wifi_mgmt_get_ap_name( char* name );
+bool wifi_mgmt_get_ap_name(char *name);
 
 /**
  * @brief   Get the SSID of an access point from the last scan result.
@@ -368,13 +369,13 @@ bool wifi_mgmt_get_ap_name( char* name );
  * @param   [out] name   - buffer to receive the null-terminated SSID
  * @return  true if the index is valid, otherwise false
  */
-bool wifi_mgmt_get_name_from_scanned_list( uint8_t number, char* name );
+bool wifi_mgmt_get_name_from_scanned_list(uint8_t number, char *name);
 
 /**
  * @brief   Get the number of access points found in the last scan.
  * @param   [out] ap_count - receives the count of scanned APs
  */
-void wifi_mgmt_get_scan_result( uint16_t* ap_count );
+void wifi_mgmt_get_scan_result(uint16_t *ap_count);
 
 /**
  * @brief   Check whether a Wi-Fi scan is currently in progress.
@@ -382,7 +383,7 @@ void wifi_mgmt_get_scan_result( uint16_t* ap_count );
  * @note    Thread-safe; safe to call from the Mongoose task while the Wi-Fi
  *          worker task updates scan state.
  */
-bool wifi_mgmt_is_scan_active( void );
+bool wifi_mgmt_is_scan_active(void);
 
 /**
  * @brief   Get the scan generation number.
@@ -393,19 +394,19 @@ bool wifi_mgmt_is_scan_active( void );
  * @note    Thread-safe; safe to call from the Mongoose task while the Wi-Fi
  *          worker task updates scan state.
  */
-uint32_t wifi_mgmt_get_scan_generation( void );
+uint32_t wifi_mgmt_get_scan_generation(void);
 
 /**
  * @brief   Get the last measured RSSI of the current connection.
  * @return  RSSI value in dBm
  */
-int wifi_mgmt_get_rssi( void );
+int wifi_mgmt_get_rssi(void);
 
 /**
  * @brief   Check whether saved Wi-Fi credentials were loaded at startup.
  * @return  true if credentials were read from persistent storage, otherwise false
  */
-bool wifi_mgmt_is_read_data( void );
+bool wifi_mgmt_is_read_data(void);
 
 /**
  * @brief   Erase all saved Wi-Fi credentials from persistent storage.
@@ -448,7 +449,7 @@ bool wifi_mgmt_is_read_data( void );
  * @note    This call never logs credential content — only the outcome is
  *          logged, consistent with the platform Wi-Fi logging policy.
  */
-bool wifi_mgmt_erase_credentials( void );
+bool wifi_mgmt_erase_credentials(void);
 
 /**
  * @brief   Check whether the Wi-Fi management module is running.
@@ -460,31 +461,31 @@ bool wifi_mgmt_erase_credentials( void );
  * @note    Prefer @c wifi_mgmt_wait_ready over polling this function when the
  *          caller needs to distinguish task creation from completed init.
  */
-bool wifi_mgmt_is_running( void );
+bool wifi_mgmt_is_running(void);
 
 /**
  * @brief   Check whether the driver is in the idle state.
  * @return  true if idle, otherwise false
  */
-bool wifi_mgmt_is_idle( void );
+bool wifi_mgmt_is_idle(void);
 
 /**
  * @brief   Check whether the station is currently connected to an AP.
  * @return  true if connected and no reconnect is pending, otherwise false
  */
-bool wifi_mgmt_is_connected( void );
+bool wifi_mgmt_is_connected(void);
 
 /**
  * @brief   Check whether a scan can be started in the current state.
  * @return  true if scanning is allowed (idle or ready), otherwise false
  */
-bool wifi_mgmt_is_ready_to_scan( void );
+bool wifi_mgmt_is_ready_to_scan(void);
 
 /**
  * @brief   Enable or disable modem power-save mode.
  * @param   [in] state - true to enable power save, false to disable
  */
-void wifi_mgmt_power_save( bool state );
+void wifi_mgmt_power_save(bool state);
 
 /**
  * @brief   Subscribe to a typed Wi-Fi management event.
@@ -493,7 +494,8 @@ void wifi_mgmt_power_save( bool state );
  * @param   [in] user_data - user context passed to @p cb
  * @return  true on success, false on null callback or duplicate registration
  */
-bool wifi_mgmt_subscribe( wifi_mgmt_event_t event, wifi_mgmt_event_cb_t cb, void* user_data );
+bool wifi_mgmt_subscribe(wifi_mgmt_event_t event, wifi_mgmt_event_cb_t cb,
+			 void *user_data);
 
 /**
  * @brief   Remove a previously registered typed event subscription.
@@ -502,7 +504,8 @@ bool wifi_mgmt_subscribe( wifi_mgmt_event_t event, wifi_mgmt_event_cb_t cb, void
  * @param   [in] user_data - user context supplied at subscription time
  * @return  true if the subscription was found and removed, otherwise false
  */
-bool wifi_mgmt_unsubscribe( wifi_mgmt_event_t event, wifi_mgmt_event_cb_t cb, void* user_data );
+bool wifi_mgmt_unsubscribe(wifi_mgmt_event_t event, wifi_mgmt_event_cb_t cb,
+			   void *user_data);
 
 /**
  * @brief   Register a callback of the successful connect.
@@ -510,7 +513,7 @@ bool wifi_mgmt_unsubscribe( wifi_mgmt_event_t event, wifi_mgmt_event_cb_t cb, vo
  * @note    Compatibility wrapper around the typed event subscription,
  *          equivalent to subscribing to @c WIFI_MGMT_EVENT_CONNECTED.
  */
-void wifi_mgmt_register_connect_cb( wifi_mgmt_callback_t cb );
+void wifi_mgmt_register_connect_cb(wifi_mgmt_callback_t cb);
 
 /**
  * @brief   Register a callback of the disconnected event.
@@ -518,13 +521,13 @@ void wifi_mgmt_register_connect_cb( wifi_mgmt_callback_t cb );
  * @note    Compatibility wrapper around the typed event subscription,
  *          equivalent to subscribing to @c WIFI_MGMT_EVENT_DISCONNECTED.
  */
-void wifi_mgmt_register_disconnect_cb( wifi_mgmt_callback_t cb );
+void wifi_mgmt_register_disconnect_cb(wifi_mgmt_callback_t cb);
 
 /**
  * @brief   Get the number of clients currently connected to the soft-AP.
  * @return  client count
  */
-uint32_t wifi_mgmt_get_client_count( void );
+uint32_t wifi_mgmt_get_client_count(void);
 
 /**
  * @brief   Get the station IPv4 address as a string.
@@ -532,24 +535,24 @@ uint32_t wifi_mgmt_get_client_count( void );
  * @param   [in]  len - size of @p ip buffer in bytes
  * @return  true if success, otherwise false
  */
-bool wifi_mgmt_get_ip_addr( char* ip, size_t len );
+bool wifi_mgmt_get_ip_addr(char *ip, size_t len);
 
 /**
  * @brief   Get structured IP information for the current connection.
  * @param   [out] info - pointer to @c wifi_mgmt_ip_info_t to be filled
  * @return  true if success, otherwise false
  */
-bool wifi_mgmt_get_ip_info( wifi_mgmt_ip_info_t* info );
+bool wifi_mgmt_get_ip_info(wifi_mgmt_ip_info_t *info);
 
 /**
  * @brief   Get a snapshot of the last scan result as a structured list.
  * @param   [out] list - pointer to @c wifi_mgmt_ap_list_t to be filled
  * @return  true if success, otherwise false
  */
-bool wifi_mgmt_get_access_points( wifi_mgmt_ap_list_t* list );
+bool wifi_mgmt_get_access_points(wifi_mgmt_ap_list_t *list);
 
 /* ----------------------------------------------------------------------------
- * Test-only lifecycle observability (TASK-135C).
+ * Test-only lifecycle observability.
  *
  * Declared/defined exclusively behind WIFI_MGMT_TEST_OBSERVABILITY.  A normal
  * production build never defines this macro, so none of the symbols in this
@@ -560,33 +563,31 @@ bool wifi_mgmt_get_access_points( wifi_mgmt_ap_list_t* list );
  * ------------------------------------------------------------------------- */
 #ifdef WIFI_MGMT_TEST_OBSERVABILITY
 
-#define WIFI_MGMT_TEST_OBJ_IP_SEM      (1u << 0)
-#define WIFI_MGMT_TEST_OBJ_SCAN_SEM    (1u << 1)
-#define WIFI_MGMT_TEST_OBJ_READY_SEM   (1u << 2)
-#define WIFI_MGMT_TEST_OBJ_STOP_SEM    (1u << 3)
-#define WIFI_MGMT_TEST_OBJ_QUIT_SEM    (1u << 4)
+#define WIFI_MGMT_TEST_OBJ_IP_SEM (1u << 0)
+#define WIFI_MGMT_TEST_OBJ_SCAN_SEM (1u << 1)
+#define WIFI_MGMT_TEST_OBJ_READY_SEM (1u << 2)
+#define WIFI_MGMT_TEST_OBJ_STOP_SEM (1u << 3)
+#define WIFI_MGMT_TEST_OBJ_QUIT_SEM (1u << 4)
 #define WIFI_MGMT_TEST_OBJ_EVENT_MUTEX (1u << 5)
 #define WIFI_MGMT_TEST_OBJ_STATE_MUTEX (1u << 6)
 #define WIFI_MGMT_TEST_OBJ_WORKER_TASK (1u << 7)
 
 /** Mask with every success-critical synchronization object. */
-#define WIFI_MGMT_TEST_OBJ_SYNC_MASK ( WIFI_MGMT_TEST_OBJ_IP_SEM      | \
-                                       WIFI_MGMT_TEST_OBJ_SCAN_SEM     | \
-                                       WIFI_MGMT_TEST_OBJ_READY_SEM    | \
-                                       WIFI_MGMT_TEST_OBJ_STOP_SEM     | \
-                                       WIFI_MGMT_TEST_OBJ_QUIT_SEM     | \
-                                       WIFI_MGMT_TEST_OBJ_EVENT_MUTEX  | \
-                                       WIFI_MGMT_TEST_OBJ_STATE_MUTEX )
+#define WIFI_MGMT_TEST_OBJ_SYNC_MASK                                    \
+	(WIFI_MGMT_TEST_OBJ_IP_SEM | WIFI_MGMT_TEST_OBJ_SCAN_SEM |      \
+	 WIFI_MGMT_TEST_OBJ_READY_SEM | WIFI_MGMT_TEST_OBJ_STOP_SEM |   \
+	 WIFI_MGMT_TEST_OBJ_QUIT_SEM | WIFI_MGMT_TEST_OBJ_EVENT_MUTEX | \
+	 WIFI_MGMT_TEST_OBJ_STATE_MUTEX)
 
 /** Mask of every live object including the worker task. */
-#define WIFI_MGMT_TEST_OBJ_ALL_MASK  ( WIFI_MGMT_TEST_OBJ_SYNC_MASK | \
-                                       WIFI_MGMT_TEST_OBJ_WORKER_TASK )
+#define WIFI_MGMT_TEST_OBJ_ALL_MASK \
+	(WIFI_MGMT_TEST_OBJ_SYNC_MASK | WIFI_MGMT_TEST_OBJ_WORKER_TASK)
 
 /** The number of live objects reported by a fully-initialized module. */
 #define WIFI_MGMT_TEST_OBJ_ALL_COUNT 8U
 
 /**
- * @brief   Test-only synchronized lifecycle snapshot (TASK-135C).
+ * @brief   Test-only synchronized lifecycle snapshot.
  *
  * @details Exposes the live worker count (0 or one), the lifecycle generation
  *          (unchanged across stop/start, new after a reinit), and a management
@@ -594,12 +595,11 @@ bool wifi_mgmt_get_access_points( wifi_mgmt_ap_list_t* list );
  *          values; a pristine (never initialized) module reports zero worker,
  *          zero mask and zero count.
  */
-typedef struct
-{
-  uint32_t lifecycle_generation; /**< Incremented by each successful init. */
-  uint32_t worker_live;          /**< 1 when the Wi-Fi worker task exists. */
-  uint32_t objects_mask;         /**< Bitmask of live management objects.  */
-  uint32_t object_count;         /**< Number of live management objects.   */
+typedef struct {
+	uint32_t lifecycle_generation; /**< Incremented by each successful init. */
+	uint32_t worker_live; /**< 1 when the Wi-Fi worker task exists. */
+	uint32_t objects_mask; /**< Bitmask of live management objects.  */
+	uint32_t object_count; /**< Number of live management objects.   */
 } wifi_mgmt_test_snapshot_t;
 
 /**
@@ -613,7 +613,7 @@ typedef struct
  * @param   [out] out - destination for the snapshot
  * @return  true on success, false when @p out is NULL.
  */
-bool wifi_mgmt_test_snapshot( wifi_mgmt_test_snapshot_t* out );
+bool wifi_mgmt_test_snapshot(wifi_mgmt_test_snapshot_t *out);
 
 #endif /* WIFI_MGMT_TEST_OBSERVABILITY */
 

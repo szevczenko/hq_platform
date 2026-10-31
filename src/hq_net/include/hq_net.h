@@ -12,25 +12,23 @@ extern "C" {
 #define HQ_NET_WAIT_POLL_INTERVAL_MS 50u
 
 /** Available transport backends for this platform build. */
-typedef enum hq_net_backend {
-    HQ_NET_BACKEND_WIFI = 0
-} hq_net_backend_t;
+typedef enum hq_net_backend { HQ_NET_BACKEND_WIFI = 0 } hq_net_backend_t;
 
 /** Startup behavior selected by the consuming project. */
 typedef enum hq_net_startup_mode {
-    /** Fresh Wi-Fi devices start AP+station; saved credentials use station. */
-    HQ_NET_STARTUP_MODE_PROVISIONING = 0,
-    /** Always start the station interface only. */
-    HQ_NET_STARTUP_MODE_STATION_ONLY = 1
+	/** Fresh Wi-Fi devices start AP+station; saved credentials use station. */
+	HQ_NET_STARTUP_MODE_PROVISIONING = 0,
+	/** Always start the station interface only. */
+	HQ_NET_STARTUP_MODE_STATION_ONLY = 1
 } hq_net_startup_mode_t;
 
 /** Backend and startup policy; contains no backend-specific types. */
 typedef struct hq_net_config {
-    hq_net_backend_t backend;
-    hq_net_startup_mode_t startup_mode;
-    /** Required for provisioning mode; the password must be non-empty. */
-    const char *provisioning_ap_name;
-    const char *provisioning_ap_password;
+	hq_net_backend_t backend;
+	hq_net_startup_mode_t startup_mode;
+	/** Required for provisioning mode; the password must be non-empty. */
+	const char *provisioning_ap_name;
+	const char *provisioning_ap_password;
 } hq_net_config_t;
 
 /**
@@ -42,22 +40,22 @@ typedef struct hq_net_config {
  * delivery; keep them short and non-blocking.
  */
 typedef struct hq_net_callbacks {
-    void (*on_connected)(void *context);
-    void (*before_disconnected)(void *context);
-    void (*on_disconnected)(void *context);
-    void *context;
+	void (*on_connected)(void *context);
+	void (*before_disconnected)(void *context);
+	void (*on_disconnected)(void *context);
+	void *context;
 } hq_net_callbacks_t;
 
 typedef enum hq_net_status {
-    HQ_NET_OK = 0,
-    HQ_NET_ERR_INVALID_ARGUMENT = -1,
-    HQ_NET_ERR_ALREADY_STARTED = -2,
-    HQ_NET_ERR_START_FAILED = -3
+	HQ_NET_OK = 0,
+	HQ_NET_ERR_INVALID_ARGUMENT = -1,
+	HQ_NET_ERR_ALREADY_STARTED = -2,
+	HQ_NET_ERR_START_FAILED = -3
 } hq_net_status_t;
 
 /** Start and synchronously wait for backend readiness before returning. */
 int hq_net_start(const hq_net_config_t *config,
-                 const hq_net_callbacks_t *callbacks);
+		 const hq_net_callbacks_t *callbacks);
 /** Disarm callbacks, unsubscribe, and request backend disconnect. */
 void hq_net_stop(void);
 bool hq_net_is_connected(void);

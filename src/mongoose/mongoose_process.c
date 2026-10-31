@@ -14,21 +14,21 @@
 #define CONFIG_MONGOOSE_LOG_LEVEL 2
 #endif
 
-#define MONGOOSE_POLL_STACK_SIZE    (OSAL_TASK_MIN_STACK_SIZE * 8)
-#define MONGOOSE_POLL_MS            10
+#define MONGOOSE_POLL_STACK_SIZE (OSAL_TASK_MIN_STACK_SIZE * 8)
+#define MONGOOSE_POLL_MS 10
 #define MONGOOSE_INVOKE_QUEUE_DEPTH 16
 
 struct mg_mgr mgr;
 
-static volatile bool             s_running        = false;
-static volatile bool             s_stop_requested = false;
-static volatile bool             s_shutting_down  = false;
-static osal_bin_sem_id_t         s_stopped_sem;
-static osal_task_id_t            s_poll_task_id;
-static osal_mutex_id_t           s_state_mutex;
-static osal_mutex_id_t           s_lifecycle_mutex;
-static volatile uint8_t          s_state_mutex_init;
-static bool                      s_poll_stopped;
+static volatile bool s_running = false;
+static volatile bool s_stop_requested = false;
+static volatile bool s_shutting_down = false;
+static osal_bin_sem_id_t s_stopped_sem;
+static osal_task_id_t s_poll_task_id;
+static osal_mutex_id_t s_state_mutex;
+static osal_mutex_id_t s_lifecycle_mutex;
+static volatile uint8_t s_state_mutex_init;
+static bool s_poll_stopped;
 
 /* Each queued invocation is a heap-allocated record independently owned by the
  * caller and by the poll thread (refs starts at 2).  The caller owns one
@@ -40,10 +40,10 @@ static bool                      s_poll_stopped;
  * pointer or a semaphore that the caller deleted. */
 typedef struct mongoose_invoke_record {
 	mongoose_process_fn_t fn;
-	void                *user;
-	osal_bin_sem_id_t     done_sem;   /* Caller's per-invocation completion */
-	int32_t               refs;        /* 2 = caller + poll thread ownership */
-	uint8_t               cancelled;   /* Set when the callback will not run */
+	void *user;
+	osal_bin_sem_id_t done_sem; /* Caller's per-invocation completion */
+	int32_t refs; /* 2 = caller + poll thread ownership */
+	uint8_t cancelled; /* Set when the callback will not run */
 } mongoose_invoke_record_t;
 
 /* The queue holds a pointer to a record.  Ownership of the pointed-to record
@@ -52,9 +52,9 @@ typedef struct {
 	mongoose_invoke_record_t *rec;
 } mongoose_invoke_item_t;
 
-static osal_queue_id_t       s_invoke_q;
+static osal_queue_id_t s_invoke_q;
 static struct mg_connection *s_control_nc;
-static unsigned long         s_control_conn_id;
+static unsigned long s_control_conn_id;
 
 static bool mongoose_state_mutex_ensure(void)
 {
@@ -68,7 +68,8 @@ static bool mongoose_state_mutex_ensure(void)
 			return false;
 		}
 		s_state_mutex = mutex;
-		if (osal_mutex_create(&s_lifecycle_mutex, "mg_lifecycle") != OSAL_SUCCESS) {
+		if (osal_mutex_create(&s_lifecycle_mutex, "mg_lifecycle") !=
+		    OSAL_SUCCESS) {
 			(void)osal_mutex_delete(s_state_mutex);
 			s_state_mutex = NULL;
 			s_state_mutex_init = 0;
@@ -156,15 +157,15 @@ void MongooseProcess_Init(void)
 	if (s_running)
 		goto out_unlock;
 
-	s_stop_requested  = false;
-	s_shutting_down   = false;
-	s_poll_stopped    = false;
-	s_invoke_q        = NULL;
-	s_control_nc      = NULL;
+	s_stop_requested = false;
+	s_shutting_down = false;
+	s_poll_stopped = false;
+	s_invoke_q = NULL;
+	s_control_nc = NULL;
 	s_control_conn_id = 0;
-	#if defined(MG_ENABLE_PACKED_FS) && MG_ENABLE_PACKED_FS
+#if defined(MG_ENABLE_PACKED_FS) && MG_ENABLE_PACKED_FS
 	mg_mem_files = mg_packed_files;
-	#endif
+#endif
 	mg_mgr_init(&mgr);
 	mg_wakeup_init(&mgr);
 	mg_log_set(CONFIG_MONGOOSE_LOG_LEVEL);
@@ -176,16 +177,18 @@ void MongooseProcess_Init(void)
 		goto err_mgr_free;
 #endif
 
-	if (osal_bin_sem_create(&s_stopped_sem, "mg_stopped",
-				OSAL_SEM_EMPTY) != OSAL_SUCCESS)
+	if (osal_bin_sem_create(&s_stopped_sem, "mg_stopped", OSAL_SEM_EMPTY) !=
+	    OSAL_SUCCESS)
 		goto err_mgr_free;
 
-	if (osal_queue_create(&s_invoke_q, "mg_invoke", MONGOOSE_INVOKE_QUEUE_DEPTH,
+	if (osal_queue_create(&s_invoke_q, "mg_invoke",
+			      MONGOOSE_INVOKE_QUEUE_DEPTH,
 			      sizeof(mongoose_invoke_item_t)) != OSAL_SUCCESS)
 		goto err_stopped_sem_delete;
 
 	/* Control connection used to wake the poll thread for queued callbacks. */
-	s_control_nc = mg_listen(&mgr, "udp://127.0.0.1:0", invoke_control_cb, NULL);
+	s_control_nc =
+		mg_listen(&mgr, "udp://127.0.0.1:0", invoke_control_cb, NULL);
 	if (s_control_nc == NULL)
 		goto err_invoke_q_delete;
 	s_control_conn_id = s_control_nc->id;
@@ -202,7 +205,7 @@ out_unlock:
 	return;
 
 err_control_close:
-	s_control_nc      = NULL;
+	s_control_nc = NULL;
 	s_control_conn_id = 0;
 err_invoke_q_delete:
 	(void)osal_queue_delete(s_invoke_q);
@@ -227,13 +230,14 @@ void MongooseProcess_Deinit(void)
 		(void)osal_mutex_give(s_lifecycle_mutex);
 		return;
 	}
-	s_shutting_down  = true;
+	s_shutting_down = true;
 	s_stop_requested = true;
 	(void)osal_mutex_give(s_state_mutex);
 
 	/* A timeout or failed task join retains every resource for a later retry. */
 	if (!s_poll_stopped) {
-		if (osal_bin_sem_timed_wait(s_stopped_sem, 2000) != OSAL_SUCCESS) {
+		if (osal_bin_sem_timed_wait(s_stopped_sem, 2000) !=
+		    OSAL_SUCCESS) {
 			(void)osal_mutex_give(s_lifecycle_mutex);
 			return;
 		}
@@ -252,23 +256,23 @@ void MongooseProcess_Deinit(void)
 		(void)osal_queue_delete(s_invoke_q);
 		s_invoke_q = NULL;
 	}
-	s_control_nc      = NULL;
+	s_control_nc = NULL;
 	s_control_conn_id = 0;
-	s_running         = false;
-	s_shutting_down   = false;
+	s_running = false;
+	s_shutting_down = false;
 	mg_mgr_free(&mgr);
 	(void)osal_mutex_give(s_state_mutex);
 	(void)osal_mutex_give(s_lifecycle_mutex);
 }
 
 bool MongooseProcess_Invoke(mongoose_process_fn_t fn, void *user,
-                            uint32_t timeout_ms)
+			    uint32_t timeout_ms)
 {
-	mongoose_invoke_item_t    item;
+	mongoose_invoke_item_t item;
 	mongoose_invoke_record_t *rec;
-	uint32_t                  start;
-	uint32_t                  deadline;
-	bool                      success = false;
+	uint32_t start;
+	uint32_t deadline;
+	bool success = false;
 
 	/* Fast-path reject before alloc.  The locked re-check below is the
 	 * authoritative guard that serializes against Deinit(). */
@@ -285,9 +289,9 @@ bool MongooseProcess_Invoke(mongoose_process_fn_t fn, void *user,
 	rec = malloc(sizeof(*rec));
 	if (rec == NULL)
 		return false;
-	rec->fn        = fn;
-	rec->user      = user;
-	rec->refs      = 2;
+	rec->fn = fn;
+	rec->user = user;
+	rec->refs = 2;
 	rec->cancelled = 0;
 	if (osal_bin_sem_create(&rec->done_sem, "mg_inv_done",
 				OSAL_SEM_EMPTY) != OSAL_SUCCESS) {

@@ -621,7 +621,7 @@ if(CONFIG_WIFI_HTTP_PROVISIONING)
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
   )
 
-  # TASK-130 smoke test: launches the built demo against the simulated Wi-Fi
+  # Provisioning demo smoke test: launches the built demo against the simulated Wi-Fi
   # HAL, exercises the portal HTTP workflows and the captive DNS responder,
   # then triggers a clean shutdown (SIGTERM) and proves both listener ports
   # (8080 TCP, 10053 UDP) are released. Runs under the unit label so the

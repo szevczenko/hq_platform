@@ -240,7 +240,7 @@ static bool _wait_idle( uint32_t timeout_ms )
   return wifi_mgmt_is_idle();
 }
 
-/* Copy a full synchronized mock state snapshot for assertions.  The TASK-139
+/* Copy a full synchronized mock state snapshot for assertions.  The
  * snapshot API never returns the mutable global address: it copies the complete
  * state under the mock mutex, so a tester never holds or retains a pointer into
  * g_mock while the Wi-Fi worker writes it. */
@@ -251,7 +251,7 @@ static void _snap_mock( wifi_hal_mock_state_t* out )
 }
 
 /* ============================================================================
- * TASK-135D  Serialized owner helper
+ * Serialized owner helper
  *
  * A single dedicated owner task executes exactly one wifi_mgmt_stop() per
  * command.  It is controlled entirely by OSAL binary semaphores:
@@ -1282,7 +1282,7 @@ static void test_stop_deinit_failure_retry( void )
 }
 
 /* ============================================================================
- * TASK-135D  Deterministic stop budget expiry while _state_init() is parked
+ * Deterministic stop budget expiry while _state_init() is parked
  *
  * Holds a fresh wifi_hal_init() round so the worker is parked inside
  * _state_init().  A single serialized stop must then exhaust its wall-clock
@@ -1358,7 +1358,7 @@ static void test_stop_timeout_with_init_parked( void )
 }
 
 /* ============================================================================
- * TASK-135D  Stale-token stop regression
+ * Stale-token stop regression
  *
  * A dedicated owner helper (stop_owner_ctx_t) executes one stop command at a
  * time.  Round-1 deinit is held; stop 1 (accepted, mock round-1 entered) times
@@ -1462,12 +1462,12 @@ static void test_stale_token_stop_regression( void )
   (void) osal_bin_sem_delete( ctx.done_sem );
 }
 /* ============================================================================
- * TASK-135A  Repeated successful init is a no-op
+ * Repeated successful init is a no-op
  *
  * Calling wifi_mgmt_init() again after a successful init must be idempotent:
  * it must neither spawn a second worker nor tear down (and then rebuild) the
  * live module.  Worker-count observability is intentionally deferred to
- * TASK-135C, so this regression observes the no-op contract through the
+ * lifecycle tests, so this regression observes the no-op contract through the
  * management subscription storage: a temporary typed subscription registered
  * before the repeated init must survive it. A naive re-init would wipe that
  * storage (and clear any callbacks), so the duplicate-rejection and
@@ -1496,13 +1496,13 @@ static void test_repeated_init_is_noop( void )
   _reset_event( &g_ev_repeat_init );
 }
 /* ============================================================================
- * TASK-135C  Deterministic Wi-Fi lifecycle regression
+ * Deterministic Wi-Fi lifecycle regression
  *
  * Runs full management lifetimes (init -> init -> start -> ready -> stop ->
  * start -> ready -> deinit -> deinit) and observes them through the test-only
  * snapshot API (WIFI_MGMT_TEST_OBSERVABILITY) exposed by wifi_managment.c/h.
- * All synchronization is inherited from the TASK-134B acknowledged lifecycle
- * rounds and TASK-134B2 snapshots; no unsynchronized volatile completion flag
+ * All synchronization is inherited from the acknowledged lifecycle
+ * rounds and lifecycle snapshots; no unsynchronized volatile completion flag
  * or helper-task sleep ordering is introduced here.
  * ========================================================================== */
 
@@ -1892,7 +1892,7 @@ static void test_lifecycle_timed_out_deinit_retains_objects( void )
 }
 
 /* ============================================================================
- * TASK-014: Runtime provisioning AP identity
+ * Runtime provisioning AP identity
  *
  * The provisioning soft-AP identity is a runtime configuration:
  *   - wifi_mgmt_set_ap_credentials() is honored when called before start,
@@ -1973,7 +1973,7 @@ static bool _log_capture_contains( const char* needle )
 }
 
 /* Fresh stopped/uninitialized boundary for the standalone identity tests: a
- * clean deinit baseline (like the TASK-135C lifecycle tests), an empty
+ * clean deinit baseline (like the lifecycle tests), an empty
  * credential file, and a reset mock. */
 static void _ap_identity_clean_baseline( void )
 {
@@ -2169,7 +2169,7 @@ static void test_ap_credentials_password_never_logged( void )
 }
 
 /* ============================================================================
- * TASK-015: Saved-credential erase API
+ * Saved-credential erase API
  *
  * wifi_mgmt_erase_credentials() removes the persisted credential file, is
  * idempotent, is safe in every Wi-Fi state (stopped, running-disconnected,
@@ -2407,7 +2407,7 @@ void wifi_mgmt_tests_run( void )
    * mock barrier and proves readiness is not reported before the callback is
    * installed. */
 
-  /* TASK-135A: a repeat of a successful init must be an idempotent no-op. */
+  /* A repeat of a successful init must be an idempotent no-op. */
   RUN_TEST( test_repeated_init_is_noop );
 
   /* --- Run all tests sequentially (single lifecycle) --- */
@@ -2443,7 +2443,7 @@ void wifi_mgmt_tests_run( void )
   wifi_mgmt_stop();
   osal_task_delay_ms( 300 );
 
-  /* --- TASK-014: runtime provisioning AP identity (isolated lifetimes) ---
+  /* --- Runtime provisioning AP identity (isolated lifetimes) ---
    * Each test starts from a clean deinit baseline and runs its own full
    * lifecycle so the runtime setter is always evaluated in its documented
    * pre-start window. */
@@ -2453,7 +2453,7 @@ void wifi_mgmt_tests_run( void )
   RUN_TEST( test_ap_credentials_empty_password_opens_ap );
   RUN_TEST( test_ap_credentials_password_never_logged );
 
-  /* --- TASK-015: saved-credential erase API (isolated lifetimes) ---
+  /* --- Saved-credential erase API (isolated lifetimes) ---
    * Each test starts from a clean deinit baseline and runs its own full
    * lifecycle so erase is exercised across every Wi-Fi state (stopped,
    * running-disconnected, running-connected). */
@@ -2462,7 +2462,7 @@ void wifi_mgmt_tests_run( void )
   RUN_TEST( test_erase_credentials_while_connected );
   RUN_TEST( test_erase_credentials_password_never_logged );
 
-  /* --- TASK-135C: deterministic lifecycle regression (isolated lifetimes) ---
+  /* --- Deterministic lifecycle regression (isolated lifetimes) ---
    * Each lifecycle test deinitializes the single-lifecycle module above and
    * runs its own full init/stop/deinit lifetimes from a clean boundary, so it
    * never races the state-machine tests.  They leave the module either cleanly

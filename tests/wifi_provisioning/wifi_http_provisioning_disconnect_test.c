@@ -16,7 +16,7 @@
  *    after a station disconnect,
  *  - unsupported HTTP methods are rejected with 405.
  *
- * TASK-140 makes the scenario event-driven instead of boolean-poll driven:
+ * The scenario is event-driven instead of boolean-poll driven:
  *  - each scenario runs through RUN_TEST() so Unity installs its setjmp frame
  *    and an assertion failure is reported as a test failure instead of a
  *    SEGFAULT,

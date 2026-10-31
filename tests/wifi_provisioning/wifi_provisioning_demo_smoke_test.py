@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TASK-130 - POSIX provisioning demo smoke test.
+POSIX provisioning demo smoke test.
 
 Launches the built `wifi_provisioning_demo` (simulated Wi-Fi) and verifies its
 Definition of Done end-to-end:

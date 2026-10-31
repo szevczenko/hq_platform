@@ -14,20 +14,20 @@ extern "C" {
 #define TB_IDENTITY_MAX_FILE_BYTES 2048U
 
 typedef struct tb_identity_credentials {
-    char client_id[TB_IDENTITY_CLIENT_ID_MAX_LEN + 1U];
-    char access_token[TB_IDENTITY_TOKEN_MAX_LEN + 1U];
+	char client_id[TB_IDENTITY_CLIENT_ID_MAX_LEN + 1U];
+	char access_token[TB_IDENTITY_TOKEN_MAX_LEN + 1U];
 } tb_identity_credentials_t;
 
 typedef enum tb_identity_status {
-    TB_IDENTITY_OK = 0,
-    TB_IDENTITY_ERR_ARGUMENT = -1,
-    TB_IDENTITY_ERR_IO = -2,
-    TB_IDENTITY_ERR_NOT_FOUND = -3,
-    TB_IDENTITY_ERR_MALFORMED = -4,
-    TB_IDENTITY_ERR_BOUNDS = -5,
-    TB_IDENTITY_ERR_UNKNOWN_SCHEMA = -6,
-    TB_IDENTITY_ERR_EMPTY_CLIENT_ID = -7,
-    TB_IDENTITY_ERR_EMPTY_TOKEN = -8
+	TB_IDENTITY_OK = 0,
+	TB_IDENTITY_ERR_ARGUMENT = -1,
+	TB_IDENTITY_ERR_IO = -2,
+	TB_IDENTITY_ERR_NOT_FOUND = -3,
+	TB_IDENTITY_ERR_MALFORMED = -4,
+	TB_IDENTITY_ERR_BOUNDS = -5,
+	TB_IDENTITY_ERR_UNKNOWN_SCHEMA = -6,
+	TB_IDENTITY_ERR_EMPTY_CLIENT_ID = -7,
+	TB_IDENTITY_ERR_EMPTY_TOKEN = -8
 } tb_identity_status_t;
 
 /* The caller chooses the path and must enforce any provisioning policy. */

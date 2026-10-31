@@ -16,8 +16,7 @@ typedef struct EmbeddedCli hq_cmd_cli_t;
  */
 typedef void (*hq_cmd_handler_t)(hq_cmd_cli_t *cli, char *args, void *context);
 
-typedef struct
-{
+typedef struct {
 	const char *name;
 	const char *help;
 	bool tokenize_args;

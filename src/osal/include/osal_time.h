@@ -9,10 +9,9 @@
  * Provides a portable time structure with seconds and nanoseconds
  * resolution, analogous to struct timespec.
  */
-typedef struct
-{
-    int64_t tv_sec;  /**< Seconds */
-    int64_t tv_nsec; /**< Nanoseconds (0 to 999999999) */
+typedef struct {
+	int64_t tv_sec; /**< Seconds */
+	int64_t tv_nsec; /**< Nanoseconds (0 to 999999999) */
 } osal_time_t;
 
 /**
@@ -24,7 +23,7 @@ typedef struct
  */
 static inline int64_t osal_time_get_total_seconds(osal_time_t t)
 {
-    return t.tv_sec;
+	return t.tv_sec;
 }
 
 #endif /* OSAL_TIME_H */

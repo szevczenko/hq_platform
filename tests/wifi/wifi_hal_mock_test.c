@@ -40,7 +40,7 @@ static wifi_hal_init_t _make_init( const char* ap_dns )
 }
 
 /* Copy a full synchronized state snapshot for assertions.  The snapshot API
- * (TASK-139) never returns the mutable global address: it copies the complete
+ * never returns the mutable global address: it copies the complete
  * state under the mock mutex, so a reader never holds a pointer into g_mock
  * while a worker writes it. */
 static void _snap_mock( wifi_hal_mock_state_t* out )
@@ -167,7 +167,7 @@ static void test_ipv4_validator( void )
 }
 
 /* ============================================================================
- * TASK-134B focused reset/init cases
+ * Focused reset/init cases
  *
  * Completion is observed with a semaphore.  The tests never infer entry or
  * completion from a delay or from an unsynchronized flag.
@@ -387,7 +387,7 @@ static void test_reset_rejected_while_init_held( void )
   TEST_ASSERT_EQUAL( 0, (int) st.init_count );
 }
 /* ============================================================================
- * TASK-134B1 focused cases
+ * Focused cases
  *
  * Single-worker lifecycle generations and per-round barriers.
  * ========================================================================== */
@@ -557,12 +557,12 @@ static void test_deinit_hold_blocks_reset_until_release( void )
 
 
 /* ============================================================================
- * TASK-134B2 focused lifecycle snapshot + configured-result cases
+ * Focused lifecycle snapshot + configured-result cases
  *
  * The mock now exposes a race-free, synchronized lifecycle snapshot
  * (wifi_hal_mock_get_lifecycle) plus mutex-protected init/stop/deinit result
- * setters.  Every configured failure is still a completed attempt so TASK-135
- * can build retry flows without racing the worker.
+ * setters.  Every configured failure is still a completed attempt so retry
+ * flows can be built without racing the worker.
  * ========================================================================== */
 
 static void test_lifecycle_snapshot_fields_and_zeroing( void )
@@ -769,7 +769,7 @@ static void test_event_delivery_holds_no_lock_during_callback( void )
   wifi_hal_mock_reset();
 }
 /* ============================================================================
- * TASK-139 focused cases
+ * Focused cases
  *
  * Full synchronized state snapshot (no caller keeps an address into g_mock),
  * mutex-protected result/configuration setters, and the connection /
@@ -1170,7 +1170,7 @@ void wifi_hal_mock_tests_run( void )
   RUN_TEST( test_deinit_failure_and_success_in_snapshot );
   RUN_TEST( test_event_delivery_holds_no_lock_during_callback );
 
-  /* TASK-139: full snapshot-copy API, locked config/results, and the
+  /* Full snapshot-copy API, locked config/results, and the
      connect / mode-start / GOT_IP / SCAN_DONE acknowledged channels. */
   RUN_TEST( test_state_snapshot_copy_api );
   RUN_TEST( test_connect_channel_and_hold );

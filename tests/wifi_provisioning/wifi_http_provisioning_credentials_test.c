@@ -401,7 +401,7 @@ static void run_credentials_tests( void )
 }
 
 /* ------------------------------------------------------------------ */
-/* Saved-credential erase (TASK-015).                                   */
+/* Saved-credential erase. */
 /*                                                                      */
 /* The fixture leaves Wi-Fi management running on a fresh filesystem, so */
 /* this scenario covers the running-state guarantee of the erase API:    */

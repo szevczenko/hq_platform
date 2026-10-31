@@ -17,9 +17,8 @@
  * @retval OSAL_INVALID_POINTER   sem_id is NULL
  * @retval OSAL_INVALID_SEM_VALUE Invalid initial_value (not 0 or 1)
  */
-osal_status_t osal_bin_sem_create(osal_bin_sem_id_t *sem_id,
-                                  const char *name,
-                                  uint32_t initial_value);
+osal_status_t osal_bin_sem_create(osal_bin_sem_id_t *sem_id, const char *name,
+				  uint32_t initial_value);
 
 /**
  * @brief Delete a binary semaphore
@@ -55,7 +54,8 @@ osal_status_t osal_bin_sem_take(osal_bin_sem_id_t sem_id);
  * @retval OSAL_SUCCESS       Semaphore acquired
  * @retval OSAL_SEM_TIMEOUT   Timeout expired
  */
-osal_status_t osal_bin_sem_timed_wait(osal_bin_sem_id_t sem_id, uint32_t timeout_ms);
+osal_status_t osal_bin_sem_timed_wait(osal_bin_sem_id_t sem_id,
+				      uint32_t timeout_ms);
 
 /**
  * @brief Give/release a binary semaphore from ISR context

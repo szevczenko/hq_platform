@@ -14,9 +14,9 @@
 
 /* Public macros -------------------------------------------------------------*/
 
-#define MQTT_CONFIG_STR_SIZE		128
-#define MQTT_CERT_MAX_SIZE		5120
-#define MQTT_CONFIG_FILE_PATH		"mqtt.json"
+#define MQTT_CONFIG_STR_SIZE 128
+#define MQTT_CERT_MAX_SIZE 5120
+#define MQTT_CONFIG_FILE_PATH "mqtt.json"
 
 /* Public types --------------------------------------------------------------*/
 
@@ -80,8 +80,8 @@ void mqtt_config_set_callback(mqtt_apply_config_cb cb);
 
 /* Apply and retain a verified-TLS transport snapshot. Credentials may be
  * omitted to preserve the current runtime token/provider values. */
-mqtt_verified_config_status_t mqtt_config_apply_verified(
-	const mqtt_verified_config_t *verified);
+mqtt_verified_config_status_t
+mqtt_config_apply_verified(const mqtt_verified_config_t *verified);
 
 /* Close the secure apply gate and unregister its reconnect validator. */
 void mqtt_config_invalidate_verified(void);

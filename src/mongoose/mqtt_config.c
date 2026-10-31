@@ -11,34 +11,34 @@
 #include "osal_file.h"
 #include "osal_log.h"
 
-#define MQTT_CONFIG_MAX_JSON_SIZE	4096
+#define MQTT_CONFIG_MAX_JSON_SIZE 4096
 
 #ifndef CONFIG_MQTT_DEFAULT_ADDRESS
-#define CONFIG_MQTT_DEFAULT_ADDRESS	"mqtt://192.168.1.169:1883"
+#define CONFIG_MQTT_DEFAULT_ADDRESS "mqtt://192.168.1.169:1883"
 #endif
 
 #ifndef CONFIG_MQTT_DEFAULT_TOPIC_PREFIX
-#define CONFIG_MQTT_DEFAULT_TOPIC_PREFIX	"/config/"
+#define CONFIG_MQTT_DEFAULT_TOPIC_PREFIX "/config/"
 #endif
 
 #ifndef CONFIG_MQTT_DEFAULT_POST_TOPIC
-#define CONFIG_MQTT_DEFAULT_POST_TOPIC	"/post_data/"
+#define CONFIG_MQTT_DEFAULT_POST_TOPIC "/post_data/"
 #endif
 
 #ifndef CONFIG_MQTT_DEFAULT_USERNAME
-#define CONFIG_MQTT_DEFAULT_USERNAME	""
+#define CONFIG_MQTT_DEFAULT_USERNAME ""
 #endif
 
 #ifndef CONFIG_MQTT_DEFAULT_PASSWORD
-#define CONFIG_MQTT_DEFAULT_PASSWORD	""
+#define CONFIG_MQTT_DEFAULT_PASSWORD ""
 #endif
 
 #ifndef CONFIG_MQTT_DEFAULT_CLIENT_ID
-#define CONFIG_MQTT_DEFAULT_CLIENT_ID	"hq_"
+#define CONFIG_MQTT_DEFAULT_CLIENT_ID "hq_"
 #endif
 
 #ifndef CONFIG_MQTT_DEFAULT_SSL
-#define CONFIG_MQTT_DEFAULT_SSL	0
+#define CONFIG_MQTT_DEFAULT_SSL 0
 #endif
 
 typedef struct {
@@ -159,9 +159,9 @@ static bool write_file_from_buf(const char *path, const char *data, size_t len)
 	osal_file_id_t fd;
 	int32_t n;
 
-	fd = osal_open_create(
-		path, OSAL_FILE_FLAG_CREATE | OSAL_FILE_FLAG_TRUNCATE,
-		OSAL_WRITE_ONLY);
+	fd = osal_open_create(path,
+			      OSAL_FILE_FLAG_CREATE | OSAL_FILE_FLAG_TRUNCATE,
+			      OSAL_WRITE_ONLY);
 	if (fd < 0)
 		return false;
 
@@ -208,7 +208,8 @@ static bool resolve_cert_entry(cert_entry_t *entry)
 			return false;
 
 		if (osal_stat(entry->value, &st) != OSAL_SUCCESS ||
-		    st.file_size == 0 || st.file_size >= sizeof(entry->resolved))
+		    st.file_size == 0 ||
+		    st.file_size >= sizeof(entry->resolved))
 			return false;
 
 		fd = osal_open_create(entry->value, OSAL_FILE_FLAG_NONE,
@@ -216,9 +217,9 @@ static bool resolve_cert_entry(cert_entry_t *entry)
 		if (fd < 0)
 			return false;
 
-		to_read = st.file_size < sizeof(entry->resolved) - 1
-				  ? st.file_size
-				  : sizeof(entry->resolved) - 1;
+		to_read = st.file_size < sizeof(entry->resolved) - 1 ?
+				  st.file_size :
+				  sizeof(entry->resolved) - 1;
 		n = osal_read(fd, entry->resolved, to_read);
 		(void)osal_close(fd);
 
@@ -382,18 +383,18 @@ static bool save_json_config(void)
 		return false;
 
 	ok = cJSON_AddStringToObject(root, "address", config.address) != NULL;
-	ok = ok && cJSON_AddBoolToObject(root, "ssl",
-					 config.use_ssl != 0) != NULL;
+	ok = ok &&
+	     cJSON_AddBoolToObject(root, "ssl", config.use_ssl != 0) != NULL;
 	ok = ok && cJSON_AddBoolToObject(root, "skip_verify",
 					 config.skip_verify != 0) != NULL;
 	ok = ok && cJSON_AddStringToObject(root, "prefix",
 					   config.topic_prefix) != NULL;
 	ok = ok && cJSON_AddStringToObject(root, "post",
 					   config.post_data_topic) != NULL;
-	ok = ok && cJSON_AddStringToObject(root, "user",
-					   config.username) != NULL;
-	ok = ok && cJSON_AddStringToObject(root, "pass",
-					   config.password) != NULL;
+	ok = ok &&
+	     cJSON_AddStringToObject(root, "user", config.username) != NULL;
+	ok = ok &&
+	     cJSON_AddStringToObject(root, "pass", config.password) != NULL;
 	ok = ok && cJSON_AddStringToObject(root, "client_id",
 					   config.client_id) != NULL;
 
@@ -586,8 +587,7 @@ static bool verified_copy(char *dst, size_t dst_size, const char *src,
 {
 	if (!src)
 		return !required;
-	if (strnlen(src, dst_size) >= dst_size ||
-	    (required && src[0] == '\0'))
+	if (strnlen(src, dst_size) >= dst_size || (required && src[0] == '\0'))
 		return false;
 	str_copy_safe(dst, dst_size, src);
 	return true;
@@ -595,14 +595,13 @@ static bool verified_copy(char *dst, size_t dst_size, const char *src,
 
 static bool verified_cert_path(const char *path)
 {
-	return path && strncmp(path, "/cert/", 6u) == 0 &&
-	       path[6] != '\0' && strstr(path, "..") == NULL;
+	return path && strncmp(path, "/cert/", 6u) == 0 && path[6] != '\0' &&
+	       strstr(path, "..") == NULL;
 }
 
 static bool verified_cert_matches(mqtt_config_value_t key,
 				  const char *expected_path,
-				  const char *expected_pem,
-				  bool required)
+				  const char *expected_pem, bool required)
 {
 	mqtt_cert_source_t source = MQTT_CERT_SOURCE_NONE;
 	const char *path = NULL;
@@ -611,7 +610,8 @@ static bool verified_cert_matches(mqtt_config_value_t key,
 	if (!mqtt_config_get_cert_source(&source, &path, key))
 		return false;
 	if (!required)
-		return source == MQTT_CERT_SOURCE_NONE && (!path || path[0] == '\0');
+		return source == MQTT_CERT_SOURCE_NONE &&
+		       (!path || path[0] == '\0');
 	pem = mqtt_config_get_cert(key);
 	return source == MQTT_CERT_SOURCE_FILE_PATH && path && pem &&
 	       strcmp(path, expected_path) == 0 &&
@@ -623,8 +623,8 @@ static bool verified_candidate_matches(const mqtt_config_snapshot_t *candidate)
 	if (!candidate || !verified_config.applied || !candidate->address ||
 	    !candidate->client_id || !candidate->cert_value ||
 	    !candidate->cert_resolved || !candidate->ssl_enabled ||
-	    candidate->skip_verify || strcmp(candidate->address,
-					     verified_config.address) != 0 ||
+	    candidate->skip_verify ||
+	    strcmp(candidate->address, verified_config.address) != 0 ||
 	    strcmp(candidate->client_id, verified_config.client_id) != 0 ||
 	    candidate->cert_source != MQTT_CERT_SOURCE_FILE_PATH ||
 	    strcmp(candidate->cert_value, verified_config.ca_path) != 0 ||
@@ -632,8 +632,10 @@ static bool verified_candidate_matches(const mqtt_config_snapshot_t *candidate)
 		return false;
 
 	if (verified_config.mutual_tls)
-		return candidate->client_cert_source == MQTT_CERT_SOURCE_FILE_PATH &&
-		       candidate->client_key_source == MQTT_CERT_SOURCE_FILE_PATH &&
+		return candidate->client_cert_source ==
+			       MQTT_CERT_SOURCE_FILE_PATH &&
+		       candidate->client_key_source ==
+			       MQTT_CERT_SOURCE_FILE_PATH &&
 		       candidate->client_cert_value &&
 		       candidate->client_key_value &&
 		       candidate->client_cert_resolved &&
@@ -656,15 +658,16 @@ static bool verified_config_gate(const mqtt_config_snapshot_t *candidate)
 	return verified_candidate_matches(candidate);
 }
 
-mqtt_verified_config_status_t mqtt_config_apply_verified(
-	const mqtt_verified_config_t *verified)
+mqtt_verified_config_status_t
+mqtt_config_apply_verified(const mqtt_verified_config_t *verified)
 {
 	verified_config_state_t next = { 0 };
 	const char *pem;
 
 	verified_config.applied = false;
-	if (!verified || !verified_copy(next.address, sizeof(next.address),
-					 verified->address, true) ||
+	if (!verified ||
+	    !verified_copy(next.address, sizeof(next.address),
+			   verified->address, true) ||
 	    strncmp(next.address, "mqtts://", 8u) != 0 ||
 	    next.address[8] == '\0' ||
 	    !verified_copy(next.client_id, sizeof(next.client_id),
@@ -681,7 +684,8 @@ mqtt_verified_config_status_t mqtt_config_apply_verified(
 		     MQTT_CONFIG_STR_SIZE))
 		return MQTT_VERIFIED_CONFIG_INVALID;
 
-	next.mutual_tls = verified->client_cert_path || verified->client_key_path;
+	next.mutual_tls = verified->client_cert_path ||
+			  verified->client_key_path;
 	if (next.mutual_tls &&
 	    (!verified_copy(next.client_cert_path,
 			    sizeof(next.client_cert_path),
@@ -694,7 +698,8 @@ mqtt_verified_config_status_t mqtt_config_apply_verified(
 
 	mqtt_config_init();
 	if (!mqtt_config_set_string(next.address, MQTT_CONFIG_VALUE_ADDRESS) ||
-	    !mqtt_config_set_string(next.client_id, MQTT_CONFIG_VALUE_CLIENT_ID) ||
+	    !mqtt_config_set_string(next.client_id,
+				    MQTT_CONFIG_VALUE_CLIENT_ID) ||
 	    !mqtt_config_set_bool(true, MQTT_CONFIG_VALUE_SSL) ||
 	    !mqtt_config_set_bool(false, MQTT_CONFIG_VALUE_SKIP_VERIFY))
 		return MQTT_VERIFIED_CONFIG_APPLY_ERROR;
@@ -711,16 +716,17 @@ mqtt_verified_config_status_t mqtt_config_apply_verified(
 		return MQTT_VERIFIED_CONFIG_CA_ERROR;
 
 	if (next.mutual_tls) {
-		if (!mqtt_config_set_cert_source(MQTT_CERT_SOURCE_FILE_PATH,
-						 verified->client_cert_path,
-						 MQTT_CONFIG_VALUE_CLIENT_CERT) ||
+		if (!mqtt_config_set_cert_source(
+			    MQTT_CERT_SOURCE_FILE_PATH,
+			    verified->client_cert_path,
+			    MQTT_CONFIG_VALUE_CLIENT_CERT) ||
 		    !mqtt_config_set_cert_source(MQTT_CERT_SOURCE_FILE_PATH,
 						 verified->client_key_path,
 						 MQTT_CONFIG_VALUE_CLIENT_KEY))
 			return MQTT_VERIFIED_CONFIG_CLIENT_CERT_ERROR;
 	} else if (!mqtt_config_set_cert_source(MQTT_CERT_SOURCE_NONE, NULL,
 						MQTT_CONFIG_VALUE_CLIENT_CERT) ||
-			   !mqtt_config_set_cert_source(MQTT_CERT_SOURCE_NONE, NULL,
+		   !mqtt_config_set_cert_source(MQTT_CERT_SOURCE_NONE, NULL,
 						MQTT_CONFIG_VALUE_CLIENT_KEY)) {
 		return MQTT_VERIFIED_CONFIG_APPLY_ERROR;
 	}
@@ -730,12 +736,14 @@ mqtt_verified_config_status_t mqtt_config_apply_verified(
 		return MQTT_VERIFIED_CONFIG_CA_ERROR;
 	if (next.mutual_tls) {
 		pem = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_CERT);
-		if (!pem || !verified_copy(next.client_cert_pem,
-					   sizeof(next.client_cert_pem), pem, true))
+		if (!pem ||
+		    !verified_copy(next.client_cert_pem,
+				   sizeof(next.client_cert_pem), pem, true))
 			return MQTT_VERIFIED_CONFIG_CLIENT_CERT_ERROR;
 		pem = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY);
-		if (!pem || !verified_copy(next.client_key_pem,
-					   sizeof(next.client_key_pem), pem, true))
+		if (!pem ||
+		    !verified_copy(next.client_key_pem,
+				   sizeof(next.client_key_pem), pem, true))
 			return MQTT_VERIFIED_CONFIG_CLIENT_CERT_ERROR;
 	}
 
@@ -757,7 +765,8 @@ bool mqtt_config_verified_is_current(void)
 
 	if (!verified_config.applied ||
 	    !mqtt_config_get_bool(&ssl, MQTT_CONFIG_VALUE_SSL) || !ssl ||
-	    !mqtt_config_get_bool(&skip_verify, MQTT_CONFIG_VALUE_SKIP_VERIFY) ||
+	    !mqtt_config_get_bool(&skip_verify,
+				  MQTT_CONFIG_VALUE_SKIP_VERIFY) ||
 	    skip_verify)
 		return false;
 	address = mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);

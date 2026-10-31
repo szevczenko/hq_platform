@@ -67,7 +67,7 @@ static uint32_t g_deinit_completed_gen = 0;
 /* Number of HAL events that were actually delivered through a registered
  * callback.  Protected by g_mock_mutex; incremented synchronously by
  * inject_event on the caller's thread, so the value is observable immediately
- * after inject_event returns.  Exposed through wifi_hal_mock.h so the TASK-135C
+ * after inject_event returns.  Exposed through wifi_hal_mock.h so the
  * lifecycle tests can prove that an event injected after deinit cannot reach
  * the management layer (the callback is dropped during HAL deinit). */
 static uint32_t g_delivered_events = 0;

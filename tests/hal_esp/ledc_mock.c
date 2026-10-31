@@ -1,5 +1,5 @@
 /*
- * LEDC driver test double - implementation (TASK-009)
+ * LEDC driver test double - implementation
  *
  * Implements the mocked LEDC/GPIO driver surface declared in mock/.
  * See ledc_mock.h for the API contract and the modelled ESP-IDF 5.x

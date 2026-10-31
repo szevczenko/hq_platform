@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# TASK-530 — Validate ESP-IDF build and remove legacy framework traces
+# Validate ESP-IDF build and remove legacy framework traces
 #
 # Encodes the cross-platform and static migration validation:
 #
@@ -29,7 +29,7 @@ TESTS_DIR="$BUILD_DIR/tests"
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-# POSIX Unity summary counts (from TASK-506..TASK-524 registrations).
+# POSIX Unity summary counts (from the registered test suites).
 declare -A EXPECTED=(
   [osal_tests]=39
   [wifi_tests]=28

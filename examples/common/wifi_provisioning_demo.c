@@ -41,7 +41,7 @@
 #error "wifi_provisioning_demo.c targets POSIX (simulated Wi-Fi) only"
 #endif
 
-/* Default listen ports required by TASK-130. */
+/* Default listen ports required by the provisioning demo. */
 #define DEMO_HTTP_PORT_DEFAULT 8080u
 #define DEMO_DNS_PORT_DEFAULT  10053u
 

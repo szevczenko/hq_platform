@@ -19,21 +19,21 @@ extern "C" {
 
 /** Callback for attribute request response */
 typedef void (*tb_attribute_response_cb_t)(tb_request_result_t result,
-                                           const char *json_response,
-                                           void *user_data);
+					   const char *json_response,
+					   void *user_data);
 
 /** Callback for shared attribute updates */
 typedef void (*tb_shared_attribute_cb_t)(const char *json_payload,
-                                         void *user_data);
+					 void *user_data);
 
 /** Opaque handle for per-key shared-attribute subscriptions */
 typedef struct tb_shared_attribute_subscription
-    tb_shared_attribute_subscription_t;
+	tb_shared_attribute_subscription_t;
 
 /** Callback for per-key shared attribute updates */
 typedef void (*tb_shared_attribute_key_cb_t)(const char *key,
-                         const char *json_payload,
-                         void *user_data);
+					     const char *json_payload,
+					     void *user_data);
 
 /*
  * Note: Stateful APIs in this module (attribute requests and shared-attribute
@@ -49,7 +49,8 @@ int tb_attributes_send_int(tb_client_t *client, const char *key, int64_t value);
 /**
  * @brief Send client attribute (double)
  */
-int tb_attributes_send_double(tb_client_t *client, const char *key, double value);
+int tb_attributes_send_double(tb_client_t *client, const char *key,
+			      double value);
 
 /**
  * @brief Send client attribute (boolean)
@@ -59,7 +60,8 @@ int tb_attributes_send_bool(tb_client_t *client, const char *key, bool value);
 /**
  * @brief Send client attribute (string)
  */
-int tb_attributes_send_string(tb_client_t *client, const char *key, const char *value);
+int tb_attributes_send_string(tb_client_t *client, const char *key,
+			      const char *value);
 
 /**
  * @brief Send raw JSON attributes
@@ -77,28 +79,27 @@ int tb_attributes_send_json(tb_client_t *client, const char *json);
  * @return 0 on success, negative on error
  */
 int tb_attributes_request_client(tb_client_t *client, const char *const keys[],
-                                 size_t num_keys, tb_attribute_response_cb_t cb,
-                                 void *user_data, uint32_t timeout_ms);
+				 size_t num_keys, tb_attribute_response_cb_t cb,
+				 void *user_data, uint32_t timeout_ms);
 
 /**
  * @brief Request shared attribute values from the server
  */
 int tb_attributes_request_shared(tb_client_t *client, const char *const keys[],
-                                 size_t num_keys, tb_attribute_response_cb_t cb,
-                                 void *user_data, uint32_t timeout_ms);
+				 size_t num_keys, tb_attribute_response_cb_t cb,
+				 void *user_data, uint32_t timeout_ms);
 
 /** @brief Request client and shared attributes in one response. */
-int tb_attributes_request(tb_client_t *client,
-                          const char *const client_keys[], size_t client_count,
-                          const char *const shared_keys[], size_t shared_count,
-                          tb_attribute_response_cb_t cb, void *user_data,
-                          uint32_t timeout_ms);
+int tb_attributes_request(tb_client_t *client, const char *const client_keys[],
+			  size_t client_count, const char *const shared_keys[],
+			  size_t shared_count, tb_attribute_response_cb_t cb,
+			  void *user_data, uint32_t timeout_ms);
 
 /**
  * @brief Subscribe to shared attribute updates
  */
 int tb_attributes_subscribe(tb_client_t *client, tb_shared_attribute_cb_t cb,
-                            void *user_data);
+			    void *user_data);
 
 /**
  * @brief Subscribe to updates for one shared attribute key.
@@ -107,8 +108,8 @@ int tb_attributes_subscribe(tb_client_t *client, tb_shared_attribute_cb_t cb,
  * independent handle that can be removed later.
  */
 int tb_attributes_subscribe_key(
-    tb_client_t *client, const char *key, tb_shared_attribute_key_cb_t cb,
-    void *user_data, tb_shared_attribute_subscription_t **subscription);
+	tb_client_t *client, const char *key, tb_shared_attribute_key_cb_t cb,
+	void *user_data, tb_shared_attribute_subscription_t **subscription);
 
 /**
  * @brief Unsubscribe from shared attribute updates
@@ -121,7 +122,7 @@ int tb_attributes_unsubscribe(tb_client_t *client);
  * Safe to call from within the keyed callback itself.
  */
 int tb_attributes_unsubscribe_key(
-    tb_client_t *client, tb_shared_attribute_subscription_t *subscription);
+	tb_client_t *client, tb_shared_attribute_subscription_t *subscription);
 
 void tb_attributes_deinit(tb_client_t *client);
 

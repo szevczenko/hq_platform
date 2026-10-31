@@ -33,9 +33,8 @@
  * @return  OSAL_SUCCESS on success, @c OSAL_ERR_OUTPUT_TOO_LARGE if the buffer
  *          is too small, or an error code on failure
  */
-osal_status_t wifi_utils_ip_info_to_json( const wifi_mgmt_ip_info_t* info,
-                                          char*  out_json,
-                                          size_t out_json_size );
+osal_status_t wifi_utils_ip_info_to_json(const wifi_mgmt_ip_info_t *info,
+					 char *out_json, size_t out_json_size);
 
 /**
  * @brief   Serialize a structured AP list into a JSON array string.
@@ -45,8 +44,7 @@ osal_status_t wifi_utils_ip_info_to_json( const wifi_mgmt_ip_info_t* info,
  * @return  OSAL_SUCCESS on success, @c OSAL_ERR_OUTPUT_TOO_LARGE if the buffer
  *          is too small, or an error code on failure
  */
-osal_status_t wifi_utils_ap_list_to_json( const wifi_mgmt_ap_list_t* list,
-                                          char*  out_json,
-                                          size_t out_json_size );
+osal_status_t wifi_utils_ap_list_to_json(const wifi_mgmt_ap_list_t *list,
+					 char *out_json, size_t out_json_size);
 
 #endif

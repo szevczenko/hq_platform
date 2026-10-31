@@ -106,8 +106,8 @@ static void fw_unlock(void)
 	(void)osal_mutex_give(s_fw_lock);
 }
 
-static osal_ota_download_state_t fw_state_to_persisted_state(
-	tb_fw_state_t state)
+static osal_ota_download_state_t
+fw_state_to_persisted_state(tb_fw_state_t state)
 {
 	switch (state) {
 	case TB_FW_STATE_IDLE:
@@ -128,8 +128,8 @@ static osal_ota_download_state_t fw_state_to_persisted_state(
 	}
 }
 
-static tb_fw_state_t fw_state_from_persisted_state(
-	osal_ota_download_state_t state)
+static tb_fw_state_t
+fw_state_from_persisted_state(osal_ota_download_state_t state)
 {
 	switch (state) {
 	case OSAL_OTA_DOWNLOAD_STATE_IDLE:
@@ -152,12 +152,14 @@ static tb_fw_state_t fw_state_from_persisted_state(
 
 static const char *fw_effective_title(void)
 {
-	return s_fw.target_title[0] != '\0' ? s_fw.target_title : s_fw.current_title;
+	return s_fw.target_title[0] != '\0' ? s_fw.target_title :
+					      s_fw.current_title;
 }
 
 static const char *fw_effective_version(void)
 {
-	return s_fw.target_version[0] != '\0' ? s_fw.target_version : s_fw.current_version;
+	return s_fw.target_version[0] != '\0' ? s_fw.target_version :
+						s_fw.current_version;
 }
 
 static void fw_persist_state(tb_fw_state_t state, const char *error)
@@ -180,7 +182,8 @@ static void fw_persist_state(tb_fw_state_t state, const char *error)
 
 	status = osal_ota_state_save(&persisted_state);
 	if (status != OSAL_SUCCESS) {
-		osal_log_warning("[tb_fw] Failed to persist OTA state: %d", status);
+		osal_log_warning("[tb_fw] Failed to persist OTA state: %d",
+				 status);
 	}
 }
 
@@ -188,7 +191,8 @@ static void fw_clear_persisted_state(void)
 {
 	osal_status_t status = osal_ota_state_clear();
 	if (status != OSAL_SUCCESS) {
-		osal_log_warning("[tb_fw] Failed to clear OTA state: %d", status);
+		osal_log_warning("[tb_fw] Failed to clear OTA state: %d",
+				 status);
 	}
 }
 
@@ -245,8 +249,7 @@ static int fw_report_state(tb_fw_state_t state, const char *error)
 		return -1;
 	}
 
-	cJSON_AddStringToObject(root, TB_FW_TELEM_TITLE,
-				s_fw.current_title);
+	cJSON_AddStringToObject(root, TB_FW_TELEM_TITLE, s_fw.current_title);
 	cJSON_AddStringToObject(root, TB_FW_TELEM_VERSION,
 				s_fw.current_version);
 	cJSON_AddStringToObject(root, TB_FW_TELEM_CURRENT_TITLE,
@@ -294,7 +297,7 @@ static void fw_fail(const char *reason)
 	osal_log_error("[tb_fw] Firmware update failed: %s",
 		       reason ? reason : "firmware update failed");
 	fw_persist_state(TB_FW_STATE_FAILED,
-			reason ? reason : "firmware update failed");
+			 reason ? reason : "firmware update failed");
 	fw_report_state(TB_FW_STATE_FAILED,
 			reason ? reason : "firmware update failed");
 }
@@ -323,7 +326,8 @@ static void fw_restore_persisted_state(void)
 		return;
 	}
 	if (status != OSAL_SUCCESS) {
-		osal_log_warning("[tb_fw] Failed to load OTA state: %d", status);
+		osal_log_warning("[tb_fw] Failed to load OTA state: %d",
+				 status);
 		fw_clear_persisted_state();
 		fw_report_state(TB_FW_STATE_IDLE, NULL);
 		return;
@@ -338,20 +342,23 @@ static void fw_restore_persisted_state(void)
 	strncpy(s_fw.target_checksum_alg, "SHA256",
 		sizeof(s_fw.target_checksum_alg) - 1);
 
-	restored_state = fw_state_from_persisted_state(
-		persisted_state.download_state);
+	restored_state =
+		fw_state_from_persisted_state(persisted_state.download_state);
 	if (restored_state == TB_FW_STATE_UPDATING) {
 		if (strcmp(s_fw.current_title, persisted_state.title) == 0 &&
-		    strcmp(s_fw.current_version, persisted_state.version) == 0) {
+		    strcmp(s_fw.current_version, persisted_state.version) ==
+			    0) {
 			fw_persist_state(TB_FW_STATE_UPDATED, NULL);
 			fw_report_state(TB_FW_STATE_UPDATED, NULL);
 			return;
 		}
 
-		fw_persist_state(TB_FW_STATE_FAILED,
-				 "firmware update interrupted before confirmation");
-		fw_report_state(TB_FW_STATE_FAILED,
-				"firmware update interrupted before confirmation");
+		fw_persist_state(
+			TB_FW_STATE_FAILED,
+			"firmware update interrupted before confirmation");
+		fw_report_state(
+			TB_FW_STATE_FAILED,
+			"firmware update interrupted before confirmation");
 		return;
 	}
 
@@ -463,7 +470,8 @@ static fw_notify_t fw_chunk_handler_locked(const char *topic,
 		osal_status_t finish_status =
 			osal_ota_finish_ex(true, !defer_restart);
 		if (finish_status != OSAL_SUCCESS) {
-			fw_fail(fw_ota_error(finish_status, "ota finalize failed"));
+			fw_fail(fw_ota_error(finish_status,
+					     "ota finalize failed"));
 			return FW_NOTIFY_NONE;
 		}
 
@@ -471,9 +479,10 @@ static fw_notify_t fw_chunk_handler_locked(const char *topic,
 		if (defer_restart) {
 			/* UPDATED is reported by the next boot's restore. */
 			s_fw.reboot_pending = true;
-			osal_log_info("[tb_fw] Firmware %s %s verified and activated; "
-				      "restart required",
-				      s_fw.target_title, s_fw.target_version);
+			osal_log_info(
+				"[tb_fw] Firmware %s %s verified and activated; "
+				"restart required",
+				s_fw.target_title, s_fw.target_version);
 			return FW_NOTIFY_REBOOT_REQUIRED;
 		}
 
@@ -547,9 +556,10 @@ static int fw_start_download(void)
 	s_fw.poll_armed = false;
 	s_fw.progress_seq++;
 
-	osal_log_info("[tb_fw] Firmware download started: %s %s size=%zu chunk=%" PRIu32,
-		      s_fw.target_title, s_fw.target_version, s_fw.target_size,
-		      s_fw.chunk_size);
+	osal_log_info(
+		"[tb_fw] Firmware download started: %s %s size=%zu chunk=%" PRIu32,
+		s_fw.target_title, s_fw.target_version, s_fw.target_size,
+		s_fw.chunk_size);
 	fw_persist_state(TB_FW_STATE_DOWNLOADING, NULL);
 	fw_report_state(TB_FW_STATE_DOWNLOADING, NULL);
 
@@ -583,11 +593,13 @@ static void fw_attributes_cb_locked(tb_request_result_t result,
 
 	cJSON *shared = cJSON_GetObjectItemCaseSensitive(root, "shared");
 	if (!cJSON_IsObject(shared) ||
-	    cJSON_GetObjectItemCaseSensitive(shared, TB_FW_ATTR_TITLE) == NULL) {
+	    cJSON_GetObjectItemCaseSensitive(shared, TB_FW_ATTR_TITLE) ==
+		    NULL) {
 		cJSON_Delete(root);
 		/* Unassigned: a stale failure of a removed package is not current. */
 		if (s_fw.state == TB_FW_STATE_FAILED) {
-			osal_log_info("No firmware assigned; clearing FAILED state");
+			osal_log_info(
+				"No firmware assigned; clearing FAILED state");
 			fw_settle_state(TB_FW_STATE_IDLE);
 		}
 		return;
@@ -624,8 +636,7 @@ static void fw_attributes_cb_locked(tb_request_result_t result,
 		fw_fail("missing firmware checksum algorithm");
 		return;
 	}
-	if (!fw_checksum_algorithm_is_supported(
-			fw_checksum_alg->valuestring)) {
+	if (!fw_checksum_algorithm_is_supported(fw_checksum_alg->valuestring)) {
 		cJSON_Delete(root);
 		fw_fail("unsupported firmware checksum algorithm");
 		return;
@@ -729,12 +740,14 @@ int tb_firmware_update_init(tb_client_t *client,
 	s_fw.on_applied = config->on_applied;
 	s_fw.on_reboot_required = config->on_reboot_required;
 	s_fw.user_data = config->user_data;
-	s_fw.chunk_timeout_ms = config->chunk_timeout_ms != 0U ?
-		config->chunk_timeout_ms :
-		TB_FIRMWARE_UPDATE_CHUNK_TIMEOUT_DEFAULT_MS;
-	s_fw.max_chunk_retries = config->max_chunk_retries != 0U ?
-		config->max_chunk_retries :
-		TB_FIRMWARE_UPDATE_CHUNK_RETRIES_DEFAULT;
+	s_fw.chunk_timeout_ms =
+		config->chunk_timeout_ms != 0U ?
+			config->chunk_timeout_ms :
+			TB_FIRMWARE_UPDATE_CHUNK_TIMEOUT_DEFAULT_MS;
+	s_fw.max_chunk_retries =
+		config->max_chunk_retries != 0U ?
+			config->max_chunk_retries :
+			TB_FIRMWARE_UPDATE_CHUNK_RETRIES_DEFAULT;
 
 	strncpy(s_fw.current_title,
 		config->current_title ? config->current_title : "Initial",
@@ -847,8 +860,8 @@ void tb_firmware_update_poll(tb_client_t *client, uint32_t now_ms)
 	}
 
 	s_fw.chunk_retries++;
-	osal_log_warning("[tb_fw] Chunk %" PRIu32 " timed out; re-request %" PRIu32
-			 "/%" PRIu32,
+	osal_log_warning("[tb_fw] Chunk %" PRIu32
+			 " timed out; re-request %" PRIu32 "/%" PRIu32,
 			 s_fw.next_chunk, s_fw.chunk_retries,
 			 s_fw.max_chunk_retries);
 	/* A failed publish (link down) just consumes this retry. */
@@ -871,8 +884,7 @@ int tb_firmware_update_get_status(tb_firmware_update_status_t *status)
 	       sizeof(status->target_title));
 	memcpy(status->target_version, s_fw.target_version,
 	       sizeof(status->target_version));
-	memcpy(status->last_error, s_fw.last_error,
-	       sizeof(status->last_error));
+	memcpy(status->last_error, s_fw.last_error, sizeof(status->last_error));
 	fw_unlock();
 	return 0;
 }
@@ -897,8 +909,9 @@ void tb_firmware_update_deinit(tb_client_t *client)
 	if (s_fw.in_progress) {
 		osal_ota_abort();
 		s_fw.in_progress = false;
-		fw_persist_state(TB_FW_STATE_FAILED,
-				 "firmware update stopped during deinitialization");
+		fw_persist_state(
+			TB_FW_STATE_FAILED,
+			"firmware update stopped during deinitialization");
 	}
 	subscribed = s_fw.subscribed;
 	s_fw.initialized = false;

@@ -1,6 +1,6 @@
 /**
  * @file hal_posix_inspect.h
- * @brief Host/POSIX HAL inspection helpers (TASK-006)
+ * @brief Host/POSIX HAL inspection helpers
  *
  * Test/backend-only inspection API for the simulated POSIX GPIO and PWM
  * backends (src/hal/posix/hal_gpio_posix.c and
@@ -18,7 +18,7 @@
  *
  *   - hal_posix_gpio_get_raw_state() returns the raw electrical level of an
  *     initialized GPIO pin, i.e. the physical level *after* the configured
- *     polarity has been applied.  This is what lets tests check the TASK-004
+ *     polarity has been applied.  This is what lets tests check the
  *     polarity truth table directly (ACTIVE_HIGH + logical ACTIVE -> raw
  *     HIGH, ACTIVE_LOW + logical ACTIVE -> raw LOW, ...).
  *   - hal_posix_gpio_get_pull() returns the internal pull configuration the
@@ -163,7 +163,7 @@ hal_status_t hal_posix_pwm_get_frequency(hal_pin_t pin, uint32_t *frequency_hz);
  * @note Host/test-only helper, not part of the portable HAL API.
  */
 hal_status_t hal_posix_pwm_get_output_state(hal_pin_t pin, int *raw_level,
-                                            bool *generating);
+					    bool *generating);
 
 #ifdef __cplusplus
 }

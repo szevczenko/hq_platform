@@ -1,6 +1,6 @@
 /**
  * @file hq_app_state.h
- * @brief Application state machine and watchdog policy (TASK-115)
+ * @brief Application state machine and watchdog policy
  *
  * Normative public API of the product-owned application state owner.
  *
@@ -237,14 +237,19 @@ extern "C" {
  * #HQ_APP_STATE_OK (0) is the only success code.
  */
 typedef enum hq_app_state_status {
-    HQ_APP_STATE_OK                   = 0,  /**< Accepted / transitioned. */
-    HQ_APP_STATE_ERR_INVALID_ARGUMENT = -1, /**< NULL/invalid argument. */
-    HQ_APP_STATE_ERR_NOT_INITIALIZED  = -2, /**< Operation before init / after deinit. */
-    HQ_APP_STATE_ERR_ALREADY_INITIALIZED = -3, /**< init() while active. */
-    HQ_APP_STATE_ERR_STATE            = -4, /**< Op not legal in the current state (start() from non-BOOT). */
-    HQ_APP_STATE_ERR_STALE            = -5, /**< Stale session callback dropped (counted). */
-    HQ_APP_STATE_ERR_ILLEGAL          = -6, /**< Illegal event/owner for the state, dropped (counted). */
-    HQ_APP_STATE_ERR_WATCHDOG         = -7  /**< Poll detected a watchdog expiry; the machine is FATAL. */
+	HQ_APP_STATE_OK = 0, /**< Accepted / transitioned. */
+	HQ_APP_STATE_ERR_INVALID_ARGUMENT = -1, /**< NULL/invalid argument. */
+	HQ_APP_STATE_ERR_NOT_INITIALIZED =
+		-2, /**< Operation before init / after deinit. */
+	HQ_APP_STATE_ERR_ALREADY_INITIALIZED = -3, /**< init() while active. */
+	HQ_APP_STATE_ERR_STATE =
+		-4, /**< Op not legal in the current state (start() from non-BOOT). */
+	HQ_APP_STATE_ERR_STALE =
+		-5, /**< Stale session callback dropped (counted). */
+	HQ_APP_STATE_ERR_ILLEGAL =
+		-6, /**< Illegal event/owner for the state, dropped (counted). */
+	HQ_APP_STATE_ERR_WATCHDOG =
+		-7 /**< Poll detected a watchdog expiry; the machine is FATAL. */
 } hq_app_state_status_t;
 
 /* --------------------------------------------------------------------- */
@@ -256,18 +261,18 @@ typedef enum hq_app_state_status {
  *        table, the owners and the fail-off invariant).
  */
 typedef enum hq_app_state {
-    HQ_APP_STATE_BOOT = 0,          /**< Entry; not yet started; output off. */
-    HQ_APP_STATE_FILESYSTEM,        /**< Waiting for filesystem bootstrap result. */
-    HQ_APP_STATE_CONFIGURATION,     /**< Waiting for product configuration validation. */
-    HQ_APP_STATE_NETWORK,           /**< Waiting for the Wi-Fi connection gate. */
-    HQ_APP_STATE_PROVISIONING,      /**< Wi-Fi provisioning active (no saved
+	HQ_APP_STATE_BOOT = 0, /**< Entry; not yet started; output off. */
+	HQ_APP_STATE_FILESYSTEM, /**< Waiting for filesystem bootstrap result. */
+	HQ_APP_STATE_CONFIGURATION, /**< Waiting for product configuration validation. */
+	HQ_APP_STATE_NETWORK, /**< Waiting for the Wi-Fi connection gate. */
+	HQ_APP_STATE_PROVISIONING, /**< Wi-Fi provisioning active (no saved
                                       station credential); output off. */
-    HQ_APP_STATE_TLS,               /**< Waiting for verified MQTT/TLS. */
-    HQ_APP_STATE_SYNC,              /**< Waiting for ThingsBoard desired-state sync. */
-    HQ_APP_STATE_ONLINE,            /**< All gates passed; output may be active. */
-    HQ_APP_STATE_SAFE_OFF,          /**< Degraded; output off; bounded retry only. */
-    HQ_APP_STATE_FATAL,             /**< Unrecoverable; output off; reset required. */
-    HQ_APP_STATE_OTA                /**< OTA in progress; output off on entry. */
+	HQ_APP_STATE_TLS, /**< Waiting for verified MQTT/TLS. */
+	HQ_APP_STATE_SYNC, /**< Waiting for ThingsBoard desired-state sync. */
+	HQ_APP_STATE_ONLINE, /**< All gates passed; output may be active. */
+	HQ_APP_STATE_SAFE_OFF, /**< Degraded; output off; bounded retry only. */
+	HQ_APP_STATE_FATAL, /**< Unrecoverable; output off; reset required. */
+	HQ_APP_STATE_OTA /**< OTA in progress; output off on entry. */
 } hq_app_state_t;
 
 /* --------------------------------------------------------------------- */
@@ -278,28 +283,28 @@ typedef enum hq_app_state {
  * @brief Events delivered to the machine (see the transition table).
  */
 typedef enum hq_app_state_event {
-    HQ_APP_EVENT_START = 0,         /**< internal: start() a boot episode. */
-    HQ_APP_EVENT_FS_OK,             /**< Filesystem bootstrap succeeded. */
-    HQ_APP_EVENT_FS_FAIL,           /**< Filesystem bootstrap failed (degraded). */
-    HQ_APP_EVENT_CONFIG_OK,         /**< Product configuration validated. */
-    HQ_APP_EVENT_CONFIG_FAIL,       /**< Product configuration rejected (degraded). */
-    HQ_APP_EVENT_NETWORK_CONNECTED,     /**< Wi-Fi connection established. */
-    HQ_APP_EVENT_NETWORK_FAILED,        /**< Wi-Fi connect failed or timed out (retryable). */
-    HQ_APP_EVENT_PROVISIONING_STARTED,  /**< Wi-Fi provisioning starts (no saved station credential). */
-    HQ_APP_EVENT_PROVISIONING_SUCCEEDED,/**< Provisioning credential saved; station may now connect. */
-    HQ_APP_EVENT_PROVISIONING_FAILED,   /**< Provisioning failed/timed out (retryable). */
-    HQ_APP_EVENT_TLS_CONNECTED,         /**< Verified MQTT/TLS connection established. */
-    HQ_APP_EVENT_TLS_FAILED,        /**< Verified TLS connect failed (retryable). */
-    HQ_APP_EVENT_SYNC_COMPLETE,     /**< Complete valid desired state synchronized. */
-    HQ_APP_EVENT_SYNC_FAILED,       /**< Synchronization attempt failed (retryable). */
-    HQ_APP_EVENT_DISCONNECTED,      /**< Transport/network lost (retryable). */
-    HQ_APP_EVENT_INVALID_STATE,     /**< Invalid/partial desired-state data (retryable). */
-    HQ_APP_EVENT_OTA_BEGIN,         /**< OTA session starts (online update). */
-    HQ_APP_EVENT_OTA_END,           /**< OTA completed; reboot back to boot. */
-    HQ_APP_EVENT_OTA_FAILED,        /**< OTA aborted/failed (back online). */
-    HQ_APP_EVENT_RETRY_DUE,         /**< internal: backoff retry fires (poll). */
-    HQ_APP_EVENT_RESET,             /**< External reset/provisioning/recovery. */
-    HQ_APP_EVENT_FATAL              /**< Unrecoverable failure report. */
+	HQ_APP_EVENT_START = 0, /**< internal: start() a boot episode. */
+	HQ_APP_EVENT_FS_OK, /**< Filesystem bootstrap succeeded. */
+	HQ_APP_EVENT_FS_FAIL, /**< Filesystem bootstrap failed (degraded). */
+	HQ_APP_EVENT_CONFIG_OK, /**< Product configuration validated. */
+	HQ_APP_EVENT_CONFIG_FAIL, /**< Product configuration rejected (degraded). */
+	HQ_APP_EVENT_NETWORK_CONNECTED, /**< Wi-Fi connection established. */
+	HQ_APP_EVENT_NETWORK_FAILED, /**< Wi-Fi connect failed or timed out (retryable). */
+	HQ_APP_EVENT_PROVISIONING_STARTED, /**< Wi-Fi provisioning starts (no saved station credential). */
+	HQ_APP_EVENT_PROVISIONING_SUCCEEDED, /**< Provisioning credential saved; station may now connect. */
+	HQ_APP_EVENT_PROVISIONING_FAILED, /**< Provisioning failed/timed out (retryable). */
+	HQ_APP_EVENT_TLS_CONNECTED, /**< Verified MQTT/TLS connection established. */
+	HQ_APP_EVENT_TLS_FAILED, /**< Verified TLS connect failed (retryable). */
+	HQ_APP_EVENT_SYNC_COMPLETE, /**< Complete valid desired state synchronized. */
+	HQ_APP_EVENT_SYNC_FAILED, /**< Synchronization attempt failed (retryable). */
+	HQ_APP_EVENT_DISCONNECTED, /**< Transport/network lost (retryable). */
+	HQ_APP_EVENT_INVALID_STATE, /**< Invalid/partial desired-state data (retryable). */
+	HQ_APP_EVENT_OTA_BEGIN, /**< OTA session starts (online update). */
+	HQ_APP_EVENT_OTA_END, /**< OTA completed; reboot back to boot. */
+	HQ_APP_EVENT_OTA_FAILED, /**< OTA aborted/failed (back online). */
+	HQ_APP_EVENT_RETRY_DUE, /**< internal: backoff retry fires (poll). */
+	HQ_APP_EVENT_RESET, /**< External reset/provisioning/recovery. */
+	HQ_APP_EVENT_FATAL /**< Unrecoverable failure report. */
 } hq_app_state_event_t;
 
 /* --------------------------------------------------------------------- */
@@ -314,16 +319,16 @@ typedef enum hq_app_state_event {
  * events whose owner does not match the transition table entry.
  */
 typedef enum hq_app_transition_owner {
-    HQ_APP_OWNER_BOOTSTRAP = 0,     /**< The boot sequence / app entry. */
-    HQ_APP_OWNER_FILESYSTEM,        /**< Filesystem bootstrap context. */
-    HQ_APP_OWNER_CONFIGURATION,     /**< Configuration loading context. */
-    HQ_APP_OWNER_NETWORK,           /**< Wi-Fi adapter / provisioning adapter callbacks. */
-    HQ_APP_OWNER_MQTT,              /**< MQTT/TLS connect/verified-TLS context. */
-    HQ_APP_OWNER_THINGSBOARD,       /**< ThingsBoard attribute/sync callbacks. */
-    HQ_APP_OWNER_TIMER,             /**< The machine's own retry timer. */
-    HQ_APP_OWNER_OTA,               /**< OTA supervisor context. */
-    HQ_APP_OWNER_WATCHDOG,          /**< The application watchdog. */
-    HQ_APP_OWNER_EXTERNAL           /**< External/provisioning/reset context. */
+	HQ_APP_OWNER_BOOTSTRAP = 0, /**< The boot sequence / app entry. */
+	HQ_APP_OWNER_FILESYSTEM, /**< Filesystem bootstrap context. */
+	HQ_APP_OWNER_CONFIGURATION, /**< Configuration loading context. */
+	HQ_APP_OWNER_NETWORK, /**< Wi-Fi adapter / provisioning adapter callbacks. */
+	HQ_APP_OWNER_MQTT, /**< MQTT/TLS connect/verified-TLS context. */
+	HQ_APP_OWNER_THINGSBOARD, /**< ThingsBoard attribute/sync callbacks. */
+	HQ_APP_OWNER_TIMER, /**< The machine's own retry timer. */
+	HQ_APP_OWNER_OTA, /**< OTA supervisor context. */
+	HQ_APP_OWNER_WATCHDOG, /**< The application watchdog. */
+	HQ_APP_OWNER_EXTERNAL /**< External/provisioning/reset context. */
 } hq_app_transition_owner_t;
 
 /* --------------------------------------------------------------------- */
@@ -338,9 +343,9 @@ typedef enum hq_app_transition_owner {
  * #HQ_APP_FAILURE_FATAL moves straight to #HQ_APP_STATE_FATAL.
  */
 typedef enum hq_app_failure_class {
-    HQ_APP_FAILURE_RETRYABLE = 0,
-    HQ_APP_FAILURE_DEGRADED,
-    HQ_APP_FAILURE_FATAL
+	HQ_APP_FAILURE_RETRYABLE = 0,
+	HQ_APP_FAILURE_DEGRADED,
+	HQ_APP_FAILURE_FATAL
 } hq_app_failure_class_t;
 
 /* --------------------------------------------------------------------- */
@@ -372,20 +377,21 @@ typedef void (*hq_app_state_watchdog_fn_t)(void);
  * episode.  Runs with the module lock held: must be short, non-blocking
  * and must NOT call back into this module.
  */
-typedef void (*hq_app_state_observer_fn_t)(hq_app_state_t from, hq_app_state_t to,
-                                        hq_app_state_event_t event,
-                                        hq_app_transition_owner_t owner,
-                                        uint32_t session);
+typedef void (*hq_app_state_observer_fn_t)(hq_app_state_t from,
+					   hq_app_state_t to,
+					   hq_app_state_event_t event,
+					   hq_app_transition_owner_t owner,
+					   uint32_t session);
 
 typedef void (*hq_app_state_enter_fn_t)(hq_app_state_t from, hq_app_state_t to,
-                                        hq_app_state_event_t event,
-                                        hq_app_transition_owner_t owner,
-                                        uint32_t session);
+					hq_app_state_event_t event,
+					hq_app_transition_owner_t owner,
+					uint32_t session);
 
 typedef void (*hq_app_state_safe_fn_t)(hq_app_state_t state,
-                                       hq_app_state_event_t event,
-                                       hq_app_transition_owner_t owner,
-                                       uint32_t session);
+				       hq_app_state_event_t event,
+				       hq_app_transition_owner_t owner,
+				       uint32_t session);
 
 /* Callbacks run synchronously under the module lock. Non-online transitions
  * invoke on_safe_state before on_state_enter and observer. */
@@ -398,16 +404,16 @@ typedef void (*hq_app_state_safe_fn_t)(hq_app_state_t state,
  * retry storm or an unusable watchdog.
  */
 typedef struct hq_app_state_config {
-    hq_app_state_now_fn_t now_ms;                /**< Clock; NULL = OSAL monotonic clock. */
-    uint32_t retry_initial_delay_ms;          /**< First retry delay; 0 = default. */
-    uint32_t retry_max_delay_ms;              /**< Backoff cap; 0 = default. */
-    uint32_t retry_max_attempts;              /**< Retry transitions/episode; 0 = default. */
-    uint32_t retry_backoff_factor;            /**< Backoff growth; 0 = default (2x). */
-    uint32_t watchdog_timeout_ms;             /**< Watchdog window; 0 = default. */
-    hq_app_state_watchdog_fn_t on_watchdog_expired; /**< May be NULL. */
-    hq_app_state_enter_fn_t on_state_enter;          /**< May be NULL. */
-    hq_app_state_safe_fn_t on_safe_state;            /**< May be NULL. */
-    hq_app_state_observer_fn_t observer;         /**< May be NULL. */
+	hq_app_state_now_fn_t now_ms; /**< Clock; NULL = OSAL monotonic clock. */
+	uint32_t retry_initial_delay_ms; /**< First retry delay; 0 = default. */
+	uint32_t retry_max_delay_ms; /**< Backoff cap; 0 = default. */
+	uint32_t retry_max_attempts; /**< Retry transitions/episode; 0 = default. */
+	uint32_t retry_backoff_factor; /**< Backoff growth; 0 = default (2x). */
+	uint32_t watchdog_timeout_ms; /**< Watchdog window; 0 = default. */
+	hq_app_state_watchdog_fn_t on_watchdog_expired; /**< May be NULL. */
+	hq_app_state_enter_fn_t on_state_enter; /**< May be NULL. */
+	hq_app_state_safe_fn_t on_safe_state; /**< May be NULL. */
+	hq_app_state_observer_fn_t observer; /**< May be NULL. */
 } hq_app_state_config_t;
 
 /* --------------------------------------------------------------------- */
@@ -474,7 +480,7 @@ hq_app_state_status_t hq_app_state_start(void);
  *         #HQ_APP_STATE_ERR_NOT_INITIALIZED before init.
  */
 hq_app_state_status_t hq_app_state_deliver(hq_app_state_event_t event,
-                                     hq_app_transition_owner_t owner);
+					   hq_app_transition_owner_t owner);
 
 /**
  * @brief Deliver a cross-context event stamped with the session the caller
@@ -493,9 +499,9 @@ hq_app_state_status_t hq_app_state_deliver(hq_app_state_event_t event,
  *         #HQ_APP_STATE_ERR_STALE / #HQ_APP_STATE_ERR_ILLEGAL when dropped,
  *         #HQ_APP_STATE_ERR_NOT_INITIALIZED before init.
  */
-hq_app_state_status_t hq_app_state_deliver_session(hq_app_state_event_t event,
-                                             hq_app_transition_owner_t owner,
-                                             uint32_t session);
+hq_app_state_status_t
+hq_app_state_deliver_session(hq_app_state_event_t event,
+			     hq_app_transition_owner_t owner, uint32_t session);
 
 /* --------------------------------------------------------------------- */
 /* Polling / watchdog / retry timer                                       */

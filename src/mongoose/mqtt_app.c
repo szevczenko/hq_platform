@@ -136,7 +136,8 @@ static mqtt_config_validation_callback_t mqtt_config_validator = NULL;
  * plain non-atomic pointer.  If mutex creation fails, callers refuse the
  * registration rather than silently proceed without synchronization. */
 static osal_mutex_id_t mqtt_registry_lock = NULL;
-static volatile uint8_t mqtt_registry_lock_state = 0; /* 0=uninit,1=creating,2=ready */
+static volatile uint8_t mqtt_registry_lock_state =
+	0; /* 0=uninit,1=creating,2=ready */
 
 static mqtt_state_t mqtt_state = { 0 };
 static mqtt_timers_t mqtt_timers = { 0 };
@@ -184,18 +185,22 @@ static bool mqtt_registry_lock_ensure(void)
 
 		/* Only the first caller creates the mutex; every other concurrent first
 		 * user waits until the creator publishes a fully initialized lock. */
-		if (state == 0 &&
-		    __sync_bool_compare_and_swap(&mqtt_registry_lock_state, 0, 1)) {
-			if (osal_mutex_create(&lock, "mqtt_registry") != OSAL_SUCCESS) {
+		if (state == 0 && __sync_bool_compare_and_swap(
+					  &mqtt_registry_lock_state, 0, 1)) {
+			if (osal_mutex_create(&lock, "mqtt_registry") !=
+			    OSAL_SUCCESS) {
 				/* Let another caller retry creation; no caller may use the
 				 * callback slots while the state is not READY. */
-				(void)__sync_lock_test_and_set(&mqtt_registry_lock_state, 0);
+				(void)__sync_lock_test_and_set(
+					&mqtt_registry_lock_state, 0);
 				return false;
 			}
 
 			/* Publish the pointer before READY with a full memory barrier. */
-			(void)__sync_lock_test_and_set(&mqtt_registry_lock, lock);
-			(void)__sync_lock_test_and_set(&mqtt_registry_lock_state, 2);
+			(void)__sync_lock_test_and_set(&mqtt_registry_lock,
+						       lock);
+			(void)__sync_lock_test_and_set(
+				&mqtt_registry_lock_state, 2);
 			return true;
 		}
 
@@ -302,8 +307,8 @@ typedef struct {
 	bool ssl_enabled;
 	bool skip_verify;
 	mqtt_cert_source_t cert_source;
-	char cert_value[MQTT_CONFIG_STR_SIZE];	 /* source value (path or raw) */
-	char cert_resolved[MQTT_CERT_MAX_SIZE];  /* PEM handed to the TLS stack */
+	char cert_value[MQTT_CONFIG_STR_SIZE]; /* source value (path or raw) */
+	char cert_resolved[MQTT_CERT_MAX_SIZE]; /* PEM handed to the TLS stack */
 	mqtt_cert_source_t client_cert_source;
 	char client_cert_value[MQTT_CONFIG_STR_SIZE];
 	char client_cert_resolved[MQTT_CERT_MAX_SIZE];
@@ -326,8 +331,8 @@ static volatile uint8_t mqtt_pending_candidate_valid;
 
 static bool mqtt_pending_candidate_is_valid(void)
 {
-	return __sync_val_compare_and_swap(&mqtt_pending_candidate_valid, 0, 0) !=
-	       0;
+	return __sync_val_compare_and_swap(&mqtt_pending_candidate_valid, 0,
+					   0) != 0;
 }
 
 static void mqtt_set_pending_candidate_valid(bool valid)
@@ -376,8 +381,8 @@ static void mqtt_capture_candidate(mqtt_candidate_t *cand)
 	(void)mqtt_config_get_cert_source(&source, &value,
 					  MQTT_CONFIG_VALUE_CLIENT_CERT);
 	cand->client_cert_source = source;
-	mqtt_copy_str(cand->client_cert_value,
-		      sizeof(cand->client_cert_value), value);
+	mqtt_copy_str(cand->client_cert_value, sizeof(cand->client_cert_value),
+		      value);
 	resolved = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_CERT);
 	mqtt_copy_str(cand->client_cert_resolved,
 		      sizeof(cand->client_cert_resolved), resolved);
@@ -385,8 +390,8 @@ static void mqtt_capture_candidate(mqtt_candidate_t *cand)
 	(void)mqtt_config_get_cert_source(&source, &value,
 					  MQTT_CONFIG_VALUE_CLIENT_KEY);
 	cand->client_key_source = source;
-	mqtt_copy_str(cand->client_key_value,
-		      sizeof(cand->client_key_value), value);
+	mqtt_copy_str(cand->client_key_value, sizeof(cand->client_key_value),
+		      value);
 	resolved = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY);
 	mqtt_copy_str(cand->client_key_resolved,
 		      sizeof(cand->client_key_resolved), resolved);
@@ -484,8 +489,8 @@ static uint32_t compute_reconnect_delay_ms(void)
 		return delay;
 	}
 
-	for (uint32_t i = 0;
-	     i < mqtt_state.reconnect_attempt && delay < mqtt_state.reconnect_max_delay_ms;
+	for (uint32_t i = 0; i < mqtt_state.reconnect_attempt &&
+			     delay < mqtt_state.reconnect_max_delay_ms;
 	     i++) {
 		if (delay > mqtt_state.reconnect_max_delay_ms / 2U) {
 			delay = mqtt_state.reconnect_max_delay_ms;
@@ -549,7 +554,8 @@ static void resubscribe_all(void)
 
 	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
 		if (mqtt_state.subscriptions[i].active) {
-			strncpy(topics[topic_count], mqtt_state.subscriptions[i].topic,
+			strncpy(topics[topic_count],
+				mqtt_state.subscriptions[i].topic,
 				sizeof(topics[topic_count]) - 1);
 			topics[topic_count][sizeof(topics[topic_count]) - 1] =
 				'\0';
@@ -564,17 +570,17 @@ static void resubscribe_all(void)
 
 		for (int j = 0; j < MAX_SUBSCRIPTIONS; j++) {
 			if (mqtt_state.subscriptions[j].active &&
-			    strcmp(mqtt_state.subscriptions[j].topic, topics[i]) == 0) {
+			    strcmp(mqtt_state.subscriptions[j].topic,
+				   topics[i]) == 0) {
 				qos = mqtt_state.subscriptions[j].qos;
 				break;
 			}
 		}
 
-		mg_mqtt_sub(mqtt_state.nc,
-			    &(struct mg_mqtt_opts){
-				    .topic = mg_str(topics[i]),
-				    .qos = qos,
-			    });
+		mg_mqtt_sub(mqtt_state.nc, &(struct mg_mqtt_opts){
+						   .topic = mg_str(topics[i]),
+						   .qos = qos,
+					   });
 	}
 }
 
@@ -641,14 +647,15 @@ static void setup_tls(struct mg_connection *nc, const char *address)
 		/* A gated apply-config reconnect must use ONLY the validated
 		 * candidate; never reread the mutable global configuration. */
 		skip = mqtt_pending_candidate.skip_verify;
-		ca   = mqtt_pending_candidate.cert_resolved;
+		ca = mqtt_pending_candidate.cert_resolved;
 		cert = mqtt_pending_candidate.client_cert_resolved;
-		key  = mqtt_pending_candidate.client_key_resolved;
+		key = mqtt_pending_candidate.client_key_resolved;
 	} else {
-		(void)mqtt_config_get_bool(&skip, MQTT_CONFIG_VALUE_SKIP_VERIFY);
-		ca   = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CERT);
+		(void)mqtt_config_get_bool(&skip,
+					   MQTT_CONFIG_VALUE_SKIP_VERIFY);
+		ca = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CERT);
 		cert = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_CERT);
-		key  = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY);
+		key = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY);
 	}
 
 	tls.skip_verification = skip ? 1 : 0;
@@ -688,14 +695,14 @@ static void mqtt_connect(void)
 	if (use_cand) {
 		/* A gated apply-config reconnect must use ONLY the validated
 		 * candidate; never reread the mutable global configuration. */
-		address   = mqtt_pending_candidate.address;
-		username  = mqtt_pending_candidate.username;
-		password  = mqtt_pending_candidate.password;
+		address = mqtt_pending_candidate.address;
+		username = mqtt_pending_candidate.username;
+		password = mqtt_pending_candidate.password;
 		client_id = mqtt_pending_candidate.client_id;
 	} else {
-		address   = mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
-		username  = mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME);
-		password  = mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD);
+		address = mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
+		username = mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME);
+		password = mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD);
 		client_id = mqtt_config_get_string(MQTT_CONFIG_VALUE_CLIENT_ID);
 	}
 
@@ -708,11 +715,11 @@ static void mqtt_connect(void)
 		mqtt_state.nc->is_closing = 1;
 
 	memset(&opts, 0, sizeof(opts));
-	opts.user      = mg_str(username ? username : "");
-	opts.pass      = mg_str(password ? password : "");
+	opts.user = mg_str(username ? username : "");
+	opts.pass = mg_str(password ? password : "");
 	opts.client_id = mg_str(client_id && client_id[0] ? client_id : "hq_");
 	opts.keepalive = mqtt_state.keepalive_sec;
-	opts.clean     = true;
+	opts.clean = true;
 
 	osal_log_info("MQTT connecting address=%s client_id=%s", address,
 		      opts.client_id.buf);
@@ -758,7 +765,7 @@ static void mqtt_disconnected(mqtt_disconnect_reason_t reason)
 	bool was_connected = mqtt_state.connected;
 
 	mqtt_state.connected = false;
-	mqtt_state.nc        = NULL;
+	mqtt_state.nc = NULL;
 	osal_log_warning("MQTT disconnected");
 
 	(void)osal_timer_stop(mqtt_timers.reconnect, 0);
@@ -884,11 +891,11 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 	mqtt_state.publish_message[sizeof(mqtt_state.publish_message) - 1] =
 		'\0';
 
-	mqtt_state.publish_opts.qos     = cmd->qos;
-	mqtt_state.publish_opts.topic   = mg_str(mqtt_state.publish_topic);
+	mqtt_state.publish_opts.qos = cmd->qos;
+	mqtt_state.publish_opts.topic = mg_str(mqtt_state.publish_topic);
 	mqtt_state.publish_opts.version = 4;
 	mqtt_state.publish_opts.message = mg_str(mqtt_state.publish_message);
-	mqtt_state.retries              = 0;
+	mqtt_state.retries = 0;
 
 	mg_mqtt_pub(mqtt_state.nc, &mqtt_state.publish_opts);
 
@@ -1069,10 +1076,10 @@ static void handle_mqtt_message(struct mg_mqtt_message *mm)
 					if (*p == '+')
 						*p = '*';
 				}
-				if (mg_match(mg_str(topic_str),
-					     mg_str(pattern), NULL)) {
-					callback =
-						mqtt_state.subscriptions[i].callback;
+				if (mg_match(mg_str(topic_str), mg_str(pattern),
+					     NULL)) {
+					callback = mqtt_state.subscriptions[i]
+							   .callback;
 					break;
 				}
 			}
@@ -1096,9 +1103,9 @@ static void handle_mqtt_command_event(struct mg_mqtt_message *mm)
 				       (unsigned)mm->ack);
 			mqtt_notify_connect_failure(
 				(mm->ack == 4u || mm->ack == 5u ||
-				 mm->ack == 0x86u || mm->ack == 0x87u)
-					? MQTT_CONNECT_FAILURE_REASON_AUTH_REJECTED
-					: MQTT_CONNECT_FAILURE_REASON_CONNACK_REJECTED);
+				 mm->ack == 0x86u || mm->ack == 0x87u) ?
+					MQTT_CONNECT_FAILURE_REASON_AUTH_REJECTED :
+					MQTT_CONNECT_FAILURE_REASON_CONNACK_REJECTED);
 			if (mqtt_state.nc != NULL)
 				mqtt_state.nc->is_closing = 1;
 		}
@@ -1157,7 +1164,8 @@ static void ev_handler(struct mg_connection *nc, int ev, void *ev_data)
 		if (mqtt_pending_candidate_is_valid())
 			addr = mqtt_pending_candidate.address;
 		else
-			addr = mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
+			addr = mqtt_config_get_string(
+				MQTT_CONFIG_VALUE_ADDRESS);
 		if (addr && mg_url_is_ssl(addr))
 			setup_tls(nc, addr);
 		break;
@@ -1181,8 +1189,8 @@ static void ev_handler(struct mg_connection *nc, int ev, void *ev_data)
 		break;
 
 	case MG_EV_ERROR:
-		osal_log_error("ev_handler: ERROR nc=%p err=%s",
-			       (void *)nc, (char *)ev_data);
+		osal_log_error("ev_handler: ERROR nc=%p err=%s", (void *)nc,
+			       (char *)ev_data);
 		mqtt_disconnected(MQTT_DISCONNECT_REASON_ERROR);
 		break;
 
@@ -1274,13 +1282,13 @@ static bool create_timers(void)
 		goto fail_suback;
 	if (osal_timer_create(&mqtt_timers.reconnect, "mqtt_reconnect",
 			      DEFAULT_RECONNECT_INITIAL_DELAY_MS, false,
-			      reconnect_timer_cb,
-			      NULL, NULL, 0) != OSAL_SUCCESS)
+			      reconnect_timer_cb, NULL, NULL,
+			      0) != OSAL_SUCCESS)
 		goto fail_unsuback;
 	if (osal_timer_create(&mqtt_timers.ping, "mqtt_ping",
 			      compute_ping_interval_ms(DEFAULT_KEEPALIVE_SEC),
-			      true, ping_timer_cb,
-			      NULL, NULL, 0) != OSAL_SUCCESS)
+			      true, ping_timer_cb, NULL, NULL,
+			      0) != OSAL_SUCCESS)
 		goto fail_reconnect;
 	return true;
 
@@ -1499,8 +1507,10 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 	(void)osal_timer_start(mqtt_timers.suback, 0);
 
 	if (osal_bin_sem_timed_wait(mqtt_sync.suback, timeout_ms + 100) !=
-	    OSAL_SUCCESS || !mqtt_acks.suback_received) {
-		if (osal_mutex_take(mqtt_sync.subscriptions_lock) == OSAL_SUCCESS) {
+		    OSAL_SUCCESS ||
+	    !mqtt_acks.suback_received) {
+		if (osal_mutex_take(mqtt_sync.subscriptions_lock) ==
+		    OSAL_SUCCESS) {
 			mqtt_subscription_t *failed_sub =
 				find_subscription(topic);
 			if (failed_sub)
@@ -1551,7 +1561,8 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 	(void)osal_timer_start(mqtt_timers.unsuback, 0);
 
 	if (osal_bin_sem_timed_wait(mqtt_sync.unsuback, timeout_ms + 100) !=
-	    OSAL_SUCCESS || !mqtt_acks.unsuback_received) {
+		    OSAL_SUCCESS ||
+	    !mqtt_acks.unsuback_received) {
 		return false;
 	}
 

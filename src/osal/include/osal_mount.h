@@ -10,11 +10,10 @@
  * Encapsulates size and available space information for a mounted file system
  * volume.
  */
-typedef struct
-{
-    size_t block_size;
-    size_t total_blocks;
-    size_t blocks_free;
+typedef struct {
+	size_t block_size;
+	size_t total_blocks;
+	size_t blocks_free;
 } osal_statvfs_t;
 
 /**
@@ -41,8 +40,8 @@ typedef struct
  * @retval OSAL_FS_ERR_PATH_TOO_LONG if devname or volname is too long
  * @retval OSAL_ERROR if an unexpected OS error occurs
  */
-int32_t osal_mkfs(char *address, const char *devname, const char *volname, size_t block_size, size_t num_blocks);
-
+int32_t osal_mkfs(char *address, const char *devname, const char *volname,
+		  size_t block_size, size_t num_blocks);
 
 /**
  * @brief Mount a file system
@@ -70,7 +69,6 @@ int32_t osal_mkfs(char *address, const char *devname, const char *volname, size_
  */
 int32_t osal_mount(const char *devname, const char *mount_point);
 
-
 /**
  * @brief Initialize an existing file system
  *
@@ -94,8 +92,8 @@ int32_t osal_mount(const char *devname, const char *mount_point);
  * @retval OSAL_FS_ERR_PATH_TOO_LONG if the name is too long
  * @retval OSAL_ERROR if an unexpected OS error occurs
  */
-int32_t osal_initfs(char *address, const char *devname, const char *volname, size_t block_size, size_t num_blocks);
-
+int32_t osal_initfs(char *address, const char *devname, const char *volname,
+		    size_t block_size, size_t num_blocks);
 
 /**
  * @brief Remove a file system
@@ -112,7 +110,6 @@ int32_t osal_initfs(char *address, const char *devname, const char *volname, siz
  * @retval OSAL_ERROR if an unexpected OS error occurs
  */
 int32_t osal_rmfs(const char *devname);
-
 
 /**
  * @brief Unmount a mounted file system
@@ -132,7 +129,6 @@ int32_t osal_rmfs(const char *devname);
  */
 int32_t osal_unmount(const char *mount_point);
 
-
 /**
  * @brief Obtain volume size and free-space information
  *
@@ -149,7 +145,6 @@ int32_t osal_unmount(const char *mount_point);
  * @retval OSAL_ERROR if an unexpected OS error occurs
  */
 int32_t osal_filesys_stat_volume(const char *name, osal_statvfs_t *stat_buf);
-
 
 /**
  * @brief Check and optionally repair a file system

@@ -44,20 +44,33 @@ static void response_callback(const char *json, void *user_data)
 		return;
 	}
 	root = cJSON_Parse(json);
-	status = root == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(root, "status");
-	type = root == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(root, "credentialsType");
-	value = root == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(root, "credentialsValue");
-	if (cJSON_IsString(status) && strcmp(status->valuestring, "SUCCESS") == 0 &&
-	    cJSON_IsString(type) && strcmp(type->valuestring, "ACCESS_TOKEN") == 0 &&
+	status = root == NULL ?
+			 NULL :
+			 cJSON_GetObjectItemCaseSensitive(root, "status");
+	type = root == NULL ?
+		       NULL :
+		       cJSON_GetObjectItemCaseSensitive(root,
+							"credentialsType");
+	value = root == NULL ?
+			NULL :
+			cJSON_GetObjectItemCaseSensitive(root,
+							 "credentialsValue");
+	if (cJSON_IsString(status) &&
+	    strcmp(status->valuestring, "SUCCESS") == 0 &&
+	    cJSON_IsString(type) &&
+	    strcmp(type->valuestring, "ACCESS_TOKEN") == 0 &&
 	    cJSON_IsString(value) &&
 	    printable_value(type->valuestring,
 			    TB_ENROLLMENT_CREDENTIAL_TYPE_MAX_LEN, true) &&
 	    printable_value(value->valuestring,
 			    TB_ENROLLMENT_CREDENTIAL_VALUE_MAX_LEN, true)) {
-		(void)strncpy(state->credentials.credentials_type, type->valuestring,
+		(void)strncpy(state->credentials.credentials_type,
+			      type->valuestring,
 			      sizeof(state->credentials.credentials_type) - 1U);
-		(void)strncpy(state->credentials.credentials_value, value->valuestring,
-			      sizeof(state->credentials.credentials_value) - 1U);
+		(void)strncpy(state->credentials.credentials_value,
+			      value->valuestring,
+			      sizeof(state->credentials.credentials_value) -
+				      1U);
 		state->valid = true;
 	}
 	(void)osal_bin_sem_give(state->done);
@@ -74,11 +87,12 @@ static void complete(tb_enrollment_complete_cb_t callback,
 	}
 }
 
-tb_enrollment_status_t tb_enrollment_enroll(
-	tb_client_t *client, const tb_enrollment_config_t *config,
-	uint32_t timeout_ms, tb_enrollment_persist_cb_t persist_cb,
-	void *persist_user_data, tb_enrollment_complete_cb_t complete_cb,
-	void *complete_user_data)
+tb_enrollment_status_t
+tb_enrollment_enroll(tb_client_t *client, const tb_enrollment_config_t *config,
+		     uint32_t timeout_ms, tb_enrollment_persist_cb_t persist_cb,
+		     void *persist_user_data,
+		     tb_enrollment_complete_cb_t complete_cb,
+		     void *complete_user_data)
 {
 	response_state_t response = { 0 };
 	tb_provision_request_t request;
@@ -86,7 +100,8 @@ tb_enrollment_status_t tb_enrollment_enroll(
 	tb_enrollment_status_t result;
 
 	if (client == NULL || config == NULL || timeout_ms == 0U ||
-	    !printable_value(config->device_name, TB_ENROLLMENT_MAX_STRING_LEN, false) ||
+	    !printable_value(config->device_name, TB_ENROLLMENT_MAX_STRING_LEN,
+			     false) ||
 	    !printable_value(config->provision_device_key,
 			     TB_ENROLLMENT_MAX_STRING_LEN, true) ||
 	    !printable_value(config->provision_device_secret,
@@ -96,9 +111,9 @@ tb_enrollment_status_t tb_enrollment_enroll(
 		return result;
 	}
 	if (osal_bin_sem_create(&response.done, "tb_enrollment_done",
-	                        OSAL_SEM_EMPTY) != OSAL_SUCCESS) {
+				OSAL_SEM_EMPTY) != OSAL_SUCCESS) {
 		complete(complete_cb, TB_ENROLLMENT_ERR_REQUEST, NULL,
-		         complete_user_data);
+			 complete_user_data);
 		return TB_ENROLLMENT_ERR_REQUEST;
 	}
 	request = (tb_provision_request_t){
@@ -107,7 +122,7 @@ tb_enrollment_status_t tb_enrollment_enroll(
 		.provision_device_secret = config->provision_device_secret,
 	};
 	if (tb_provision_request(client, &request, response_callback, &response,
-			 timeout_ms) != 0) {
+				 timeout_ms) != 0) {
 		/* The transport may have registered the callback before publish failed. */
 		tb_provision_cancel(client);
 		osal_bin_sem_delete(response.done);
@@ -117,7 +132,8 @@ tb_enrollment_status_t tb_enrollment_enroll(
 	}
 	start = osal_task_get_time_ms();
 	(void)start;
-	if (osal_bin_sem_timed_wait(response.done, timeout_ms) != OSAL_SUCCESS ||
+	if (osal_bin_sem_timed_wait(response.done, timeout_ms) !=
+		    OSAL_SUCCESS ||
 	    !response.valid) {
 		/* Clear the transport callback before the stack-owned response state ends. */
 		tb_provision_cancel(client);
@@ -127,7 +143,8 @@ tb_enrollment_status_t tb_enrollment_enroll(
 		osal_bin_sem_delete(response.done);
 		return result;
 	}
-	if (persist_cb != NULL && !persist_cb(&response.credentials, persist_user_data)) {
+	if (persist_cb != NULL &&
+	    !persist_cb(&response.credentials, persist_user_data)) {
 		memset(&response.credentials, 0, sizeof(response.credentials));
 		result = TB_ENROLLMENT_ERR_PERSIST;
 		complete(complete_cb, result, NULL, complete_user_data);

@@ -1,6 +1,6 @@
 /**
  * @file hal_pwm.h
- * @brief Portable PWM HAL public API (TASK-004)
+ * @brief Portable PWM HAL public API
  *
  * Normative public API contract for PWM output.  This header defines the
  * portable, target-independent PWM interface of the hq_platform HAL.
@@ -100,12 +100,12 @@ extern "C" {
  * Supplied to hal_pwm_init().  The application must populate every field.
  */
 typedef struct hal_pwm_config {
-    hal_pin_t      pin;           /**< Output pin.  Must not be #HAL_PIN_NONE. */
-    uint32_t       frequency_hz;  /**< PWM frequency in hertz.  Must be
+	hal_pin_t pin; /**< Output pin.  Must not be #HAL_PIN_NONE. */
+	uint32_t frequency_hz; /**< PWM frequency in hertz.  Must be
                                        greater than zero; the valid range and
                                        achievable resolution are
                                        backend-dependent (see file comment). */
-    hal_polarity_t polarity;      /**< Active polarity of the output (see
+	hal_polarity_t polarity; /**< Active polarity of the output (see
                                        duty semantics in the file comment). */
 } hal_pwm_config_t;
 

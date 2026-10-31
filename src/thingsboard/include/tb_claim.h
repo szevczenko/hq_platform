@@ -23,7 +23,7 @@ extern "C" {
  * @return 0 on success, negative on error
  */
 int tb_claim_device(tb_client_t *client, const char *secret_key,
-                    uint32_t duration_ms);
+		    uint32_t duration_ms);
 
 #ifdef __cplusplus
 }

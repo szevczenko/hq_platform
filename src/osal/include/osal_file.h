@@ -8,44 +8,40 @@
 #include <stdint.h>
 
 #ifndef OSAL_MAX_PATH_LEN
-#define OSAL_MAX_PATH_LEN 128 /**< Maximum length of a file path, including null terminator */
+#define OSAL_MAX_PATH_LEN \
+	128 /**< Maximum length of a file path, including null terminator */
 #endif
 
-typedef enum
-{
-    OSAL_READ_ONLY  = 0x00, /**< Read access */
-    OSAL_WRITE_ONLY = 0x01, /**< Write access */
-    OSAL_READ_WRITE = 0x02  /**< Read and write access */
+typedef enum {
+	OSAL_READ_ONLY = 0x00, /**< Read access */
+	OSAL_WRITE_ONLY = 0x01, /**< Write access */
+	OSAL_READ_WRITE = 0x02 /**< Read and write access */
 } os_file_access_t;
 
-typedef enum
-{
-    OSAL_SEEK_SET = 0, /**< Seek offset set */
-    OSAL_SEEK_CUR = 1, /**< Seek offset current */
-    OSAL_SEEK_END = 2, /**< Seek offset end */
+typedef enum {
+	OSAL_SEEK_SET = 0, /**< Seek offset set */
+	OSAL_SEEK_CUR = 1, /**< Seek offset current */
+	OSAL_SEEK_END = 2, /**< Seek offset end */
 } osal_file_seek_t;
 
 /** @brief OSAL file properties */
 
-typedef struct
-{
-    char           path[OSAL_MAX_PATH_LEN];
-    osal_file_id_t user;
+typedef struct {
+	char path[OSAL_MAX_PATH_LEN];
+	osal_file_id_t user;
 } osal_file_prop_t;
 
-typedef struct
-{
-    uint32_t  file_mode_bits;
-    osal_time_t file_time;
-    size_t      file_size;
+typedef struct {
+	uint32_t file_mode_bits;
+	osal_time_t file_time;
+	size_t file_size;
 } osal_fstat_t;
 
-enum
-{
-    OSAL_FILESTAT_MODE_EXEC  = 0x00001,
-    OSAL_FILESTAT_MODE_WRITE = 0x00002,
-    OSAL_FILESTAT_MODE_READ  = 0x00004,
-    OSAL_FILESTAT_MODE_DIR   = 0x10000
+enum {
+	OSAL_FILESTAT_MODE_EXEC = 0x00001,
+	OSAL_FILESTAT_MODE_WRITE = 0x00002,
+	OSAL_FILESTAT_MODE_READ = 0x00004,
+	OSAL_FILESTAT_MODE_DIR = 0x10000
 };
 
 /** @brief Access file stat mode bits */
@@ -66,11 +62,10 @@ enum
 /**
  * @brief Flags that can be used with opening of a file (bitmask)
  */
-typedef enum
-{
-    OSAL_FILE_FLAG_NONE     = 0x00,
-    OSAL_FILE_FLAG_CREATE   = 0x01,
-    OSAL_FILE_FLAG_TRUNCATE = 0x02
+typedef enum {
+	OSAL_FILE_FLAG_NONE = 0x00,
+	OSAL_FILE_FLAG_CREATE = 0x01,
+	OSAL_FILE_FLAG_TRUNCATE = 0x02
 } osal_file_flag_t;
 
 /**
@@ -86,8 +81,8 @@ typedef enum
  * @return The file handle identifier.
  * @retval OSAL_OBJECT_ID_UNDEFINED if the file could not be opened or created
  */
-osal_file_id_t osal_open_create(const char *path, osal_file_flag_t flags, os_file_access_t access_mode);
-
+osal_file_id_t osal_open_create(const char *path, osal_file_flag_t flags,
+				os_file_access_t access_mode);
 
 /**
  * @brief Closes an open file handle
@@ -103,7 +98,6 @@ osal_file_id_t osal_open_create(const char *path, osal_file_flag_t flags, os_fil
  * @retval OSAL_ERROR if an unexpected/unhandled error occurs
  */
 int32_t osal_close(osal_file_id_t filedes);
-
 
 /**
  * @brief Read from a file handle
@@ -129,7 +123,6 @@ int32_t osal_close(osal_file_id_t filedes);
  */
 int32_t osal_read(osal_file_id_t filedes, void *buffer, size_t nbytes);
 
-
 /**
  * @brief Write to a file handle
  *
@@ -152,7 +145,6 @@ int32_t osal_read(osal_file_id_t filedes, void *buffer, size_t nbytes);
  */
 int32_t osal_write(osal_file_id_t filedes, const void *buffer, size_t nbytes);
 
-
 /**
  * @brief Pre-allocates space at the given file location
  *
@@ -171,8 +163,8 @@ int32_t osal_write(osal_file_id_t filedes, const void *buffer, size_t nbytes);
  * @retval OSAL_ERR_OUTPUT_TOO_LARGE if this would cause the file to be too large
  * @retval OSAL_ERR_OPERATION_NOT_SUPPORTED if the filesystem does not support this
  */
-int32_t osal_file_allocate(osal_file_id_t filedes, uint32_t offset, uint32_t len);
-
+int32_t osal_file_allocate(osal_file_id_t filedes, uint32_t offset,
+			   uint32_t len);
 
 /**
  * @brief Changes the size of the file
@@ -194,7 +186,6 @@ int32_t osal_file_allocate(osal_file_id_t filedes, uint32_t offset, uint32_t len
  */
 int32_t osal_file_truncate(osal_file_id_t filedes, uint32_t len);
 
-
 /**
  * @brief Changes the permissions of a file
  *
@@ -210,7 +201,6 @@ int32_t osal_file_truncate(osal_file_id_t filedes, uint32_t len);
  * @retval OSAL_INVALID_POINTER if the path argument is NULL
  */
 int32_t osal_chmod(const char *path, os_file_access_t access_mode);
-
 
 /**
  * @brief Obtain information about a file or directory
@@ -230,7 +220,6 @@ int32_t osal_chmod(const char *path, os_file_access_t access_mode);
  */
 int32_t osal_stat(const char *path, osal_fstat_t *filestats);
 
-
 /**
  * @brief Seeks to the specified position of an open file
  *
@@ -245,8 +234,8 @@ int32_t osal_stat(const char *path, osal_fstat_t *filestats);
  * @retval OSAL_ERR_INVALID_ID if the file descriptor passed in is invalid
  * @retval OSAL_ERROR if OS call failed
  */
-int32_t osal_lseek(osal_file_id_t filedes, uint32_t offset, osal_file_seek_t whence);
-
+int32_t osal_lseek(osal_file_id_t filedes, uint32_t offset,
+		   osal_file_seek_t whence);
 
 /**
  * @brief Removes a file from the file system
@@ -269,7 +258,6 @@ int32_t osal_lseek(osal_file_id_t filedes, uint32_t offset, osal_file_seek_t whe
  * @retval OSAL_FS_ERR_NAME_TOO_LONG if the name of the file to remove is too long
  */
 int32_t osal_remove(const char *path);
-
 
 /**
  * @brief Renames a file
@@ -295,7 +283,6 @@ int32_t osal_remove(const char *path);
  */
 int32_t osal_rename(const char *old_filename, const char *new_filename);
 
-
 /**
  * @brief Copies a single file from src to dest
  *
@@ -316,7 +303,6 @@ int32_t osal_rename(const char *old_filename, const char *new_filename);
  * @retval OSAL_FS_ERR_NAME_TOO_LONG if the dest name is too long to be stored locally
  */
 int32_t osal_cp(const char *src, const char *dest);
-
 
 /**
  * @brief Move a single file from src to dest
@@ -345,7 +331,6 @@ int32_t osal_cp(const char *src, const char *dest);
  */
 int32_t osal_mv(const char *src, const char *dest);
 
-
 /**
  * @brief Obtain information about an open file
  *
@@ -360,7 +345,6 @@ int32_t osal_mv(const char *src, const char *dest);
  * @retval OSAL_INVALID_POINTER if the fd_prop argument is NULL
  */
 int32_t osal_fd_get_info(osal_file_id_t filedes, osal_file_prop_t *fd_prop);
-
 
 /**
  * @brief Checks to see if a file is open

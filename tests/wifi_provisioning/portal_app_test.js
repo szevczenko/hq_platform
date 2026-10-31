@@ -2,7 +2,7 @@
  * Portal app behavioural smoke test (run with: node tests/.../portal_app_test.js)
  *
  * Drives src/wifi_provisioning/web/app.js inside a minimal in-memory DOM and
- * verifies the TASK-125 Definition of Done:
+ * verifies the acceptance criteria:
  *
  *   1. Simulated scan results render correctly (networks sorted by RSSI).
  *   2. Hostile SSID text is not interpreted as HTML (stays inert text).

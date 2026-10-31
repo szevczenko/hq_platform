@@ -1,6 +1,6 @@
 /*
  * Shared OSAL-backed filesystem + component-ownership fixture for the POSIX
- * Wi-Fi HTTP provisioning integration-style tests (TASK-142).
+ * Wi-Fi HTTP provisioning integration-style tests.
  *
  * Each executable that links this source installs its own unique temporary
  * littlefs image (see wifi_provisioning_test_fixture_configure), so a parallel

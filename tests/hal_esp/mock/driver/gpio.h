@@ -1,5 +1,5 @@
 /*
- * Test double for ESP-IDF driver/gpio.h (TASK-009)
+ * Test double for ESP-IDF driver/gpio.h
  *
  * Host-side mock of the GPIO API surface used by the ESP PWM backend:
  *

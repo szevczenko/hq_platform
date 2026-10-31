@@ -25,14 +25,12 @@
  * @note If stack_pointer is non-NULL, the buffer must be large enough to hold the
  *       platform-specific timer structure (e.g., StaticTimer_t on FreeRTOS).
  */
-osal_status_t osal_timer_create(osal_timer_id_t *timer_id,
-                                const char *name,
-                                uint32_t period_ms,
-                                bool auto_reload,
-                                void (*callback)(osal_timer_id_t),
-                                void *callback_arg,
-                                osal_stackptr_t stack_pointer,
-                                size_t stack_size);
+osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
+				uint32_t period_ms, bool auto_reload,
+				void (*callback)(osal_timer_id_t),
+				void *callback_arg,
+				osal_stackptr_t stack_pointer,
+				size_t stack_size);
 
 /**
  * @brief Start a timer (task context)
@@ -84,8 +82,8 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms);
  * @note This also starts the timer if it's dormant
  */
 osal_status_t osal_timer_change_period(osal_timer_id_t timer_id,
-                                       uint32_t new_period_ms,
-                                       uint32_t timeout_ms);
+				       uint32_t new_period_ms,
+				       uint32_t timeout_ms);
 
 /**
  * @brief Check if timer is active

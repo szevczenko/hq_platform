@@ -18,7 +18,8 @@ extern char g_osal_lfs_image_path[];
 extern char g_osal_lfs_mount_point[];
 extern char g_osal_lfs_devname[];
 
-int32_t osal_lfs_path_normalize(const char *in_path, char *out_path, size_t out_size);
+int32_t osal_lfs_path_normalize(const char *in_path, char *out_path,
+				size_t out_size);
 int32_t osal_lfs_map_error(int err);
 
 #endif /* OSAL_LITTLEFS_BACKEND_H */

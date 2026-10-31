@@ -12,8 +12,7 @@
 struct osal_timer_internal;
 typedef struct osal_timer_internal *osal_timer_id_t;
 
-struct osal_timer_internal
-{
+struct osal_timer_internal {
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
 	pthread_t thread;
@@ -28,6 +27,6 @@ struct osal_timer_internal
 	char name[OSAL_MAX_NAME_LEN];
 };
 
-#define OSAL_TIMER_STATIC_SIZE  (sizeof(struct osal_timer_internal))
+#define OSAL_TIMER_STATIC_SIZE (sizeof(struct osal_timer_internal))
 
 #endif /* OSAL_IMPL_TIMER_H */

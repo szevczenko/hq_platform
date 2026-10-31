@@ -14,8 +14,7 @@
  * @retval OSAL_ERROR             Creation failed
  * @retval OSAL_INVALID_POINTER   mutex_id is NULL
  */
-osal_status_t osal_mutex_create(osal_mutex_id_t *mutex_id,
-                                const char *name);
+osal_status_t osal_mutex_create(osal_mutex_id_t *mutex_id, const char *name);
 
 /**
  * @brief Delete a mutex

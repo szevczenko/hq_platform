@@ -34,9 +34,10 @@ static bool provision_lock_init(void)
 	if (s_provision_lock != NULL) {
 		return true;
 	}
-	return osal_mutex_create(&s_provision_lock, "tb_provision") == OSAL_SUCCESS &&
-		osal_bin_sem_create(&s_callback_done, "tb_provision_done",
-		                    OSAL_SEM_EMPTY) == OSAL_SUCCESS;
+	return osal_mutex_create(&s_provision_lock, "tb_provision") ==
+		       OSAL_SUCCESS &&
+	       osal_bin_sem_create(&s_callback_done, "tb_provision_done",
+				   OSAL_SEM_EMPTY) == OSAL_SUCCESS;
 }
 
 static void provision_response_handler(const char *topic, const char *payload,
@@ -45,7 +46,8 @@ static void provision_response_handler(const char *topic, const char *payload,
 	(void)topic;
 	(void)payload_len;
 
-	if (!provision_lock_init() || osal_mutex_take(s_provision_lock) != OSAL_SUCCESS) {
+	if (!provision_lock_init() ||
+	    osal_mutex_take(s_provision_lock) != OSAL_SUCCESS) {
 		return;
 	}
 	if (s_provision_cb != NULL) {
@@ -75,7 +77,8 @@ int tb_provision_request(tb_client_t *client, const tb_provision_request_t *req,
 			 tb_provision_cb_t cb, void *user_data,
 			 uint32_t timeout_ms)
 {
-	if (client == NULL || req == NULL || cb == NULL || !provision_lock_init()) {
+	if (client == NULL || req == NULL || cb == NULL ||
+	    !provision_lock_init()) {
 		return -1;
 	}
 	if (req->provision_device_key == NULL ||

@@ -9,26 +9,26 @@ extern "C" {
 #endif
 
 typedef struct {
-    const char *title;
-    const char *version;
-    const char *checksum;
-    const char *checksum_algorithm;
-    size_t total_size;
+	const char *title;
+	const char *version;
+	const char *checksum;
+	const char *checksum_algorithm;
+	size_t total_size;
 } osal_ota_descriptor_t;
 
 typedef enum {
-    OSAL_OTA_BOOT_STATE_UNKNOWN = 0,
-    OSAL_OTA_BOOT_STATE_VALID,
-    OSAL_OTA_BOOT_STATE_PENDING_CONFIRMATION,
-    OSAL_OTA_BOOT_STATE_INVALID
+	OSAL_OTA_BOOT_STATE_UNKNOWN = 0,
+	OSAL_OTA_BOOT_STATE_VALID,
+	OSAL_OTA_BOOT_STATE_PENDING_CONFIRMATION,
+	OSAL_OTA_BOOT_STATE_INVALID
 } osal_ota_boot_state_t;
 
 typedef struct {
-    bool secure_boot_enforced;
-    bool flash_encryption_enabled;
-    bool rollback_enabled;
-    bool anti_rollback_enabled;
-    osal_ota_boot_state_t boot_state;
+	bool secure_boot_enforced;
+	bool flash_encryption_enabled;
+	bool rollback_enabled;
+	bool anti_rollback_enabled;
+	osal_ota_boot_state_t boot_state;
 } osal_ota_security_info_t;
 
 /**

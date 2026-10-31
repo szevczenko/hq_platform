@@ -2,10 +2,10 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
-  # TASK-143: optional focused sanitizer build for the race regression
+  # Optional focused sanitizer build for the race regression
   # executable.  Accepted values: ""/none (default), "address" (ASan + UBSan),
   # "thread" (clang TSan data-race detector where supported).
-  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for TASK-143 race tests: none|address|thread")
+  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for race tests: none|address|thread")
 
   # Optional directory containing the sanitizer runtime shared libraries that
   # belongs with the active toolchain (libasan.so, libubsan.so, libtsan.so and
@@ -20,9 +20,9 @@ if(NOT ESP_PLATFORM)
   set(HQ_SANITIZE_RUNTIME_DIR "" CACHE STRING
       "Optional dir with sanitizer runtime libs (libasan.so, libubsan.so, libtsan.so + SONAME links)")
 
-  # ---- HAL public API contract tests (TASK-004) ----
+  # ---- HAL public API contract tests ----
   # Header-only contract test.  The public HAL API is the normative contract
-  # for the GPIO/PWM backends (TASK-005..TASK-010), which do not exist yet,
+  # for the GPIO/PWM backends, which do not exist yet,
   # so this target compiles the public headers standalone on the host
   # (proving they are self-contained, valid C and free of target-specific
   # includes) and validates the documented portable types and constants.
@@ -45,12 +45,12 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL API contract test (hal_api_tests)")
 
-  # ---- HAL POSIX backend tests (TASK-005/TASK-006) ----
+  # ---- HAL POSIX backend tests ----
   # Exercises the real POSIX GPIO/PWM backends (src/hal/posix) against the
   # portable contract: argument/pin validation, the non-idempotent
   # init/write/read/deinit lifecycle, logical-value round trips for both
   # active polarities, and PWM duty-cycle range checks (including NaN/inf).
-  # TASK-006 turned hq_hal into the STATIC host library that compiles the
+  # hq_hal is the STATIC host library that compiles the
   # POSIX backend sources; linking it verifies that the host library is
   # discovered by the POSIX build, exports src/hal/include as its public
   # include directory, and provides the portable GPIO/PWM symbols.  The POSIX
@@ -76,12 +76,12 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL POSIX backend test (hal_posix_backend_tests)")
 
-  # ---- HAL API contract host unit tests (TASK-007) ----
+  # ---- HAL API contract host unit tests ----
   # Host unit tests validating the portable HAL contract against the real
   # POSIX GPIO/PWM backends.  Like hal_posix_backend_tests they link the
   # static host library `hq_hal` and reach into the POSIX backend directory
   # for the host/test-only inspection helpers (hal_posix_inspect.h) so the
-  # raw electrical polarity behavior (TASK-004 truth table) can be asserted
+  # raw electrical polarity behavior (the truth table) can be asserted
   # directly.  They run entirely on the host and need neither ESP-IDF nor
   # physical ESP hardware.
   add_executable(test_hal
@@ -106,10 +106,10 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL API contract host test (test_hal)")
 
-  # ---- HAL ESP PWM backend tests against an LEDC driver test double (TASK-009) ----
+  # ---- HAL ESP PWM backend tests against an LEDC driver test double ----
   # Compiles the real ESP-IDF PWM backend (src/hal/esp/hal_pwm_esp.c) on the
   # host against a test double of the legacy LEDC/GPIO driver surface
-  # (tests/hal_esp/mock + ledc_mock.c) so the runtime contract of TASK-009
+  # (tests/hal_esp/mock + ledc_mock.c) so the runtime contract of the backend
   # can be verified without ESP hardware.  The same test is built four
   # times with different simulated ESP-IDF versions (5.0, 5.1, 5.3 and 5.5),
   # proving that the version guards around
@@ -223,10 +223,10 @@ if(NOT ESP_PLATFORM)
   endif()
 
   # WIFI_MGMT_TEST_OBSERVABILITY enables the test-only lifecycle snapshot API
-  # (TASK-135C) inside wifi_managment.c/h.  It is defined only for this test
+  # inside wifi_managment.c/h.  It is defined only for this test
   # target; production builds and the other Wi-Fi test targets never define it.
   #
-  # TASK-014: the platform ships no AP name/password default in a public
+  # The platform ships no AP name/password default in a public
   # header anymore; wifi_managment.c still honors WIFI_AP_NAME /
   # WIFI_AP_PASSWORD as build-time overrides so examples can keep a historical
   # compile-time identity.  Supplying the historical values here lets the host
@@ -307,7 +307,7 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building MQTT test application (mqtt_tests)")
 
-  # ---- MQTT safety observer + configuration gate tests (TASK-121) ----
+  # ---- MQTT safety observer + configuration gate tests ----
   # Exercises the real mqtt_app transport against an in-process mongoose MQTT
   # broker: observer fan-out (safety + client callbacks both fire), the
   # configuration-owner validation gate (rejected apply-config leaves the
@@ -469,7 +469,7 @@ if(NOT ESP_PLATFORM)
 
   # ---- Wi-Fi HTTP provisioning application lifecycle tests ----
   # Only built when the optional provisioning component is enabled.
-  # TASK-142: each integration-style target compiles the shared test fixture
+  # Each integration-style target compiles the shared test fixture
   # so it installs its own unique temporary littlefs image and tears down in
   # reverse ownership order (provisioning -> Wi-Fi -> Mongoose -> filesystem).
   if(CONFIG_WIFI_HTTP_PROVISIONING)
@@ -901,7 +901,7 @@ if(NOT ESP_PLATFORM)
       message(STATUS "Tests: Building Wi-Fi provisioning controller test application (wifi_provisioning_controller_tests)")
 
       # ---- Wi-Fi provisioning automatic fallback end-to-end flow tests ----
-      # TASK-131: drives the complete provisioning flow in the documented
+      # Drives the complete provisioning flow in the documented
       # ownership order (OSAL -> Mongoose -> Wi-Fi management -> provisioning)
       # against the real provisioning application, the real Wi-Fi management
       # layer and the mock Wi-Fi HAL. Covers the host-side behaviors required
@@ -951,7 +951,7 @@ if(NOT ESP_PLATFORM)
       set_tests_properties(wifi_provisioning_fallback_flow_tests PROPERTIES LABELS "unit;wifi_provisioning")
 
       message(STATUS "Tests: Building Wi-Fi provisioning fallback flow test application (wifi_provisioning_fallback_flow_tests)")
-# ---- Wi-Fi provisioning deterministic race regression tests (TASK-143) ----
+# ---- Wi-Fi provisioning deterministic race regression tests ----
       # Barrier-driven reproduction of the former pre-fix ordering races: delayed
       # HAL init (early GOT_IP must be dropped until readiness), concurrent
       # Mongoose invocations, grace expiry racing a disconnect + controller
@@ -995,7 +995,7 @@ if(NOT ESP_PLATFORM)
         PRIVATE WIFI_PROVISIONING_TEST_OBSERVABILITY=1
       )
 
-      # Optional focused sanitizer build (TASK-143).  HQ_SANITIZE=none is the
+      # Optional focused sanitizer build.  HQ_SANITIZE=none is the
       # default and adds no flags.  "address" enables AddressSanitizer +
       # UndefinedBehaviorSanitizer (GCC/clang); "thread" enables the clang-only
       # ThreadSanitizer data-race detector where the compiler supports it.

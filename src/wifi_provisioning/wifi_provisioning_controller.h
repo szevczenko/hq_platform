@@ -80,14 +80,13 @@
  * not yet confirmed; @c ONLINE is reached only after
  * @c WIFI_MGMT_EVENT_MODE_CHANGED confirms the STA-only transition.
  */
-typedef enum
-{
-  WIFI_PROVISIONING_CONTROLLER_DISABLED         = 0,
-  WIFI_PROVISIONING_CONTROLLER_AWAITING_CONNECT = 1,
-  WIFI_PROVISIONING_CONTROLLER_ONLINE           = 2,
-  WIFI_PROVISIONING_CONTROLLER_PROVISIONING     = 3,
-  WIFI_PROVISIONING_CONTROLLER_GRACE            = 4,
-  WIFI_PROVISIONING_CONTROLLER_RETIRING_AP      = 5,
+typedef enum {
+	WIFI_PROVISIONING_CONTROLLER_DISABLED = 0,
+	WIFI_PROVISIONING_CONTROLLER_AWAITING_CONNECT = 1,
+	WIFI_PROVISIONING_CONTROLLER_ONLINE = 2,
+	WIFI_PROVISIONING_CONTROLLER_PROVISIONING = 3,
+	WIFI_PROVISIONING_CONTROLLER_GRACE = 4,
+	WIFI_PROVISIONING_CONTROLLER_RETIRING_AP = 5,
 } wifi_provisioning_controller_state_t;
 
 /**
@@ -144,10 +143,9 @@ typedef enum
  * ever passed to this callback.
  */
 typedef void (*wifi_provisioning_controller_state_cb_t)(
-    wifi_provisioning_controller_state_t previous,
-    wifi_provisioning_controller_state_t current,
-    uint32_t session,
-    void *user_ctx );
+	wifi_provisioning_controller_state_t previous,
+	wifi_provisioning_controller_state_t current, uint32_t session,
+	void *user_ctx);
 
 /**
  * @brief Init-time configuration for the automatic fallback controller.
@@ -156,23 +154,22 @@ typedef void (*wifi_provisioning_controller_state_cb_t)(
  * optional; a NULL configuration equals the default behavior of
  * @c wifi_provisioning_controller_init() (no notifications).
  */
-typedef struct
-{
-  /** Optional state-change hook; NULL (default) disables notifications. See
+typedef struct {
+	/** Optional state-change hook; NULL (default) disables notifications. See
    *  @c wifi_provisioning_controller_state_cb_t for the callback contract. */
-  wifi_provisioning_controller_state_cb_t on_state_changed;
+	wifi_provisioning_controller_state_cb_t on_state_changed;
 
-  /** Opaque user context passed back to @p on_state_changed. May be NULL. */
-  void *user_ctx;
+	/** Opaque user context passed back to @p on_state_changed. May be NULL. */
+	void *user_ctx;
 
-  /** When true, @p fallback_budget overrides the build-time Kconfig default
+	/** When true, @p fallback_budget overrides the build-time Kconfig default
    *  (@c CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS); when false (the
    *  default), the Kconfig value applies, so a product can set the policy
    *  entirely in its build configuration without code changes. Set this flag
    *  to install a per-device override. */
-  bool fallback_budget_set;
+	bool fallback_budget_set;
 
-  /** Fallback budget: the number of consecutive @c CONNECT_FAILED events the
+	/** Fallback budget: the number of consecutive @c CONNECT_FAILED events the
    *  controller must observe while in @c AWAITING_CONNECT before the
    *  provisioning portal opens automatically. A value of 1 (the Kconfig
    *  default) preserves the historical first-failure behavior; 0 disables the
@@ -182,7 +179,7 @@ typedef struct
    *  returns to @c AWAITING_CONNECT from @c ONLINE, so a parked product can
    *  retry the cycle with a fresh counter. Ignored when @p fallback_budget_set
    *  is false. */
-  uint32_t fallback_budget;
+	uint32_t fallback_budget;
 } wifi_provisioning_controller_config_t;
 
 /* Public functions --------------------------------------------------------- */
@@ -204,7 +201,7 @@ typedef struct
  *         failure). Repeated calls while already initialized are safe no-ops
  *         that do not re-subscribe or restart the provisioning application.
  */
-bool wifi_provisioning_controller_init( void );
+bool wifi_provisioning_controller_init(void);
 
 /**
  * @brief Initialize the automatic fallback controller with an optional
@@ -239,7 +236,7 @@ bool wifi_provisioning_controller_init( void );
  *         function applies the new configuration.
  */
 bool wifi_provisioning_controller_init_with_config(
-    const wifi_provisioning_controller_config_t *config );
+	const wifi_provisioning_controller_config_t *config);
 
 /**
  * @brief Deinitialize the automatic fallback controller (idempotent).
@@ -252,14 +249,14 @@ bool wifi_provisioning_controller_init_with_config(
  * returns to @c DISABLED. Calling while already deinitialized is a safe
  * no-op.
  */
-void wifi_provisioning_controller_deinit( void );
+void wifi_provisioning_controller_deinit(void);
 
 /**
  * @brief Whether the controller has started (or is about to keep) the
  *        provisioning application running.
  * @return true when in @c PROVISIONING or @c GRACE.
  */
-bool wifi_provisioning_controller_is_provisioning( void );
+bool wifi_provisioning_controller_is_provisioning(void);
 
 /**
  * @brief Explicitly stop automatic provisioning (idempotent).
@@ -275,7 +272,7 @@ bool wifi_provisioning_controller_is_provisioning( void );
  *         stays recoverable without falsely reporting ONLINE).
  * @note  Calling while disabled is a safe no-op returning false.
  */
-bool wifi_provisioning_controller_stop( void );
+bool wifi_provisioning_controller_stop(void);
 
 /**
  * @brief Override the success grace period used after station IP acquisition.
@@ -287,13 +284,14 @@ bool wifi_provisioning_controller_stop( void );
  *
  * @param[in] grace_ms Grace period duration in milliseconds.
  */
-void wifi_provisioning_controller_set_success_grace_ms( uint32_t grace_ms );
+void wifi_provisioning_controller_set_success_grace_ms(uint32_t grace_ms);
 
 /**
  * @brief Return the current controller policy state.
  * @return One of @c wifi_provisioning_controller_state_t.
  */
-wifi_provisioning_controller_state_t wifi_provisioning_controller_get_state( void );
+wifi_provisioning_controller_state_t
+wifi_provisioning_controller_get_state(void);
 
 #ifdef WIFI_PROVISIONING_TEST_OBSERVABILITY
 #include "wifi_managment.h"
@@ -308,37 +306,37 @@ wifi_provisioning_controller_state_t wifi_provisioning_controller_get_state( voi
  */
 
 /** One deferred work item the controller worker is about to apply. */
-typedef struct
-{
-  bool              is_grace_expiry; /**< true: grace-timer expiry; false: mgmt event. */
-  wifi_mgmt_event_t event;           /**< Raw event (valid when @p is_grace_expiry is false). */
-  uint32_t          session;         /**< Lifecycle generation captured when the item was queued. */
+typedef struct {
+	bool is_grace_expiry; /**< true: grace-timer expiry; false: mgmt event. */
+	wifi_mgmt_event_t
+		event; /**< Raw event (valid when @p is_grace_expiry is false). */
+	uint32_t session; /**< Lifecycle generation captured when the item was queued. */
 } wifi_provisioning_controller_test_deferred_t;
 
 /** Observer invoked by the deferred worker immediately before applying an item. */
-typedef void ( *wifi_provisioning_controller_test_apply_cb_t )(
-    const wifi_provisioning_controller_test_deferred_t *applied,
-    void                                               *user_ctx );
+typedef void (*wifi_provisioning_controller_test_apply_cb_t)(
+	const wifi_provisioning_controller_test_deferred_t *applied,
+	void *user_ctx);
 
 /** Install/clear the apply observer (pass NULL to clear). */
 void wifi_provisioning_controller_test_set_apply_hook(
-    wifi_provisioning_controller_test_apply_cb_t cb, void *user_ctx );
+	wifi_provisioning_controller_test_apply_cb_t cb, void *user_ctx);
 
 /** Park the deferred worker so queued items are never applied while held.
  *  Passing false releases it; the worker then applies everything in FIFO
  *  order. */
-void wifi_provisioning_controller_test_set_defer_hold( bool hold );
+void wifi_provisioning_controller_test_set_defer_hold(bool hold);
 
 /** Queue a synthetic Wi-Fi management event through the exact same deferred
  *  path the real event callback uses (session snapshot + FIFO post). */
-bool wifi_provisioning_controller_test_inject_event( wifi_mgmt_event_t event );
+bool wifi_provisioning_controller_test_inject_event(wifi_mgmt_event_t event);
 
 /** Wait until the deferred queue is empty and the worker is idle (nothing
  *  pending and nothing being applied). Returns false on timeout. */
-bool wifi_provisioning_controller_test_wait_idle( uint32_t timeout_ms );
+bool wifi_provisioning_controller_test_wait_idle(uint32_t timeout_ms);
 
 /** Fire the grace-timer expiry callback as if the real timer had expired. */
-void wifi_provisioning_controller_test_fire_grace_expiry( void );
+void wifi_provisioning_controller_test_fire_grace_expiry(void);
 #endif
 
-#endif    /* WIFI_PROVISIONING_CONTROLLER_H */
+#endif /* WIFI_PROVISIONING_CONTROLLER_H */

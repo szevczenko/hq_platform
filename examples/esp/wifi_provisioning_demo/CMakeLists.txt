@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 get_filename_component(HQ_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 
-# TASK-131: this example builds with Wi-Fi HTTP provisioning enabled by
+# This example builds with Wi-Fi HTTP provisioning enabled by
 # default. The shared defconfig/esp.defconfig keeps provisioning disabled so
 # existing ESP examples are unaffected; this example selects the dedicated
 # provisioning-enabled ESP defconfig instead.

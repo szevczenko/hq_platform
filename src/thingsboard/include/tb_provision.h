@@ -16,15 +16,16 @@ extern "C" {
 #endif
 
 typedef struct {
-    const char *device_name;             /**< Device name (optional) */
-    const char *provision_device_key;    /**< Provisioning device key */
-    const char *provision_device_secret; /**< Provisioning device secret */
-    const char *credentials_type;        /**< NULL, "ACCESS_TOKEN", "MQTT_BASIC", "X509_CERTIFICATE" */
-    const char *token;                   /**< For ACCESS_TOKEN type */
-    const char *username;                /**< For MQTT_BASIC type */
-    const char *password;                /**< For MQTT_BASIC type */
-    const char *client_id;               /**< For MQTT_BASIC type */
-    const char *certificate_hash;        /**< For X509_CERTIFICATE type */
+	const char *device_name; /**< Device name (optional) */
+	const char *provision_device_key; /**< Provisioning device key */
+	const char *provision_device_secret; /**< Provisioning device secret */
+	const char *
+		credentials_type; /**< NULL, "ACCESS_TOKEN", "MQTT_BASIC", "X509_CERTIFICATE" */
+	const char *token; /**< For ACCESS_TOKEN type */
+	const char *username; /**< For MQTT_BASIC type */
+	const char *password; /**< For MQTT_BASIC type */
+	const char *client_id; /**< For MQTT_BASIC type */
+	const char *certificate_hash; /**< For X509_CERTIFICATE type */
 } tb_provision_request_t;
 
 /**
@@ -44,8 +45,8 @@ typedef void (*tb_provision_cb_t)(const char *response_json, void *user_data);
  * @return 0 on success, negative on error
  */
 int tb_provision_request(tb_client_t *client, const tb_provision_request_t *req,
-                         tb_provision_cb_t cb, void *user_data,
-                         uint32_t timeout_ms);
+			 tb_provision_cb_t cb, void *user_data,
+			 uint32_t timeout_ms);
 
 /**
  * @brief Unregister a pending provisioning response callback.

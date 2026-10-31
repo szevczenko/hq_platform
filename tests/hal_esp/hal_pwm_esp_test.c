@@ -1,5 +1,5 @@
 /*
- * ESP PWM backend runtime tests against an LEDC driver test double (TASK-009)
+ * ESP PWM backend runtime tests against an LEDC driver test double
  *
  * Compiles the real ESP-IDF PWM backend (src/hal/esp/hal_pwm_esp.c) on the
  * host against the mocked legacy LEDC/GPIO driver surface (tests/hal_esp/mock
@@ -9,7 +9,7 @@
  * ledc_timer_config_t.deconfigure (5.2+) and ledc_channel_config_t.sleep_mode
  * (5.4+) compile for every supported ESP-IDF release line.
  *
- * The scenarios mirror the TASK-009 validation list:
+ * The scenarios mirror the backend validation list:
  *   1. successful init followed by 0% / 50% / 100% duty, forced inactive,
  *      resumed duty and deinit for both polarities,
  *   2. multiple simultaneous instances, including compatible timer sharing

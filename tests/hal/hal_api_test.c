@@ -1,13 +1,13 @@
 /*
- * HAL public API contract tests (TASK-004)
+ * HAL public API contract tests
  *
  * Verifies the normative HAL API contract defined by:
  *   - src/hal/include/hal_types.h
  *   - src/hal/include/hal_gpio.h
  *   - src/hal/include/hal_pwm.h
  *
- * Because TASK-004 only defines the public contract (backends arrive in
- * TASK-005..TASK-010), this test validates everything that can be checked
+ * Because the contract only defines the public API (backends arrive in
+ * later), this test validates everything that can be checked
  * without a backend implementation:
  *   1. the headers compile standalone on the host as valid C (they are
  *      self-contained and free of ESP-IDF/POSIX/Linux platform includes),

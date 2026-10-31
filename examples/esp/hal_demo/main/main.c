@@ -1,5 +1,5 @@
 /*
- * hal_demo — ESP-IDF example demonstrating the portable HAL API (TASK-010).
+ * hal_demo — ESP-IDF example demonstrating the portable HAL API.
  *
  * This application drives a GPIO output and a PWM output exclusively through
  * the portable hq_platform HAL:

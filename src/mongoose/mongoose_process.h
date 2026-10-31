@@ -40,6 +40,6 @@ bool MongooseProcess_IsRunning(void);
  *         cancelled by shutdown.
  */
 bool MongooseProcess_Invoke(mongoose_process_fn_t fn, void *user,
-                            uint32_t timeout_ms);
+			    uint32_t timeout_ms);
 
-#endif    /* MONGOOSE_PROCESS_H */
+#endif /* MONGOOSE_PROCESS_H */

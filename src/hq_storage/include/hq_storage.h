@@ -18,7 +18,7 @@ typedef enum {
 } hq_storage_status_t;
 
 typedef void (*hq_storage_failure_cb_t)(hq_storage_status_t status,
-						void *user_data);
+					void *user_data);
 
 typedef struct {
 	const char *partition_label;

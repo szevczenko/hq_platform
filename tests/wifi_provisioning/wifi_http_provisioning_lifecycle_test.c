@@ -343,7 +343,7 @@ static void test_recovery_after_failure( void )
 }
 
 /* ------------------------------------------------------------------ */
-/* Start status observability (TASK-016).                              */
+/* Start status observability. */
 /* ------------------------------------------------------------------ */
 
 /* Test-only hook state: when the hook is installed the start path uses these

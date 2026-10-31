@@ -9,19 +9,17 @@
 
 typedef int32_t osal_dir_id_t;
 
-typedef enum
-{
-    OSAL_DIRENT_TYPE_UNKNOWN = 0,
-    OSAL_DIRENT_TYPE_FILE    = 1,
-    OSAL_DIRENT_TYPE_DIR     = 2
+typedef enum {
+	OSAL_DIRENT_TYPE_UNKNOWN = 0,
+	OSAL_DIRENT_TYPE_FILE = 1,
+	OSAL_DIRENT_TYPE_DIR = 2
 } osal_dirent_type_t;
 
-typedef struct
-{
-    char name[OSAL_MAX_PATH_LEN];
-    osal_dirent_type_t type;
-    size_t size;
-    uint32_t mode_bits;
+typedef struct {
+	char name[OSAL_MAX_PATH_LEN];
+	osal_dirent_type_t type;
+	size_t size;
+	uint32_t mode_bits;
 } osal_dirent_t;
 
 osal_dir_id_t osal_dir_open(const char *path);

@@ -44,7 +44,7 @@
 #define DEMO_STORAGE_DEVICE "storage"
 #define DEMO_STORAGE_MOUNT  "/littlefs"
 
-/* Provisioning soft-AP identity — EXAMPLE-SPECIFIC (TASK-014).
+/* Provisioning soft-AP identity — EXAMPLE-SPECIFIC.
  *
  * The platform treats the provisioning AP identity as a RUNTIME configuration:
  * a product MUST set its own identity (name + password) with
@@ -158,7 +158,7 @@ static int demo_init_wifi( void )
 {
   printf( "[demo] init 3/5: Wi-Fi management (AP+STA)...\n" );
 
-  /* TASK-014: the provisioning AP identity is a runtime configuration and
+  /* The provisioning AP identity is a runtime configuration and
    * MUST be set before wifi_mgmt_start(); calls after the module is running
    * are rejected.  A product passes its own identity here (the demo uses the
    * explicit example identity above). */

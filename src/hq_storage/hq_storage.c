@@ -33,9 +33,9 @@ hq_storage_status_t hq_storage_ensure_dir(const char *logical_path)
 	}
 
 	int32_t status = osal_mkdir(logical_path);
-	return status == OSAL_SUCCESS || status == OSAL_ERR_NAME_TAKEN
-		       ? HQ_STORAGE_OK
-		       : HQ_STORAGE_ERR_DIRECTORY;
+	return status == OSAL_SUCCESS || status == OSAL_ERR_NAME_TAKEN ?
+		       HQ_STORAGE_OK :
+		       HQ_STORAGE_ERR_DIRECTORY;
 }
 
 hq_storage_status_t hq_storage_init(const hq_storage_config_t *config)
@@ -59,7 +59,8 @@ hq_storage_status_t hq_storage_init(const hq_storage_config_t *config)
 
 	memcpy(s_mount_point, config->mount_point,
 	       strlen(config->mount_point) + 1u);
-	if (osal_mount(config->partition_label, s_mount_point) != OSAL_SUCCESS) {
+	if (osal_mount(config->partition_label, s_mount_point) !=
+	    OSAL_SUCCESS) {
 		s_mount_point[0] = '\0';
 		hq_storage_notify_failure(config, HQ_STORAGE_ERR_MOUNT);
 		return HQ_STORAGE_ERR_MOUNT;

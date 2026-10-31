@@ -30,11 +30,11 @@
  * and always returns to @c STOPPED.
  */
 typedef enum {
-  WIFI_PROVISIONING_STOPPED  = 0,
-  WIFI_PROVISIONING_STARTING = 1,
-  WIFI_PROVISIONING_RUNNING  = 2,
-  WIFI_PROVISIONING_STOPPING = 3,
-  WIFI_PROVISIONING_ERROR    = 4,
+	WIFI_PROVISIONING_STOPPED = 0,
+	WIFI_PROVISIONING_STARTING = 1,
+	WIFI_PROVISIONING_RUNNING = 2,
+	WIFI_PROVISIONING_STOPPING = 3,
+	WIFI_PROVISIONING_ERROR = 4,
 } wifi_http_provisioning_state_t;
 
 /**
@@ -51,20 +51,20 @@ typedef enum {
  * URL-with-credential content.
  */
 typedef enum {
-  /** Fresh start completed: AP+STA reached, both listeners bound. */
-  WIFI_HTTP_PROVISIONING_START_OK = 0,
-  /** start() ran while RUNNING/STARTING: idempotent no-op, still up. */
-  WIFI_HTTP_PROVISIONING_START_ALREADY_RUNNING,
-  /** A required dependency (shared Mongoose process, Wi-Fi mgmt) is down. */
-  WIFI_HTTP_PROVISIONING_START_ERR_DEPENDENCY,
-  /** The AP+STA mode request was refused by the Wi-Fi management layer. */
-  WIFI_HTTP_PROVISIONING_START_ERR_MODE_TRANSITION,
-  /** The provisioning HTTP listener bind was refused. */
-  WIFI_HTTP_PROVISIONING_START_ERR_HTTP_BIND,
-  /** The captive DNS listener bind was refused. */
-  WIFI_HTTP_PROVISIONING_START_ERR_DNS_BIND,
-  /** Listeners bound but the radio never actually reached AP+STA mode. */
-  WIFI_HTTP_PROVISIONING_START_ERR_NO_AP,
+	/** Fresh start completed: AP+STA reached, both listeners bound. */
+	WIFI_HTTP_PROVISIONING_START_OK = 0,
+	/** start() ran while RUNNING/STARTING: idempotent no-op, still up. */
+	WIFI_HTTP_PROVISIONING_START_ALREADY_RUNNING,
+	/** A required dependency (shared Mongoose process, Wi-Fi mgmt) is down. */
+	WIFI_HTTP_PROVISIONING_START_ERR_DEPENDENCY,
+	/** The AP+STA mode request was refused by the Wi-Fi management layer. */
+	WIFI_HTTP_PROVISIONING_START_ERR_MODE_TRANSITION,
+	/** The provisioning HTTP listener bind was refused. */
+	WIFI_HTTP_PROVISIONING_START_ERR_HTTP_BIND,
+	/** The captive DNS listener bind was refused. */
+	WIFI_HTTP_PROVISIONING_START_ERR_DNS_BIND,
+	/** Listeners bound but the radio never actually reached AP+STA mode. */
+	WIFI_HTTP_PROVISIONING_START_ERR_NO_AP,
 } wifi_http_provisioning_start_status_t;
 
 /* Public functions --------------------------------------------------------- */
@@ -87,7 +87,7 @@ typedef enum {
  *         @c WIFI_HTTP_PROVISIONING_START_ERR_* value describing the failure.
  * @note   Repeated calls while running are safe no-ops.
  */
-wifi_http_provisioning_start_status_t wifi_http_provisioning_start_ex( void );
+wifi_http_provisioning_start_status_t wifi_http_provisioning_start_ex(void);
 
 /**
  * @brief Start the provisioning application (idempotent).
@@ -101,7 +101,7 @@ wifi_http_provisioning_start_status_t wifi_http_provisioning_start_ex( void );
  *         bind fails, or the radio never reached AP+STA.
  * @note   Repeated calls while running are safe no-ops.
  */
-bool wifi_http_provisioning_start( void );
+bool wifi_http_provisioning_start(void);
 
 /**
  * @brief Return the result of the most recent start attempt.
@@ -112,7 +112,8 @@ bool wifi_http_provisioning_start( void );
  *
  * @return One of @c wifi_http_provisioning_start_status_t.
  */
-wifi_http_provisioning_start_status_t wifi_http_provisioning_get_last_start_status( void );
+wifi_http_provisioning_start_status_t
+wifi_http_provisioning_get_last_start_status(void);
 
 /**
  * @brief Query whether the provisioning portal is fully reachable.
@@ -126,7 +127,7 @@ wifi_http_provisioning_start_status_t wifi_http_provisioning_get_last_start_stat
  * @return true when the portal is fully up (AP + both listeners), false
  *         otherwise (stopped, error, starting, or running without AP).
  */
-bool wifi_http_provisioning_is_reachable( void );
+bool wifi_http_provisioning_is_reachable(void);
 
 /**
  * @brief Stop the provisioning application (idempotent, single-owner).
@@ -149,16 +150,16 @@ bool wifi_http_provisioning_is_reachable( void );
  *         closed while the shared Mongoose process is still running (the state
  *         is then @c WIFI_PROVISIONING_ERROR).
  */
-bool wifi_http_provisioning_stop( void );
+bool wifi_http_provisioning_stop(void);
 
 /**
  * @brief Return the current provisioning lifecycle state.
  * @return One of @c wifi_http_provisioning_state_t.
  */
-wifi_http_provisioning_state_t wifi_http_provisioning_get_state( void );
+wifi_http_provisioning_state_t wifi_http_provisioning_get_state(void);
 
 #ifdef WIFI_PROVISIONING_TEST_OBSERVABILITY
-void wifi_http_provisioning_test_set_stop_boundary_hook( void ( *hook )( void ) );
+void wifi_http_provisioning_test_set_stop_boundary_hook(void (*hook)(void));
 
 /**
  * @brief Test-only override of the AP+STA mode request outcome.
@@ -168,7 +169,7 @@ void wifi_http_provisioning_test_set_stop_boundary_hook( void ( *hook )( void ) 
  * reproduced deterministically against a real Wi-Fi management stack.
  * Install NULL to restore the real request path.
  */
-void wifi_http_provisioning_test_set_mode_request_hook( bool ( *hook )( void ) );
+void wifi_http_provisioning_test_set_mode_request_hook(bool (*hook)(void));
 
 /**
  * @brief Test-only override of the post-start radio verification.
@@ -181,7 +182,7 @@ void wifi_http_provisioning_test_set_mode_request_hook( bool ( *hook )( void ) )
  * be told to fail a mode transition. Install NULL to restore verification
  * through the real mode/query surface.
  */
-void wifi_http_provisioning_test_set_radio_verify_hook( bool ( *hook )( void ) );
+void wifi_http_provisioning_test_set_radio_verify_hook(bool (*hook)(void));
 #endif
 
 /**
@@ -195,7 +196,7 @@ void wifi_http_provisioning_test_set_radio_verify_hook( bool ( *hook )( void ) )
  * @return true when accepted, false when NULL/empty/too long or when the
  *         application is already running/starting.
  */
-bool wifi_http_provisioning_set_http_url( const char* url );
+bool wifi_http_provisioning_set_http_url(const char *url);
 
 /**
  * @brief Override the captive DNS listen URL used by the next start().
@@ -208,6 +209,6 @@ bool wifi_http_provisioning_set_http_url( const char* url );
  * @return true when accepted, false when NULL/empty/too long or when the
  *         application is already running/starting.
  */
-bool wifi_http_provisioning_set_dns_url( const char* url );
+bool wifi_http_provisioning_set_dns_url(const char *url);
 
-#endif    /* WIFI_HTTP_PROVISIONING_H */
+#endif /* WIFI_HTTP_PROVISIONING_H */

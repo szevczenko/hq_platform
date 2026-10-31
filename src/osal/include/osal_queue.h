@@ -19,10 +19,8 @@
  * @retval OSAL_ERR_NAME_TOO_LONG  name exceeds OSAL_MAX_NAME_LEN
  * @retval OSAL_QUEUE_INVALID_SIZE Invalid max_items or item_size
  */
-osal_status_t osal_queue_create(osal_queue_id_t *queue_id,
-                                const char *name,
-                                uint32_t max_items,
-                                uint32_t item_size);
+osal_status_t osal_queue_create(osal_queue_id_t *queue_id, const char *name,
+				uint32_t max_items, uint32_t item_size);
 
 /**
  * @brief Send/post an item to queue (task context)
@@ -34,9 +32,8 @@ osal_status_t osal_queue_create(osal_queue_id_t *queue_id,
  * @retval OSAL_QUEUE_FULL    Queue is full
  * @retval OSAL_QUEUE_TIMEOUT Timeout expired
  */
-osal_status_t osal_queue_send(osal_queue_id_t queue_id,
-                              const void *item,
-                              uint32_t timeout_ms);
+osal_status_t osal_queue_send(osal_queue_id_t queue_id, const void *item,
+			      uint32_t timeout_ms);
 
 /**
  * @brief Receive an item from queue (task context)
@@ -48,9 +45,8 @@ osal_status_t osal_queue_send(osal_queue_id_t queue_id,
  * @retval OSAL_QUEUE_EMPTY    Queue is empty
  * @retval OSAL_QUEUE_TIMEOUT  Timeout expired
  */
-osal_status_t osal_queue_receive(osal_queue_id_t queue_id,
-                                 void *buffer,
-                                 uint32_t timeout_ms);
+osal_status_t osal_queue_receive(osal_queue_id_t queue_id, void *buffer,
+				 uint32_t timeout_ms);
 
 /**
  * @brief Delete/destroy a queue
@@ -75,7 +71,7 @@ uint32_t osal_queue_get_count(osal_queue_id_t queue_id);
  * @note Platform-specific ISR context switching is handled internally
  */
 osal_status_t osal_queue_send_from_isr(osal_queue_id_t queue_id,
-                                       const void *item);
+				       const void *item);
 
 /**
  * @brief Receive an item from queue from ISR context
@@ -86,6 +82,6 @@ osal_status_t osal_queue_send_from_isr(osal_queue_id_t queue_id,
  * @note Platform-specific ISR context switching is handled internally
  */
 osal_status_t osal_queue_receive_from_isr(osal_queue_id_t queue_id,
-                                          void *buffer);
+					  void *buffer);
 
 #endif /* OSAL_QUEUE_H */

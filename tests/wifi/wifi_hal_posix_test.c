@@ -943,7 +943,7 @@ static void test_cleanup_required_retains_started_stop_retry( void )
 }
 
 /* ============================================================================
- * Test 17 (TASK-120): No credential leakage into the Wi-Fi HAL log output.
+ * Test 17: No credential leakage into the Wi-Fi HAL log output.
  *          Feeds a known SSID/password through the full connect request path
  *          (set_sta_config + connect, both the not-found and the successful
  *          variants) while capturing the HAL's log stream, then asserts the

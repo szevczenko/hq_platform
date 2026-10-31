@@ -1,5 +1,5 @@
 /*
- * HAL API contract host unit tests (TASK-007)
+ * HAL API contract host unit tests
  *
  * Validates the portable HAL contract against the real POSIX GPIO/PWM
  * backends (src/hal/posix).  These tests run entirely on the host: the POSIX

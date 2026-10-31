@@ -4,5 +4,5 @@
 
 int osal_impl_printf(const char *format, va_list args)
 {
-    return vprintf(format, args);
+	return vprintf(format, args);
 }

@@ -24,7 +24,8 @@ int tb_telemetry_send_int(tb_client_t *client, const char *key, int64_t value);
 /**
  * @brief Send floating-point telemetry
  */
-int tb_telemetry_send_double(tb_client_t *client, const char *key, double value);
+int tb_telemetry_send_double(tb_client_t *client, const char *key,
+			     double value);
 
 /**
  * @brief Send boolean telemetry
@@ -34,7 +35,8 @@ int tb_telemetry_send_bool(tb_client_t *client, const char *key, bool value);
 /**
  * @brief Send string telemetry
  */
-int tb_telemetry_send_string(tb_client_t *client, const char *key, const char *value);
+int tb_telemetry_send_string(tb_client_t *client, const char *key,
+			     const char *value);
 
 /**
  * @brief Send raw JSON telemetry string

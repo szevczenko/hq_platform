@@ -24,7 +24,7 @@ extern "C" {
  * @param user_data    User-supplied context
  */
 typedef void (*tb_server_rpc_cb_t)(const char *method, const char *params_json,
-                                   uint32_t request_id, void *user_data);
+				   uint32_t request_id, void *user_data);
 
 /**
  * @brief Callback for client-side RPC responses
@@ -33,14 +33,13 @@ typedef void (*tb_server_rpc_cb_t)(const char *method, const char *params_json,
  * @param user_data      User-supplied context
  */
 typedef void (*tb_client_rpc_cb_t)(tb_request_result_t result,
-                                   const char *response_json,
-                                   void *user_data);
+				   const char *response_json, void *user_data);
 
 /**
  * @brief Subscribe to server-side RPC requests
  */
 int tb_rpc_subscribe_server(tb_client_t *client, tb_server_rpc_cb_t cb,
-                            void *user_data);
+			    void *user_data);
 
 /**
  * @brief Unsubscribe from server-side RPC requests
@@ -55,7 +54,7 @@ int tb_rpc_unsubscribe_server(tb_client_t *client);
  * @return 0 on success, negative on error
  */
 int tb_rpc_respond(tb_client_t *client, uint32_t request_id,
-                   const char *response_json);
+		   const char *response_json);
 
 /**
  * @brief Send a client-side RPC request to the server
@@ -68,8 +67,8 @@ int tb_rpc_respond(tb_client_t *client, uint32_t request_id,
  * @return 0 on success, negative on error
  */
 int tb_rpc_request(tb_client_t *client, const char *method,
-                   const char *params_json, tb_client_rpc_cb_t cb,
-                   void *user_data, uint32_t timeout_ms);
+		   const char *params_json, tb_client_rpc_cb_t cb,
+		   void *user_data, uint32_t timeout_ms);
 
 /* Internal lifecycle hook used by tb_client on transport disconnect. */
 void tb_rpc_handle_disconnect(tb_client_t *client);

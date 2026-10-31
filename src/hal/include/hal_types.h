@@ -1,6 +1,6 @@
 /**
  * @file hal_types.h
- * @brief Portable HAL public types (TASK-004)
+ * @brief Portable HAL public types
  *
  * Normative public API contract for the hq_platform hardware abstraction
  * layer (HAL).  The types defined here are shared by every HAL subsystem
@@ -13,7 +13,7 @@
  *   - #hal_pin_t     - portable pin identifier,
  *   - #hal_polarity_t - portable active-polarity selector.
  *
- * Platform backends (TASK-005 through TASK-010) translate these portable
+ * Platform backends translate these portable
  * types onto their native resources (register banks, GPIO numbers, LEDC
  * timers and channels, sysfs entries, ...).  Nothing in this header
  * references or exposes such native concepts, so application code never
@@ -49,18 +49,26 @@ extern "C" {
  * than the documented ones.
  */
 typedef enum hal_status {
-    HAL_OK                      = 0,   /**< Operation completed successfully. */
-    HAL_ERROR                   = -1,  /**< Generic, backend-specific failure. */
-    HAL_ERR_INVALID_ARGUMENT    = -2,  /**< Invalid argument (NULL pointer, out-of-range enum value, ...). */
-    HAL_ERR_INVALID_PIN         = -3,  /**< Pin identifier is not valid on this platform or equals #HAL_PIN_NONE. */
-    HAL_ERR_NOT_INITIALIZED     = -4,  /**< Operation on a pin that was not initialized or was already deinitialized. */
-    HAL_ERR_ALREADY_INITIALIZED = -5,  /**< Initialization requested for a pin that is already initialized. */
-    HAL_ERR_OUT_OF_RANGE        = -6,  /**< Numeric parameter outside its documented range (e.g. duty cycle). */
-    HAL_ERR_NOT_SUPPORTED       = -7,  /**< Requested configuration is not supported by the backend (e.g. frequency/resolution). */
-    HAL_ERR_NO_RESOURCE         = -8,  /**< No hardware resource available (timer, channel, pin, ...). */
-    HAL_ERR_BUSY                = -9,  /**< Resource is temporarily busy; retry later. */
-    HAL_ERR_PERMISSION          = -10, /**< Operation is not permitted in the current state. */
-    HAL_ERR_INTERNAL            = -11  /**< Unexpected internal or backend error. */
+	HAL_OK = 0, /**< Operation completed successfully. */
+	HAL_ERROR = -1, /**< Generic, backend-specific failure. */
+	HAL_ERR_INVALID_ARGUMENT =
+		-2, /**< Invalid argument (NULL pointer, out-of-range enum value, ...). */
+	HAL_ERR_INVALID_PIN =
+		-3, /**< Pin identifier is not valid on this platform or equals #HAL_PIN_NONE. */
+	HAL_ERR_NOT_INITIALIZED =
+		-4, /**< Operation on a pin that was not initialized or was already deinitialized. */
+	HAL_ERR_ALREADY_INITIALIZED =
+		-5, /**< Initialization requested for a pin that is already initialized. */
+	HAL_ERR_OUT_OF_RANGE =
+		-6, /**< Numeric parameter outside its documented range (e.g. duty cycle). */
+	HAL_ERR_NOT_SUPPORTED =
+		-7, /**< Requested configuration is not supported by the backend (e.g. frequency/resolution). */
+	HAL_ERR_NO_RESOURCE =
+		-8, /**< No hardware resource available (timer, channel, pin, ...). */
+	HAL_ERR_BUSY = -9, /**< Resource is temporarily busy; retry later. */
+	HAL_ERR_PERMISSION =
+		-10, /**< Operation is not permitted in the current state. */
+	HAL_ERR_INTERNAL = -11 /**< Unexpected internal or backend error. */
 } hal_status_t;
 
 /* --------------------------------------------------------------------- */
@@ -102,8 +110,9 @@ typedef uint32_t hal_pin_t;
  * See hal_gpio.h for the full logical/electrical truth table.
  */
 typedef enum hal_polarity {
-    HAL_POLARITY_ACTIVE_HIGH = 0, /**< Logical ACTIVE maps to physical HIGH. */
-    HAL_POLARITY_ACTIVE_LOW  = 1  /**< Logical ACTIVE maps to physical LOW. */
+	HAL_POLARITY_ACTIVE_HIGH =
+		0, /**< Logical ACTIVE maps to physical HIGH. */
+	HAL_POLARITY_ACTIVE_LOW = 1 /**< Logical ACTIVE maps to physical LOW. */
 } hal_polarity_t;
 
 #ifdef __cplusplus

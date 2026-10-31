@@ -1,4 +1,4 @@
-# src/hal/hq_hal/CMakeLists.txt — thin ESP-IDF component entry point (TASK-005)
+# src/hal/hq_hal/CMakeLists.txt — thin ESP-IDF component entry point
 #
 # ESP-IDF derives an external component's name from the basename of its
 # component directory.  This directory is intentionally named `hq_hal`: the

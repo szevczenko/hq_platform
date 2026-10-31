@@ -1,5 +1,5 @@
 /*
- * Test double for ESP-IDF driver/ledc.h (TASK-009)
+ * Test double for ESP-IDF driver/ledc.h
  *
  * Host-side mock of the legacy ESP-IDF LEDC driver API surface used by the
  * ESP PWM backend.  The declarations mirror the real header, including the

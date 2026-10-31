@@ -18,9 +18,8 @@
  * @retval OSAL_INVALID_POINTER   sem_id is NULL
  */
 osal_status_t osal_count_sem_create(osal_count_sem_id_t *sem_id,
-                                    const char *name,
-                                    uint32_t initial_value,
-                                    uint32_t max_value);
+				    const char *name, uint32_t initial_value,
+				    uint32_t max_value);
 
 /**
  * @brief Delete a counting semaphore
@@ -56,7 +55,8 @@ osal_status_t osal_count_sem_take(osal_count_sem_id_t sem_id);
  * @retval OSAL_SUCCESS       Semaphore acquired
  * @retval OSAL_SEM_TIMEOUT   Timeout expired
  */
-osal_status_t osal_count_sem_timed_wait(osal_count_sem_id_t sem_id, uint32_t timeout_ms);
+osal_status_t osal_count_sem_timed_wait(osal_count_sem_id_t sem_id,
+					uint32_t timeout_ms);
 
 /**
  * @brief Give/increment a counting semaphore from ISR context

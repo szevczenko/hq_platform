@@ -35,13 +35,13 @@
 /* Public macros -------------------------------------------------------------*/
 
 /** @brief Path to the JSON file used for credential persistence. */
-#define WIFI_CONFIG_FILE_PATH        "wifi_ap.json"
+#define WIFI_CONFIG_FILE_PATH "wifi_ap.json"
 
 /** @brief Maximum number of stored credential entries. */
-#define WIFI_CONFIG_MAX_CREDENTIALS  8
+#define WIFI_CONFIG_MAX_CREDENTIALS 8
 
 /** @brief Maximum SSID length stored in config (without null terminator). */
-#define WIFI_CONFIG_SSID_MAX_LEN     32
+#define WIFI_CONFIG_SSID_MAX_LEN 32
 
 /** @brief Maximum password length stored in config (without null terminator). */
 #define WIFI_CONFIG_PASSWORD_MAX_LEN 64
@@ -55,11 +55,10 @@
  * to determine insertion order.  The entry with the lowest @c nb is
  * the oldest and will be evicted first when the list is full.
  */
-typedef struct
-{
-  uint8_t nb;                                      /**< Sequence number.  */
-  char    ssid[WIFI_CONFIG_SSID_MAX_LEN + 1];      /**< Network SSID.     */
-  char    password[WIFI_CONFIG_PASSWORD_MAX_LEN + 1]; /**< Network password. */
+typedef struct {
+	uint8_t nb; /**< Sequence number.  */
+	char ssid[WIFI_CONFIG_SSID_MAX_LEN + 1]; /**< Network SSID.     */
+	char password[WIFI_CONFIG_PASSWORD_MAX_LEN + 1]; /**< Network password. */
 } wifi_config_entry_t;
 
 /**
@@ -69,11 +68,11 @@ typedef struct
  * connected.  The management layer uses it to pick the initial credential
  * to try on startup.
  */
-typedef struct
-{
-  uint8_t              last_use;                               /**< @c nb of last-used credential. */
-  uint8_t              count;                                  /**< Number of valid entries.        */
-  wifi_config_entry_t  entries[WIFI_CONFIG_MAX_CREDENTIALS];   /**< Credential array.               */
+typedef struct {
+	uint8_t last_use; /**< @c nb of last-used credential. */
+	uint8_t count; /**< Number of valid entries.        */
+	wifi_config_entry_t entries
+		[WIFI_CONFIG_MAX_CREDENTIALS]; /**< Credential array.               */
 } wifi_config_list_t;
 
 /* Public functions ----------------------------------------------------------*/
@@ -83,14 +82,14 @@ typedef struct
  * @param   [out] list - receives the credential list on success
  * @return  OSAL_SUCCESS if the file was read and parsed, error code otherwise
  */
-osal_status_t wifi_config_load( wifi_config_list_t* list );
+osal_status_t wifi_config_load(wifi_config_list_t *list);
 
 /**
  * @brief   Save the credential list to the JSON config file.
  * @param   [in] list - credential list to persist
  * @return  OSAL_SUCCESS on success, error code otherwise
  */
-osal_status_t wifi_config_save( const wifi_config_list_t* list );
+osal_status_t wifi_config_save(const wifi_config_list_t *list);
 
 /**
  * @brief   Add or update a credential in the list.
@@ -106,9 +105,9 @@ osal_status_t wifi_config_save( const wifi_config_list_t* list );
  * @param   [in]     password - null-terminated password
  * @return  OSAL_SUCCESS on success, error code otherwise
  */
-osal_status_t wifi_config_add_credential( wifi_config_list_t* list,
-                                          const char*         ssid,
-                                          const char*         password );
+osal_status_t wifi_config_add_credential(wifi_config_list_t *list,
+					 const char *ssid,
+					 const char *password);
 
 /**
  * @brief   Find the credential entry whose @c nb matches @p nb.
@@ -117,9 +116,8 @@ osal_status_t wifi_config_add_credential( wifi_config_list_t* list,
  * @param   [out] entry - receives a copy of the matching entry
  * @return  true if found, false otherwise
  */
-bool wifi_config_get_by_nb( const wifi_config_list_t* list,
-                            uint8_t                   nb,
-                            wifi_config_entry_t*      entry );
+bool wifi_config_get_by_nb(const wifi_config_list_t *list, uint8_t nb,
+			   wifi_config_entry_t *entry);
 
 /**
  * @brief   Get the credential that should be tried after a failed attempt.
@@ -133,8 +131,7 @@ bool wifi_config_get_by_nb( const wifi_config_list_t* list,
  * @param   [out] entry      - receives a copy of the next entry
  * @return  true if a next entry was found, false otherwise (empty list)
  */
-bool wifi_config_get_next( const wifi_config_list_t* list,
-                           uint8_t                   current_nb,
-                           wifi_config_entry_t*      entry );
+bool wifi_config_get_next(const wifi_config_list_t *list, uint8_t current_nb,
+			  wifi_config_entry_t *entry);
 
 #endif

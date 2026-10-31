@@ -31,15 +31,15 @@ typedef enum {
 typedef enum {
 	TB_CLIENT_CONNECT_FAILURE_REASON_CONNECT_CREATE_FAILED = 0,
 	TB_CLIENT_CONNECT_FAILURE_REASON_CONNACK_REJECTED,
-    TB_CLIENT_CONNECT_FAILURE_REASON_TRANSPORT_ERROR,
-    TB_CLIENT_CONNECT_FAILURE_REASON_AUTH_REJECTED
+	TB_CLIENT_CONNECT_FAILURE_REASON_TRANSPORT_ERROR,
+	TB_CLIENT_CONNECT_FAILURE_REASON_AUTH_REJECTED
 } tb_client_connect_failure_reason_t;
 
 typedef enum {
-    TB_REQUEST_RESULT_SUCCESS = 0,
-    TB_REQUEST_RESULT_TIMEOUT,
-    TB_REQUEST_RESULT_CANCELLED,
-    TB_REQUEST_RESULT_ERROR
+	TB_REQUEST_RESULT_SUCCESS = 0,
+	TB_REQUEST_RESULT_TIMEOUT,
+	TB_REQUEST_RESULT_CANCELLED,
+	TB_REQUEST_RESULT_ERROR
 } tb_request_result_t;
 
 typedef void (*tb_client_connect_callback_t)(tb_client_t *client,
@@ -52,33 +52,36 @@ typedef void (*tb_client_connect_failure_callback_t)(
 	void *user_data);
 
 typedef struct {
-    char server_url[TB_CLIENT_CONFIG_STR_SIZE];    /**< ThingsBoard MQTT URL e.g. "mqtt://host:1883" */
-    char access_token[TB_CLIENT_CONFIG_STR_SIZE];  /**< Device access token (used as MQTT username) */
-    char client_id[TB_CLIENT_CONFIG_STR_SIZE];     /**< MQTT client ID (empty = use access_token) */
-    char device_name[TB_CLIENT_CONFIG_STR_SIZE];   /**< Device name for logging */
-    /*
+	char server_url
+		[TB_CLIENT_CONFIG_STR_SIZE]; /**< ThingsBoard MQTT URL e.g. "mqtt://host:1883" */
+	char access_token
+		[TB_CLIENT_CONFIG_STR_SIZE]; /**< Device access token (used as MQTT username) */
+	char client_id
+		[TB_CLIENT_CONFIG_STR_SIZE]; /**< MQTT client ID (empty = use access_token) */
+	char device_name[TB_CLIENT_CONFIG_STR_SIZE]; /**< Device name for logging */
+	/*
      * Connection-state callbacks run in MQTT event-loop context and must not
      * block. They are invoked without MQTT transport internal locks held.
      */
-    tb_client_connect_callback_t on_connect;
-    tb_client_disconnect_callback_t on_disconnect;
-    tb_client_connect_failure_callback_t on_connect_failure;
-    void *connection_user_data;
+	tb_client_connect_callback_t on_connect;
+	tb_client_disconnect_callback_t on_disconnect;
+	tb_client_connect_failure_callback_t on_connect_failure;
+	void *connection_user_data;
 
-    /* Optional QoS defaults. Set use_custom_qos_defaults=true to apply. */
-    bool use_custom_qos_defaults;
-    uint8_t default_publish_qos;   /* 0 or 1 */
-    uint8_t default_subscribe_qos; /* 0 or 1 */
+	/* Optional QoS defaults. Set use_custom_qos_defaults=true to apply. */
+	bool use_custom_qos_defaults;
+	uint8_t default_publish_qos; /* 0 or 1 */
+	uint8_t default_subscribe_qos; /* 0 or 1 */
 
-    /* Optional MQTT transport policy. Zero values use bounded defaults. */
-    uint16_t keepalive_sec;
-    uint32_t reconnect_initial_delay_ms;
-    uint32_t reconnect_max_delay_ms;
-    bool reconnect_exponential_backoff;
+	/* Optional MQTT transport policy. Zero values use bounded defaults. */
+	uint16_t keepalive_sec;
+	uint32_t reconnect_initial_delay_ms;
+	uint32_t reconnect_max_delay_ms;
+	bool reconnect_exponential_backoff;
 
-    /* Optional ThingsBoard session-limits enforcement (P1 reliability feature). */
-    bool enable_session_limits;
-    uint16_t defer_queue_capacity; /* 0 = default */
+	/* Optional ThingsBoard session-limits enforcement (P1 reliability feature). */
+	bool enable_session_limits;
+	uint16_t defer_queue_capacity; /* 0 = default */
 } tb_client_config_t;
 
 /**
@@ -89,9 +92,8 @@ typedef struct {
  */
 int tb_client_init(tb_client_t **client, const tb_client_config_t *config);
 
-int tb_client_update_credentials(tb_client_t *client,
-                                 const char *access_token,
-                                 const char *client_id);
+int tb_client_update_credentials(tb_client_t *client, const char *access_token,
+				 const char *client_id);
 
 /**
  * @brief Deinitialize and free the ThingsBoard client
@@ -144,7 +146,7 @@ int tb_client_publish(tb_client_t *client, const char *topic, const char *json);
  * @return 0 on success, negative on error
  */
 int tb_client_publish_with_qos(tb_client_t *client, const char *topic,
-                               const char *json, int qos);
+			       const char *json, int qos);
 
 /**
  * @brief Subscribe to a topic with message callback
@@ -155,9 +157,9 @@ int tb_client_publish_with_qos(tb_client_t *client, const char *topic,
  * @return 0 on success, negative on error
  */
 int tb_client_subscribe(tb_client_t *client, const char *topic,
-                        void (*callback)(const char *topic, const char *payload,
-                                         size_t payload_len),
-                        uint32_t timeout_ms);
+			void (*callback)(const char *topic, const char *payload,
+					 size_t payload_len),
+			uint32_t timeout_ms);
 
 /**
  * @brief Subscribe to a topic with explicit QoS
@@ -169,11 +171,11 @@ int tb_client_subscribe(tb_client_t *client, const char *topic,
  * @return 0 on success, negative on error
  */
 int tb_client_subscribe_with_qos(tb_client_t *client, const char *topic,
-                                 int qos,
-                                 void (*callback)(const char *topic,
-                                                  const char *payload,
-                                                  size_t payload_len),
-                                 uint32_t timeout_ms);
+				 int qos,
+				 void (*callback)(const char *topic,
+						  const char *payload,
+						  size_t payload_len),
+				 uint32_t timeout_ms);
 
 /**
  * @brief Unsubscribe from a topic
@@ -183,7 +185,7 @@ int tb_client_subscribe_with_qos(tb_client_t *client, const char *topic,
  * @return 0 on success, negative on error
  */
 int tb_client_unsubscribe(tb_client_t *client, const char *topic,
-                          uint32_t timeout_ms);
+			  uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }

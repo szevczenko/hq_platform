@@ -29,21 +29,21 @@
 
 /* How a parsed captive DNS query should be answered. */
 typedef enum {
-  /* Do not respond: the packet is malformed, truncated, oversized, carries
+	/* Do not respond: the packet is malformed, truncated, oversized, carries
    * more than one question, uses an unsupported opcode, or is not a query. */
-  CAPTIVE_DNS_KIND_NONE = 0,
-  /* Reply with an authoritative A record for the configured IPv4 address. */
-  CAPTIVE_DNS_KIND_A,
-  /* Reply with a well-formed but answer-free (NOERROR) response. Used for
+	CAPTIVE_DNS_KIND_NONE = 0,
+	/* Reply with an authoritative A record for the configured IPv4 address. */
+	CAPTIVE_DNS_KIND_A,
+	/* Reply with a well-formed but answer-free (NOERROR) response. Used for
 	 * valid queries whose record type the captive server cannot satisfy. */
-  CAPTIVE_DNS_KIND_EMPTY
+	CAPTIVE_DNS_KIND_EMPTY
 } captive_dns_kind_t;
 
 /* Result of parsing a single-question captive DNS query. */
 typedef struct {
-  captive_dns_kind_t kind;  /* How the caller should answer the query. */
-  uint16_t           txn_id; /* Preserved transaction id from the header. */
-  size_t             qlen;   /* Encoded length of the echoed question RR. */
+	captive_dns_kind_t kind; /* How the caller should answer the query. */
+	uint16_t txn_id; /* Preserved transaction id from the header. */
+	size_t qlen; /* Encoded length of the echoed question RR. */
 } captive_dns_query_t;
 
 /**
@@ -78,8 +78,8 @@ captive_dns_query_t captive_dns_parse_query(const uint8_t *buf, size_t len);
  *         opcode input, or an output buffer that is too small).
  */
 size_t captive_dns_build_response(const uint8_t *query, size_t len,
-                                const uint8_t ip4[4], uint8_t *out,
-                                size_t out_cap);
+				  const uint8_t ip4[4], uint8_t *out,
+				  size_t out_cap);
 
 /* ------------------------------------------------------------------ */
 /* Reusable captive DNS server lifecycle.
@@ -151,4 +151,4 @@ bool captive_dns_server_stop(void);
  */
 bool captive_dns_server_is_running(void);
 
-#endif    /* CAPTIVE_DNS_SERVER_H */
+#endif /* CAPTIVE_DNS_SERVER_H */

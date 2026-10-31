@@ -45,11 +45,12 @@ typedef void (*tb_enrollment_complete_cb_t)(
  * callback is required. The completion callback receives NULL credentials on
  * failure.
  */
-tb_enrollment_status_t tb_enrollment_enroll(
-	tb_client_t *client, const tb_enrollment_config_t *config,
-	uint32_t timeout_ms, tb_enrollment_persist_cb_t persist_cb,
-	void *persist_user_data, tb_enrollment_complete_cb_t complete_cb,
-	void *complete_user_data);
+tb_enrollment_status_t
+tb_enrollment_enroll(tb_client_t *client, const tb_enrollment_config_t *config,
+		     uint32_t timeout_ms, tb_enrollment_persist_cb_t persist_cb,
+		     void *persist_user_data,
+		     tb_enrollment_complete_cb_t complete_cb,
+		     void *complete_user_data);
 
 #ifdef __cplusplus
 }

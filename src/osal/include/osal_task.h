@@ -6,14 +6,14 @@
 #include "osal_error.h"
 #include "osal_impl_task.h"
 
-#define OSAL_TASK_NO_AFFINITY  (-1)
+#define OSAL_TASK_NO_AFFINITY (-1)
 
 typedef void *osal_stackptr_t;
 typedef uint32_t osal_priority_t;
 
 typedef struct {
-    int32_t core_affinity;    /**< Core to pin task to (0, 1, ...) or OSAL_TASK_NO_AFFINITY. */
-    uint32_t reserved[4];     /**< Reserved for future use. Must be zero. */
+	int32_t core_affinity; /**< Core to pin task to (0, 1, ...) or OSAL_TASK_NO_AFFINITY. */
+	uint32_t reserved[4]; /**< Reserved for future use. Must be zero. */
 } osal_task_attr_t;
 
 /**
@@ -47,14 +47,11 @@ osal_status_t osal_task_attributes_init(osal_task_attr_t *attr);
  * @retval OSAL_ERR_NAME_TAKEN     Task name already in use
  * @retval OSAL_ERR_INVALID_PRIORITY Priority value out of valid range
  */
-osal_status_t osal_task_create(osal_task_id_t *task_id,
-                               const char *task_name,
-                               void (*routine)(void *),
-                               void *arg,
-                               osal_stackptr_t stack_pointer,
-                               size_t stack_size,
-                               osal_priority_t priority,
-                               const osal_task_attr_t *attr);
+osal_status_t osal_task_create(osal_task_id_t *task_id, const char *task_name,
+			       void (*routine)(void *), void *arg,
+			       osal_stackptr_t stack_pointer, size_t stack_size,
+			       osal_priority_t priority,
+			       const osal_task_attr_t *attr);
 
 /**
  * @brief Delete/terminate a task

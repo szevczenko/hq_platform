@@ -1,6 +1,6 @@
 /**
  * @file hal_gpio.h
- * @brief Portable GPIO HAL public API (TASK-004)
+ * @brief Portable GPIO HAL public API
  *
  * Normative public API contract for GPIO control.  This header defines the
  * portable, target-independent GPIO interface of the hq_platform HAL.
@@ -81,9 +81,9 @@ extern "C" {
  * the portable semantics below are guaranteed.
  */
 typedef enum hal_gpio_pull {
-    HAL_GPIO_PULL_NONE  = 0, /**< No internal pull resistor. */
-    HAL_GPIO_PULL_UP    = 1, /**< Enable the internal pull-up resistor. */
-    HAL_GPIO_PULL_DOWN  = 2  /**< Enable the internal pull-down resistor. */
+	HAL_GPIO_PULL_NONE = 0, /**< No internal pull resistor. */
+	HAL_GPIO_PULL_UP = 1, /**< Enable the internal pull-up resistor. */
+	HAL_GPIO_PULL_DOWN = 2 /**< Enable the internal pull-down resistor. */
 } hal_gpio_pull_t;
 
 /* --------------------------------------------------------------------- */
@@ -96,11 +96,12 @@ typedef enum hal_gpio_pull {
  * Supplied to hal_gpio_init().  The application must populate every field.
  */
 typedef struct hal_gpio_config {
-    hal_pin_t       pin;      /**< Pin to initialize.  Must not be #HAL_PIN_NONE. */
-    hal_polarity_t  polarity; /**< Active polarity applied to all logical values
+	hal_pin_t pin; /**< Pin to initialize.  Must not be #HAL_PIN_NONE. */
+	hal_polarity_t
+		polarity; /**< Active polarity applied to all logical values
                                    (see the truth table in the file comment). */
-    hal_gpio_pull_t pull;     /**< Internal pull configuration. */
-    bool            output;   /**< true = configure the pin as an output driver,
+	hal_gpio_pull_t pull; /**< Internal pull configuration. */
+	bool output; /**< true = configure the pin as an output driver,
                                    false = configure the pin as an input. */
 } hal_gpio_config_t;
 

@@ -1,5 +1,5 @@
 /*
- * MQTT lifecycle safety observer + configuration gate tests (TASK-121).
+ * MQTT lifecycle safety observer + configuration gate tests.
  *
  * POSIX-only.  Exercises the real mqtt_app transport against an in-process
  * mongoose MQTT broker (separate mg_mgr + poll thread) so no external broker
