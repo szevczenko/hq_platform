@@ -65,8 +65,7 @@ Downstream ESP-IDF applications consume `hq_platform` as an external
 collection of ESP-IDF components. The components live under `src/`: one
 self-contained ESP-IDF component per subdirectory (`src/osal`, `src/cmd`,
 ...), each registered with `idf_component_register()` from its own
-`CMakeLists.txt`. (`src/protocols/` is not an ESP-IDF component and is not
-part of the build. `src/hal` is the one exception: because ESP-IDF derives
+`CMakeLists.txt`. (`src/hal` is the one exception: because ESP-IDF derives
 the component name from the directory basename and `hal` already names a
 framework component, the HAL's ESP-IDF entry point is the `src/hal/hq_hal/`
 subdirectory, whose basename supplies the collision-free name `hq_hal`.)
