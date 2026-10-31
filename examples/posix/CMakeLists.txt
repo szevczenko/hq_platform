@@ -11,8 +11,8 @@ add_executable(osal_demo
 )
 
 target_include_directories(osal_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CONFIG_DIR}
 )
 
@@ -32,8 +32,8 @@ add_executable(cmd_demo
 )
 
 target_include_directories(cmd_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_cmd/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/tools/hq_cmd/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
   PRIVATE ${HQ_CONFIG_DIR}
 )
 
@@ -53,8 +53,8 @@ add_executable(iot_device_template
 )
 
 target_include_directories(iot_device_template
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_app_services/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_net/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/hq_app_services/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_net/include
   PRIVATE ${HQ_CONFIG_DIR}
 )
 
@@ -78,9 +78,9 @@ add_executable(mqtt_demo
 # on both components: hq_mqtt for the messaging API, hq_mongoose for the shared
 # poll thread it runs on.
 target_include_directories(mqtt_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
   PRIVATE ${HQ_CONFIG_DIR}
 )
 
@@ -115,11 +115,11 @@ add_executable(thingboard_rgb_lamp
 )
 
 target_include_directories(thingboard_rgb_lamp
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -174,11 +174,11 @@ add_executable(thingboard_firmware_update_demo
 )
 
 target_include_directories(thingboard_firmware_update_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -235,11 +235,11 @@ add_executable(thingboard_telemetry_attributes_demo
 )
 
 target_include_directories(thingboard_telemetry_attributes_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -296,11 +296,11 @@ add_executable(thingboard_attributes_demo
 )
 
 target_include_directories(thingboard_attributes_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -357,11 +357,11 @@ add_executable(thingboard_rpc_demo
 )
 
 target_include_directories(thingboard_rpc_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -420,11 +420,11 @@ add_executable(thingboard_claim_demo
 )
 
 target_include_directories(thingboard_claim_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -490,11 +490,11 @@ add_executable(thingboard_provision_demo
 )
 
 target_include_directories(thingboard_provision_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -564,11 +564,11 @@ add_executable(thingboard_tls_demo
 )
 
 target_include_directories(thingboard_tls_demo
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/thingsboard/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/hq_mqtt/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/integrations/thingsboard/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mqtt/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
   PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   PRIVATE ${HQ_CONFIG_DIR}
 )
@@ -636,11 +636,11 @@ if(CONFIG_HQ_WIFI_PROVISIONING)
   )
 
   target_include_directories(wifi_provisioning_demo
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/wifi_provisioning
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/wifi
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/include
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/osal/posix
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/wifi_provisioning
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/wifi
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/include
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/osal/posix
     PRIVATE ${HQ_CONFIG_DIR}
   )
 

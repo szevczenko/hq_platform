@@ -36,9 +36,9 @@ if(ESP_PLATFORM)
   # are enabled in the Kconfig configuration: a disabled component is never
   # seen by ESP-IDF, so none of its sources is compiled.
   #
-  # src/hal/hq_hal (not src/hal) is registered by the registry: ESP-IDF derives
-  # the component name from the directory basename, so registering src/hal
-  # directly would override the framework `hal` component shipped with ESP-IDF.
+  # src/hal/hq_hal is registered by the registry: ESP-IDF derives the
+  # component name from the directory basename, so a directory named `hal`
+  # would override the framework `hal` component shipped with ESP-IDF.
   include(${CMAKE_CURRENT_LIST_DIR}/cmake/hq_components.cmake)
   hq_components_esp_dirs(HQ_COMPONENT_DIRS)
   set(EXTRA_COMPONENT_DIRS ${HQ_REPO_ROOT}/main ${HQ_COMPONENT_DIRS})

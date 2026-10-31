@@ -52,7 +52,7 @@ components:
   hq_mqtt: connectivity
   wifi: connectivity
   wifi_provisioning: connectivity
-  mongoose: connectivity
+  hq_mongoose: connectivity
   hq_ota_http: connectivity
   # integrations
   hq_integration: integrations

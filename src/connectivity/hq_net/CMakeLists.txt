@@ -56,7 +56,7 @@ if(DEFINED CONFIG_HQ_NET AND CONFIG_HQ_NET
    AND NOT CONFIG_HQ_NET_WIFI AND NOT CONFIG_HQ_NET_ETH)
   message(FATAL_ERROR
     "hq_net: CONFIG_HQ_NET is enabled but no backend is selected.\n"
-    "Enable CONFIG_HQ_NET_WIFI or CONFIG_HQ_NET_ETH (src/hq_net/Kconfig).")
+    "Enable CONFIG_HQ_NET_WIFI or CONFIG_HQ_NET_ETH (src/connectivity/hq_net/Kconfig).")
 endif()
 
 if(ESP_PLATFORM)

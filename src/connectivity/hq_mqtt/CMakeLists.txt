@@ -30,12 +30,12 @@ if(CONFIG_HQ_MQTT_BACKEND_MONGOOSE OR NOT DEFINED CONFIG_HQ_MQTT_BACKEND_MONGOOS
   list(APPEND HQ_MQTT_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/backends/mongoose/mqtt_backend_mongoose.c
   )
-  set(HQ_MQTT_BACKEND_PRIV_REQUIRES mongoose)
+  set(HQ_MQTT_BACKEND_PRIV_REQUIRES hq_mongoose)
   set(HQ_MQTT_BACKEND_LIBRARIES hq_mongoose)
 else()
   message(FATAL_ERROR
     "hq_mqtt: CONFIG_HQ_MQTT is enabled but no MQTT backend is selected.\n"
-    "Enable CONFIG_HQ_MQTT_BACKEND_MONGOOSE (see src/hq_mqtt/Kconfig).")
+    "Enable CONFIG_HQ_MQTT_BACKEND_MONGOOSE (see src/connectivity/hq_mqtt/Kconfig).")
 endif()
 
 if(ESP_PLATFORM)
@@ -51,18 +51,18 @@ if(ESP_PLATFORM)
   )
 else()
   list(APPEND HQ_MQTT_PRIVATE_INCLUDES
-    ${CMAKE_CURRENT_SOURCE_DIR}/../osal/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../mongoose
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hq_mongoose
     ${HQ_CJSON_INCLUDE_DIRS}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     list(APPEND HQ_MQTT_PRIVATE_INCLUDES
-      ${CMAKE_CURRENT_SOURCE_DIR}/../osal/posix
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/posix
     )
   elseif(CONFIG_HQ_PLATFORM_ESP)
     list(APPEND HQ_MQTT_PRIVATE_INCLUDES
-      ${CMAKE_CURRENT_SOURCE_DIR}/../osal/esp
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/esp
     )
   endif()
 

@@ -153,7 +153,7 @@ endif()
 # script (component_get_requirements.cmake) before the generated configuration
 # is loaded into the main build. Export the fragment path so a component can
 # read its own Kconfig symbols during that early-expansion pass (see
-# src/hq_net/CMakeLists.txt).
+# src/connectivity/hq_net/CMakeLists.txt).
 set(ENV{HQ_CONFIG_CMAKE} "${HQ_CONFIG_CMAKE}")
 
 # Clean up local variables

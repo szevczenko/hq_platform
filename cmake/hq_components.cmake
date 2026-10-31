@@ -201,27 +201,26 @@ endfunction()
 #
 # name                  DIR                  ESP_DIR                SYMBOL
 # --------------------- -------------------- ---------------------- -----------------------
-hq_register_component(osal                DIR src/osal                                  SYMBOL HQ_OSAL)
-# ESP-IDF derives a component name from the directory basename, so the ESP
-# entry point lives in src/hal/hq_hal (registering src/hal itself would
-# override the framework `hal` component). The host library is built from
-# src/hal.
-hq_register_component(hq_hal              DIR src/hal              ESP_DIR src/hal/hq_hal SYMBOL HQ_HAL)
-hq_register_component(hq_storage          DIR src/hq_storage                            SYMBOL HQ_STORAGE)
-hq_register_component(hq_app_services     DIR src/hq_app_services                       SYMBOL HQ_APP_SERVICES)
-hq_register_component(hq_input            DIR src/hq_input                              SYMBOL HQ_INPUT)
-hq_register_component(wifi                DIR src/wifi                                  SYMBOL HQ_WIFI)
-hq_register_component(mongoose            DIR src/mongoose                              SYMBOL HQ_MONGOOSE)
-hq_register_component(hq_mqtt             DIR src/hq_mqtt                               SYMBOL HQ_MQTT)
-hq_register_component(hq_ota_http         DIR src/hq_ota_http                           SYMBOL HQ_OTA_HTTP)
-hq_register_component(hq_net              DIR src/hq_net                                SYMBOL HQ_NET)
+hq_register_component(osal                DIR src/core/osal                             SYMBOL HQ_OSAL)
+# ESP-IDF derives a component name from the directory basename, so the HAL
+# component lives in src/hal/hq_hal (registering a directory named `hal` would
+# override the framework `hal` component).
+hq_register_component(hq_hal              DIR src/hal/hq_hal                            SYMBOL HQ_HAL)
+hq_register_component(hq_storage          DIR src/core/hq_storage                       SYMBOL HQ_STORAGE)
+hq_register_component(hq_app_services     DIR src/core/hq_app_services                  SYMBOL HQ_APP_SERVICES)
+hq_register_component(hq_input            DIR src/io/hq_input                           SYMBOL HQ_INPUT)
+hq_register_component(wifi                DIR src/connectivity/wifi                     SYMBOL HQ_WIFI)
+hq_register_component(hq_mongoose         DIR src/connectivity/hq_mongoose              SYMBOL HQ_MONGOOSE)
+hq_register_component(hq_mqtt             DIR src/connectivity/hq_mqtt                  SYMBOL HQ_MQTT)
+hq_register_component(hq_ota_http         DIR src/connectivity/hq_ota_http              SYMBOL HQ_OTA_HTTP)
+hq_register_component(hq_net              DIR src/connectivity/hq_net                   SYMBOL HQ_NET)
 # Header-only contract of the integrations layer (hq_integration.h): the
 # selected integration implements it. It contains no code and is enabled in
 # every profile.
 hq_register_component(hq_integration      DIR src/integrations/hq_integration           SYMBOL HQ_INTEGRATION_API)
-hq_register_component(thingsboard         DIR src/thingsboard                           SYMBOL HQ_THINGSBOARD)
-hq_register_component(hq_cmd              DIR src/hq_cmd                                SYMBOL HQ_CMD)
-hq_register_component(wifi_provisioning   DIR src/wifi_provisioning                     SYMBOL HQ_WIFI_PROVISIONING)
+hq_register_component(thingsboard         DIR src/integrations/thingsboard               SYMBOL HQ_THINGSBOARD)
+hq_register_component(hq_cmd              DIR src/tools/hq_cmd                          SYMBOL HQ_CMD)
+hq_register_component(wifi_provisioning   DIR src/connectivity/wifi_provisioning        SYMBOL HQ_WIFI_PROVISIONING)
 
 # Report the result so the configured component set is visible in the CMake
 # log (and in CI output) without inspecting the build tree.

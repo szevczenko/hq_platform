@@ -5,8 +5,8 @@
 # The formatting scope is the project-owned sources under src/.  Vendored
 # code is deliberately excluded:
 #   - third_party/ (not under src/, but listed for clarity),
-#   - src/mongoose/mongoose.c and src/mongoose/mongoose.h (upstream Mongoose),
-#   - src/osal/esp/littlefs_impl/ (upstream littlefs VFS adapter),
+#   - src/connectivity/hq_mongoose/mongoose.c and src/connectivity/hq_mongoose/mongoose.h (upstream Mongoose),
+#   - src/core/osal/esp/littlefs_impl/ (upstream littlefs VFS adapter),
 #   - tests/unity (not under src/, but listed for clarity).
 #
 # Usage:
@@ -57,9 +57,9 @@ while IFS= read -r -d '' file; do
     SOURCES+=("$file")
 done < <(
     find "$PROJECT_DIR/src" -type f \( -name '*.c' -o -name '*.h' \) \
-        ! -path "$PROJECT_DIR/src/mongoose/mongoose.c" \
-        ! -path "$PROJECT_DIR/src/mongoose/mongoose.h" \
-        ! -path "$PROJECT_DIR/src/osal/esp/littlefs_impl/*" \
+        ! -path "$PROJECT_DIR/src/connectivity/hq_mongoose/mongoose.c" \
+        ! -path "$PROJECT_DIR/src/connectivity/hq_mongoose/mongoose.h" \
+        ! -path "$PROJECT_DIR/src/core/osal/esp/littlefs_impl/*" \
         -print0 | sort -z
 )
 

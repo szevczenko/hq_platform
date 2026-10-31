@@ -4,7 +4,7 @@ menu "MQTT client"
 # messaging API and the broker configuration, while the network transport is
 # provided by a backend selected here. Exactly one backend is compiled into
 # the image; adding a backend means adding a choice member and the matching
-# directory under src/hq_mqtt/backends/.
+# directory under src/connectivity/hq_mqtt/backends/.
 choice HQ_MQTT_BACKEND
   prompt "MQTT transport backend"
   default HQ_MQTT_BACKEND_MONGOOSE

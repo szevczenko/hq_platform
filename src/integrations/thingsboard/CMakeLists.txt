@@ -33,19 +33,19 @@ else()
 
   target_include_directories(hq_thingsboard
     PUBLIC ${TB_PUBLIC_INCLUDES}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hq_mqtt/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/../osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../connectivity/hq_mqtt/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/include
             ${HQ_CJSON_INCLUDE_DIRS}
             ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(hq_thingsboard
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/posix
     )
   elseif(CONFIG_HQ_PLATFORM_ESP)
     target_include_directories(hq_thingsboard
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../osal/esp
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/osal/esp
     )
   endif()
 

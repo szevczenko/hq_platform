@@ -31,7 +31,7 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(hal_api_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
   )
 
   target_compile_options(hal_api_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -61,8 +61,8 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(hal_posix_backend_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/posix
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -89,8 +89,8 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(test_hal
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/posix
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -129,13 +129,13 @@ if(NOT ESP_PLATFORM)
     add_executable(${test_name}
       ${HAL_ESP_TEST_DIR}/hal_pwm_esp_test.c
       ${HAL_ESP_TEST_DIR}/ledc_mock.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/esp/hal_pwm_esp.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/esp/hal_pwm_esp.c
     )
 
     target_include_directories(${test_name}
       PRIVATE ${HAL_ESP_MOCK_DIR}
       PRIVATE ${HAL_ESP_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
@@ -163,17 +163,17 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(osal_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(osal_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   elseif(CONFIG_HQ_PLATFORM_ESP)
     target_include_directories(osal_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/esp
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/esp
     )
   endif()
 
@@ -229,7 +229,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_net_api_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_net/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_net/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
@@ -253,7 +253,7 @@ if(NOT ESP_PLATFORM)
   # test binary at all.
   if(CONFIG_HQ_WIFI)
   set(WIFI_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi)
-  set(WIFI_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi)
+  set(WIFI_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi)
 
   add_executable(wifi_tests
     ${WIFI_TEST_DIR}/wifi_tests_runner.c
@@ -272,14 +272,14 @@ if(NOT ESP_PLATFORM)
   target_include_directories(wifi_tests
     PRIVATE ${WIFI_SRC_DIR}
     PRIVATE ${WIFI_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(wifi_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 
@@ -329,7 +329,7 @@ if(NOT ESP_PLATFORM)
 
     target_include_directories(wifi_hal_posix_tests
       PRIVATE ${WIFI_SRC_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
@@ -358,8 +358,8 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(mqtt_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -389,9 +389,9 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(mqtt_safety_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -412,9 +412,9 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(mqtt_functional_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -438,14 +438,14 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(mongoose_process_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(mongoose_process_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 
@@ -471,8 +471,8 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(captive_dns_server_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -493,14 +493,14 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(captive_dns_server_lifecycle_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(captive_dns_server_lifecycle_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 
@@ -521,14 +521,14 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(captive_dns_server_loopback_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(captive_dns_server_loopback_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 
@@ -546,7 +546,7 @@ if(NOT ESP_PLATFORM)
 
   # Shared paths for the Wi-Fi HTTP provisioning test targets.
   set(WIFI_PROVISIONING_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi_provisioning)
-  set(WIFI_PROVISIONING_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning)
+  set(WIFI_PROVISIONING_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning)
 
   # ---- Wi-Fi HTTP provisioning application lifecycle tests ----
   # Only built when the optional provisioning component is enabled.
@@ -561,16 +561,16 @@ if(NOT ESP_PLATFORM)
 
     target_include_directories(wifi_http_provisioning_tests
       PRIVATE ${WIFI_PROVISIONING_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -612,17 +612,17 @@ if(NOT ESP_PLATFORM)
 
     target_include_directories(wifi_http_provisioning_lifecycle_tests
       PRIVATE ${WIFI_PROVISIONING_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi/platforms/posix
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi/platforms/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_lifecycle_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -652,23 +652,23 @@ if(NOT ESP_PLATFORM)
     # is linked here (that would pull in the real driver).
     add_executable(wifi_http_provisioning_subscription_tests
       ${CMAKE_CURRENT_SOURCE_DIR}/wifi_provisioning/wifi_http_provisioning_subscription_test.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning/wifi_http_provisioning.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning/wifi_provisioning.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning/wifi_provisioning_controller.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning/wifi_http_provisioning.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning/wifi_provisioning.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning/wifi_provisioning_controller.c
     )
 
     target_include_directories(wifi_http_provisioning_subscription_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/wifi_provisioning
       PRIVATE ${WIFI_SRC_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_subscription_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -708,15 +708,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_status_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -760,15 +760,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_scan_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -812,15 +812,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_credentials_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -865,15 +865,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_disconnect_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -916,15 +916,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_captive_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
       )
     endif()
 
@@ -961,13 +961,13 @@ if(NOT ESP_PLATFORM)
       target_include_directories(wifi_provisioning_controller_tests
         PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
         PRIVATE ${WIFI_SRC_DIR}
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
         PRIVATE ${HQ_CONFIG_DIR}
       )
 
       if(CONFIG_HQ_PLATFORM_POSIX)
         target_include_directories(wifi_provisioning_controller_tests
-          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
         )
       endif()
 
@@ -1004,15 +1004,15 @@ if(NOT ESP_PLATFORM)
         PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
         PRIVATE ${WIFI_SRC_DIR}
         PRIVATE ${WIFI_TEST_DIR}
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
         PRIVATE ${HQ_CONFIG_DIR}
         PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
       )
 
       if(CONFIG_HQ_PLATFORM_POSIX)
         target_include_directories(wifi_provisioning_fallback_flow_tests
-          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
         )
       endif()
 
@@ -1052,15 +1052,15 @@ if(NOT ESP_PLATFORM)
         PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
         PRIVATE ${WIFI_SRC_DIR}
         PRIVATE ${WIFI_TEST_DIR}
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
         PRIVATE ${HQ_CONFIG_DIR}
         PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
       )
 
       if(CONFIG_HQ_PLATFORM_POSIX)
         target_include_directories(wifi_provisioning_race_tests
-          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
         )
       endif()
 
@@ -1115,7 +1115,7 @@ if(NOT ESP_PLATFORM)
   # ThingsBoard test binary at all.
   if(CONFIG_HQ_THINGSBOARD)
   set(TB_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard)
-  set(TB_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/thingsboard)
+  set(TB_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/thingsboard)
 
   # ---- ThingsBoard identity store tests ----
   # The identity store belongs to the integration component; its tests live
@@ -1126,7 +1126,7 @@ if(NOT ESP_PLATFORM)
     ${TB_TEST_DIR}/tb_identity_tests.c
     ${CMAKE_CURRENT_SOURCE_DIR}/app_services/osal_file_mock.c
     ${TB_SRC_DIR}/tb_identity.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_app_services/hq_json_doc.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_app_services/hq_json_doc.c
     ${HQ_CJSON_SOURCES}
   )
 
@@ -1134,9 +1134,9 @@ if(NOT ESP_PLATFORM)
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app_services
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_app_services/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_app_services/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unity/src
@@ -1185,15 +1185,15 @@ if(NOT ESP_PLATFORM)
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(tb_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 
@@ -1224,16 +1224,16 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_reconnect_integration_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(tb_reconnect_integration_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 
@@ -1263,16 +1263,16 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_tls_integration_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(tb_tls_integration_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/osal/posix
     )
   endif()
 

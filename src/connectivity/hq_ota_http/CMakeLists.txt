@@ -12,7 +12,7 @@ if(ESP_PLATFORM)
     SRCS "hq_ota_http.c"
     INCLUDE_DIRS ${OTA_HTTP_PUBLIC_INCLUDES}
     REQUIRES osal
-    PRIV_REQUIRES mongoose
+    PRIV_REQUIRES hq_mongoose
   )
 else()
   add_library(hq_ota_http STATIC hq_ota_http.c)

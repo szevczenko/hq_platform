@@ -3,12 +3,12 @@ set(CMD_PUBLIC_INCLUDES
   ${HQ_CONFIG_DIR}
 )
 
-get_filename_component(HQ_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+get_filename_component(HQ_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 
-set(CMD_EMBEDDED_CLI_DIR ${CMAKE_CURRENT_LIST_DIR}/../../third_party/embedded-cli)
+set(CMD_EMBEDDED_CLI_DIR ${CMAKE_CURRENT_LIST_DIR}/../../../third_party/embedded-cli)
 set(CMD_LITTLEFS_DIR ${HQ_REPO_ROOT}/third_party/littlefs)
-set(CMD_OSAL_POSIX_DIR ${HQ_REPO_ROOT}/src/osal/posix)
-set(CMD_OSAL_ESP_DIR ${HQ_REPO_ROOT}/src/osal/esp)
+set(CMD_OSAL_POSIX_DIR ${HQ_REPO_ROOT}/src/core/osal/posix)
+set(CMD_OSAL_ESP_DIR ${HQ_REPO_ROOT}/src/core/osal/esp)
 
 set(CMD_PRIVATE_INCLUDES
   ${CMD_EMBEDDED_CLI_DIR}/lib/include
@@ -61,7 +61,7 @@ endif()
 # without the include paths and requirements of the module it drives (or asks
 # for a module the early pass never saw). cmake/configure.cmake exports the
 # generated fragment path in HQ_CONFIG_CMAKE so the early pass reads the same
-# Kconfig symbols - the same pattern as src/hq_net/CMakeLists.txt.
+# Kconfig symbols - the same pattern as src/connectivity/hq_net/CMakeLists.txt.
 if(NOT DEFINED CONFIG_HQ_CMD AND DEFINED ENV{HQ_CONFIG_CMAKE})
   include("$ENV{HQ_CONFIG_CMAKE}")
 endif()

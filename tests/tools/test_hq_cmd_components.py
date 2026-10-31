@@ -11,8 +11,8 @@ contract:
 * nothing depends on the tool: the component graph stays acyclic, which
   ``tools/check_deps.py --strict`` proves for the whole repository.
 
-The tests read the real build descriptions (``src/hq_cmd/CMakeLists.txt``,
-``src/hq_cmd/hq_cmd_registry.c``), the Kconfig tree and the shipped defconfigs.
+The tests read the real build descriptions (``src/tools/hq_cmd/CMakeLists.txt``,
+``src/tools/hq_cmd/hq_cmd_registry.c``), the Kconfig tree and the shipped defconfigs.
 They need ``pytest``, ``kconfiglib`` (both hard requirements of the build) and
 ``PyYAML`` (for ``tools/check_deps.py``).
 """
@@ -27,7 +27,7 @@ import check_deps
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-HQ_CMD_DIR = REPO_ROOT / "src" / "hq_cmd"
+HQ_CMD_DIR = REPO_ROOT / "src" / "tools" / "hq_cmd"
 HQ_CMD_CMAKE = HQ_CMD_DIR / "CMakeLists.txt"
 HQ_CMD_REGISTRY = HQ_CMD_DIR / "hq_cmd_registry.c"
 KCONFIG = REPO_ROOT / "Kconfig"
@@ -108,7 +108,7 @@ def occurrences(path: Path, needle: str) -> List[Set[str]]:
 
 
 def test_component_renamed_to_hq_cmd() -> None:
-    """The component lives in src/hq_cmd; the old src/cmd tree is gone."""
+    """The component lives in src/tools/hq_cmd; the old src/cmd tree is gone."""
 
     assert HQ_CMD_DIR.is_dir()
     assert not (REPO_ROOT / "src" / "cmd").exists()
@@ -117,9 +117,9 @@ def test_component_renamed_to_hq_cmd() -> None:
     # The ESP-IDF component name is the directory basename, the POSIX library
     # is the same name: there is exactly one component name to remember.
     assert "add_library(hq_cmd STATIC" in HQ_CMD_CMAKE.read_text(encoding="utf-8")
-    assert "source \"src/hq_cmd/Kconfig\"" in KCONFIG.read_text(encoding="utf-8")
+    assert "source \"src/tools/hq_cmd/Kconfig\"" in KCONFIG.read_text(encoding="utf-8")
     registry = (REPO_ROOT / "cmake" / "hq_components.cmake").read_text(encoding="utf-8")
-    assert re.search(r"hq_register_component\(\s*hq_cmd\s+DIR\s+src/hq_cmd\s+.*SYMBOL HQ_CMD", registry)
+    assert re.search(r"hq_register_component\(\s*hq_cmd\s+DIR\s+src/tools/hq_cmd\s+.*SYMBOL HQ_CMD", registry)
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +132,7 @@ def test_module_dependency_is_configuration_gated(module: str, symbol: str) -> N
     """A module enters the hq_cmd build only through its Kconfig symbol."""
 
     found = occurrences(HQ_CMD_CMAKE, module)
-    assert found, f"src/hq_cmd/CMakeLists.txt never mentions '{module}'"
+    assert found, f"src/tools/hq_cmd/CMakeLists.txt never mentions '{module}'"
     for conditions in found:
         assert f"CONFIG_{symbol}" in conditions, (
             f"'{module}' is referenced outside an if(CONFIG_{symbol}) block"
