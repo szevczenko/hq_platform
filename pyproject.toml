@@ -4,4 +4,15 @@ version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
     "kconfiglib",
+    "pyyaml",
 ]
+
+# Test-only tooling for tools/ (dependency checker); not needed for a build.
+[project.optional-dependencies]
+test = [
+    "pytest>=7",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/tools"]
+pythonpath = ["tools"]

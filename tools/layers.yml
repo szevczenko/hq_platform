@@ -1,0 +1,56 @@
+# Dependency layer matrix for tools/check_deps.py.
+#
+# `layers` defines the allowed dependency directions:
+#   <layer>: {allowed: [<layers this layer may depend on>]}
+# A component always may depend on components of its own layer.
+#
+# The matrix mirrors the target state of the migration:
+#   docs/MIGRATION_PLAN.md, section 3 (docelowa struktura repo)
+#   c4_model/documentation/04-hq-platform-repo-layout.md, section 4
+#
+# `components` maps a component (the ESP-IDF component name; the POSIX `hq_`
+# prefix is accepted as an alias) to its layer.  Components that are not
+# listed are reported as warnings so the matrix stays in sync with the tree.
+version: 1
+
+layers:
+  # core           - osal, storage, app services: no dependencies on other layers
+  core: {allowed: []}
+  # hal            - hardware abstraction on top of core only
+  hal: {allowed: [core]}
+  # io             - buttons, outputs; may use hal and core
+  io: {allowed: [core, hal]}
+  # domain         - pure logic (safety, puzzle, hvac); core + io interfaces
+  domain: {allowed: [core, io]}
+  # connectivity   - network, wifi, mqtt, ota_http; core + hal
+  connectivity: {allowed: [core, hal]}
+  # fieldbus       - can, canopen, j1939, isobus; core + hal
+  fieldbus: {allowed: [core, hal]}
+  # integrations   - thingsboard, homeassistant, nodered_bridge
+  integrations: {allowed: [core, domain, connectivity, fieldbus]}
+  # tools          - cli and other developer tooling; core (+ hal) only.
+  #                  Commands are registered by the modules themselves, so
+  #                  hq_cmd must not depend on connectivity or integrations.
+  tools: {allowed: [core, hal]}
+
+components:
+  # core
+  osal: core
+  hq_storage: core
+  hq_app_services: core
+  # hal
+  hq_hal: hal
+  # io
+  hq_input: io
+  # domain
+  # (no domain component in the tree yet: hq_safety/hq_puzzle/hq_hvac_ctrl
+  #  are introduced in M4)
+  # connectivity
+  hq_net: connectivity
+  wifi: connectivity
+  wifi_provisioning: connectivity
+  mongoose: connectivity
+  # integrations
+  thingsboard: integrations
+  # tools
+  cmd: tools

@@ -1154,6 +1154,38 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building ThingsBoard TLS integration test (tb_tls_integration_tests)")
 
+  # ---- Python tooling tests (tools/check_deps.py) ----
+  # The dependency checker only needs the standard library and PyYAML; its
+  # pytest suite lives in tests/tools.  It is registered as a unit test only
+  # when the host interpreter also provides pytest, so a machine without
+  # pytest still configures and builds the C test suites.
+  if(DEFINED PYTHON AND NOT PYTHON STREQUAL "")
+    set(_hq_tools_python "${PYTHON}")
+  else()
+    find_program(_hq_tools_python NAMES python3 python)
+  endif()
+  set(_hq_pytest_available FALSE)
+  if(_hq_tools_python)
+    execute_process(
+      COMMAND ${_hq_tools_python} -c "import pytest, yaml"
+      RESULT_VARIABLE _hq_pytest_available
+      OUTPUT_QUIET
+      ERROR_QUIET
+    )
+  endif()
+  if(_hq_pytest_available EQUAL 0)
+    add_test(
+      NAME check_deps_tests
+      COMMAND ${_hq_tools_python} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/tools -q
+    )
+    set_tests_properties(check_deps_tests PROPERTIES LABELS "unit;tools")
+    message(STATUS "Tests: Registering dependency checker tests (check_deps_tests)")
+  else()
+    message(STATUS "Tests: pytest not available, skipping check_deps_tests")
+  endif()
+  unset(_hq_tools_python)
+  unset(_hq_pytest_available)
+
 else()
   message(STATUS "Tests: ESP-IDF tests are built as separate projects")
 endif()
