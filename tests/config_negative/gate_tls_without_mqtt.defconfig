@@ -1,0 +1,9 @@
+# The TLS lifecycle gate waits for a verified broker session: without the MQTT
+# client there is no session to verify, so HQ_APP_GATE_TLS depends on HQ_MQTT.
+#
+# expect: CONFIG_HQ_APP_GATE_TLS=y
+# expect: CONFIG_HQ_MQTT=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_MQTT is not set
+CONFIG_HQ_APP_GATE_TLS=y

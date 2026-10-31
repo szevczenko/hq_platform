@@ -18,14 +18,16 @@
 #      configuration step, and the error output must contain every token
 #      declared on its `# expect:` lines — normally the offending symbol and
 #      the dependency it is missing. These are the forbidden combinations
-#      (two integrations, MQTT without network, provisioning without the Wi-Fi
-#      network backend, an integration without MQTT); see
+#      (two integrations, MQTT without network, the network without a backend,
+#      a network built from the not-yet-implemented Ethernet backend,
+#      provisioning without the Wi-Fi network backend, an integration without
+#      MQTT, a lifecycle gate without the component it waits for); see
 #      tests/config_negative/README.md.
 #
 # The validation itself lives in scripts/validate_config.py, which
-# cmake/configure.cmake runs before the configuration is generated: an
-# inconsistent configuration fails at configure time with a message naming the
-# cause, never at link time.
+# cmake/configure.cmake runs before the configuration is generated, and in the
+# stage checks of cmake/hq_components.cmake: an inconsistent configuration
+# fails at configure time with a message naming the cause, never at link time.
 #
 # Usage:
 #   bash scripts/check_profiles.sh            # all checks

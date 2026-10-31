@@ -83,6 +83,74 @@ endchoice
 
 endmenu
 
+menu "Application lifecycle"
+
+# Lifecycle gates are the conditions the application state machine waits for
+# before it reports the device ONLINE (hq_app_state, later core/hq_lifecycle).
+# They are declared here, at the profile level, and not in a component Kconfig
+# file: a gate depends on connectivity (HQ_NET, HQ_MQTT) and on the selected
+# integration, and no core component may depend on a higher layer. A defconfig
+# selects the gates its product needs; a gate whose dependencies are disabled
+# cannot be enabled, and a defconfig that requests it anyway is rejected at
+# configure time by scripts/validate_config.py.
+#
+# In this migration stage the gates are configuration only: hq_app_state still
+# evaluates every gate unconditionally and the component code starts honouring
+# the symbols in stage M2.
+
+config HQ_APP_GATE_NETWORK
+  bool "Network gate (IP connectivity)"
+  default y
+  depends on HQ_APP_SERVICES
+  depends on HQ_NET
+  help
+    Wait for the network service to report an established connection before
+    the state machine leaves the NETWORK state. The gate follows HQ_NET: a
+    device with no network service has no connection to wait for, so the
+    gate is disabled with it.
+
+config HQ_APP_GATE_PROVISIONING
+  bool "Provisioning gate (Wi-Fi HTTP portal)"
+  default y
+  depends on HQ_APP_SERVICES
+  depends on HQ_WIFI_PROVISIONING
+  help
+    Wait for the Wi-Fi provisioning portal while no usable credentials are
+    stored. The gate requires the provisioning component: without
+    HQ_WIFI_PROVISIONING there is no portal to wait for, so the gate is
+    disabled with it.
+
+config HQ_APP_GATE_TLS
+  bool "TLS gate (verified broker connection)"
+  default y
+  depends on HQ_APP_SERVICES
+  depends on HQ_MQTT
+  help
+    Wait for a verified TLS connection to the broker. The gate requires the
+    MQTT client: an image without it has no session to verify, so the gate is
+    disabled with HQ_MQTT.
+
+config HQ_APP_GATE_SYNC
+  bool "Sync gate (integration desired state)"
+  default y
+  depends on HQ_APP_SERVICES
+  depends on HQ_THINGSBOARD
+  help
+    Wait for the integration to finish its initial desired-state sync before
+    ONLINE. Today only the ThingsBoard integration has a sync phase, so the
+    gate follows HQ_THINGSBOARD and disappears with the integration.
+
+config HQ_APP_GATE_HEARTBEAT
+  bool "Heartbeat gate (liveness)"
+  default y
+  depends on HQ_APP_SERVICES
+  help
+    Wait for the first heartbeat of the local safety logic. The gate has no
+    connectivity dependency: a device with no network still reports liveness,
+    and a fieldbus-only profile reaches ONLINE through this gate.
+
+endmenu
+
 source "src/osal/Kconfig"
 source "src/hal/Kconfig"
 source "src/hq_storage/Kconfig"

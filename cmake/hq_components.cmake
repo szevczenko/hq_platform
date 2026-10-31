@@ -194,6 +194,26 @@ function(hq_components_esp_dirs out_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# Stage-specific configuration checks
+#
+# A symbol defined for a later migration stage must never build an image that
+# silently lacks the feature it promises. The network service implements the
+# Wi-Fi backend only: CONFIG_HQ_NET_ETH is defined and validated by the Kconfig
+# graph, and its implementation lands with the hq_net decoupling (migration
+# stage M2). A configuration that reaches the network through the Ethernet
+# backend alone is therefore rejected here, at configure time, instead of
+# compiling a Wi-Fi transport into an Ethernet device.
+if(CONFIG_HQ_NET AND NOT CONFIG_HQ_NET_WIFI)
+  message(FATAL_ERROR
+    "CONFIG_HQ_NET is enabled without CONFIG_HQ_NET_WIFI.\n"
+    "The network service implements the Wi-Fi backend (CONFIG_HQ_NET_WIFI) "
+    "only; the Ethernet backend (CONFIG_HQ_NET_ETH) is defined in the Kconfig "
+    "tree but not implemented yet (migration stage M2).\n"
+    "Enable CONFIG_HQ_NET_WIFI, or disable CONFIG_HQ_NET_ETH and "
+    "CONFIG_HQ_NET.")
+endif()
+
+# ---------------------------------------------------------------------------
 # The component list — the one and only place it is maintained.
 #
 # Order matters only for readability: components are independent build units,

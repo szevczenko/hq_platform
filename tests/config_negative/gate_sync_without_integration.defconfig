@@ -1,0 +1,10 @@
+# The sync lifecycle gate waits for the integration to publish its initial
+# desired state: with no integration in the image there is nothing to sync, so
+# HQ_APP_GATE_SYNC follows the integration (HQ_THINGSBOARD today).
+#
+# expect: CONFIG_HQ_APP_GATE_SYNC=y
+# expect: CONFIG_HQ_THINGSBOARD=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_INTEGRATION_NONE=y
+CONFIG_HQ_APP_GATE_SYNC=y

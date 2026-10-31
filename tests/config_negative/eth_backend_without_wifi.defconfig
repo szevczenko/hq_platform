@@ -1,0 +1,12 @@
+# The Ethernet backend is defined in the network Kconfig tree, but it does not
+# provide a transport yet: the network service is implemented with the Wi-Fi
+# backend, so a defconfig that reaches the network through Ethernet alone is
+# rejected at configure time (cmake/hq_components.cmake) instead of building a
+# Wi-Fi-based service for an Ethernet-only device.
+#
+# expect: CONFIG_HQ_NET_ETH
+# expect: migration stage M2
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_WIFI is not set
+CONFIG_HQ_NET_ETH=y

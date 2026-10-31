@@ -1,0 +1,329 @@
+"""Unit tests for the profile-level Kconfig symbols.
+
+The Kconfig tree is the contract every profile relies on: a symbol that is
+missing, hidden (no prompt), undocumented (no help) or wired to the wrong
+dependency silently changes which components a defconfig builds. These tests
+pin the integration choice, the network service with its backends and the
+lifecycle gates, and they re-run the negative configuration tests through
+``scripts/validate_config.py`` so an inconsistent defconfig is proven to fail
+at configure time.
+
+The tests only need ``kconfiglib`` (a hard requirement of the build) and are
+skipped when it is not importable in the interpreter running pytest.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Iterable, Set
+
+import pytest
+
+kconfiglib = pytest.importorskip("kconfiglib")
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+KCONFIG = REPO_ROOT / "Kconfig"
+NEGATIVE_DIR = REPO_ROOT / "tests" / "config_negative"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+LIFECYCLE_GATES = (
+    "HQ_APP_GATE_NETWORK",
+    "HQ_APP_GATE_PROVISIONING",
+    "HQ_APP_GATE_TLS",
+    "HQ_APP_GATE_SYNC",
+    "HQ_APP_GATE_HEARTBEAT",
+)
+
+# Gate -> the component whose signal the gate waits for.
+GATE_DEPENDENCIES = {
+    "HQ_APP_GATE_NETWORK": "HQ_NET",
+    "HQ_APP_GATE_PROVISIONING": "HQ_WIFI_PROVISIONING",
+    "HQ_APP_GATE_TLS": "HQ_MQTT",
+    "HQ_APP_GATE_SYNC": "HQ_THINGSBOARD",
+}
+
+INTEGRATION_OPTIONS = (
+    "HQ_INTEGRATION_NONE",
+    "HQ_INTEGRATION_THINGSBOARD",
+    "HQ_INTEGRATION_HOMEASSISTANT",
+    "HQ_INTEGRATION_NODERED",
+)
+
+
+@pytest.fixture(scope="module")
+def config() -> "kconfiglib.Kconfig":
+    """The Kconfig tree evaluated with the built-in defaults."""
+
+    return kconfiglib.Kconfig(str(KCONFIG))
+
+
+def expression_names(expression) -> Set[str]:
+    """Names of the symbols/choices referenced by a Kconfig expression."""
+
+    if isinstance(expression, tuple):
+        names: Set[str] = set()
+        for operand in expression[1:]:
+            names |= expression_names(operand)
+        return names
+    if not isinstance(expression, str) and hasattr(expression, "name"):
+        return {expression.name}
+    return set()
+
+
+def is_prompted(symbol) -> bool:
+    """True when the symbol (or one of its menu entries) is shown."""
+
+    return any(node.prompt for node in symbol.nodes)
+
+
+def is_documented(symbol) -> bool:
+    """True when the symbol carries help text in the menu."""
+
+    return any(node.help for node in symbol.nodes)
+
+
+def loaded(tmp_path: Path, body: str):
+    """Load an ad-hoc defconfig into a fresh Kconfig tree."""
+
+    defconfig = tmp_path / "ad_hoc.defconfig"
+    defconfig.write_text(body, encoding="utf-8")
+    tree = kconfiglib.Kconfig(str(KCONFIG))
+    tree.load_config(str(defconfig))
+    return tree
+
+
+def values(tree: "kconfiglib.Kconfig", names: Iterable[str]) -> dict:
+    """Resolved string values of the named symbols."""
+
+    return {name: tree.syms[name].str_value for name in names}
+
+
+def test_integration_choice_is_exclusive(config):
+    """HQ_INTEGRATION is a choice with the four documented options."""
+
+    choice = next(choice for choice in config.choices if choice.name == "HQ_INTEGRATION")
+
+    assert [symbol.name for symbol in choice.syms] == list(INTEGRATION_OPTIONS)
+    assert any(node.prompt for node in choice.nodes)
+    for symbol in choice.syms:
+        assert is_prompted(symbol), symbol.name
+        assert is_documented(symbol), symbol.name
+
+    # Every real integration needs the messaging transport; the "none" option
+    # must stay selectable without it so a device can build without MQTT.
+    for symbol in choice.syms:
+        if symbol.name == "HQ_INTEGRATION_NONE":
+            assert "HQ_MQTT" not in expression_names(symbol.direct_dep)
+        else:
+            assert "HQ_MQTT" in expression_names(symbol.direct_dep), symbol.name
+
+
+def test_network_service_and_backends_are_visible(config):
+    """HQ_NET and its backends are documented, prompted symbols."""
+
+    for name in ("HQ_NET", "HQ_NET_WIFI", "HQ_NET_ETH"):
+        symbol = config.syms[name]
+        assert is_prompted(symbol), name
+        assert is_documented(symbol), name
+
+    # HQ_NET is not selectable without a backend, so "no backend" means "no
+    # network". The Wi-Fi backend needs the Wi-Fi component; the Ethernet
+    # backend has no dependency of its own and is defined for stage M2.
+    assert {"HQ_NET_WIFI", "HQ_NET_ETH"} <= expression_names(config.syms["HQ_NET"].direct_dep)
+    assert "HQ_OSAL" in expression_names(config.syms["HQ_NET"].direct_dep)
+    assert "HQ_WIFI" in expression_names(config.syms["HQ_NET_WIFI"].direct_dep)
+    # The Ethernet backend is not gated on the Wi-Fi component either; only the
+    # constant "true" symbol remains in its dependency expression.
+    assert expression_names(config.syms["HQ_NET_ETH"].direct_dep) <= {"y"}
+
+
+def test_network_service_is_not_bound_to_wifi(config):
+    """The service asks for a backend, not for the Wi-Fi component directly."""
+
+    assert "HQ_WIFI" not in expression_names(config.syms["HQ_NET"].direct_dep)
+
+
+def test_lifecycle_gates_are_visible_symbols(config):
+    """Every lifecycle gate is a prompted, documented symbol of the root tree."""
+
+    for name in LIFECYCLE_GATES:
+        symbol = config.syms[name]
+        assert is_prompted(symbol), name
+        assert is_documented(symbol), name
+        assert symbol.str_value in ("y", "n"), name
+
+    # The gates belong to the application layer they configure.
+    for name in LIFECYCLE_GATES:
+        assert "HQ_APP_SERVICES" in expression_names(config.syms[name].direct_dep), name
+
+
+@pytest.mark.parametrize("gate, dependency", sorted(GATE_DEPENDENCIES.items()))
+def test_gate_dependency(config, gate, dependency):
+    """A gate cannot be enabled without the component whose signal it waits for."""
+
+    assert dependency in expression_names(config.syms[gate].direct_dep)
+
+
+def test_heartbeat_gate_needs_no_connectivity(config):
+    """A device with no network still reports liveness."""
+
+    assert not {
+        "HQ_NET",
+        "HQ_MQTT",
+        "HQ_WIFI_PROVISIONING",
+        "HQ_THINGSBOARD",
+    } & expression_names(config.syms["HQ_APP_GATE_HEARTBEAT"].direct_dep)
+
+
+def test_gates_default_to_the_historical_behaviour(config):
+    """Gates follow their dependency instead of inventing a new default."""
+
+    assert values(
+        config,
+        ("HQ_APP_GATE_NETWORK", "HQ_APP_GATE_TLS", "HQ_APP_GATE_SYNC", "HQ_APP_GATE_HEARTBEAT"),
+    ) == {name: "y" for name in (
+        "HQ_APP_GATE_NETWORK",
+        "HQ_APP_GATE_TLS",
+        "HQ_APP_GATE_SYNC",
+        "HQ_APP_GATE_HEARTBEAT",
+    )}
+    # Provisioning is disabled by default, so its gate follows.
+    assert config.syms["HQ_APP_GATE_PROVISIONING"].str_value == "n"
+
+
+def test_no_network_profile_disables_every_consumer(tmp_path):
+    """Dropping the Wi-Fi component removes the network and all its consumers."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_WIFI is not set\n")
+    resolved = values(
+        tree,
+        (
+            "HQ_WIFI",
+            "HQ_NET",
+            "HQ_NET_WIFI",
+            "HQ_MQTT",
+            "HQ_WIFI_PROVISIONING",
+            "HQ_THINGSBOARD",
+            "HQ_APP_GATE_NETWORK",
+            "HQ_APP_GATE_TLS",
+            "HQ_APP_GATE_SYNC",
+            "HQ_APP_GATE_HEARTBEAT",
+        ),
+    )
+
+    assert resolved == {
+        "HQ_WIFI": "n",
+        "HQ_NET": "n",
+        "HQ_NET_WIFI": "n",
+        "HQ_MQTT": "n",
+        "HQ_WIFI_PROVISIONING": "n",
+        "HQ_THINGSBOARD": "n",
+        "HQ_APP_GATE_NETWORK": "n",
+        "HQ_APP_GATE_TLS": "n",
+        "HQ_APP_GATE_SYNC": "n",
+        "HQ_APP_GATE_HEARTBEAT": "y",
+    }
+
+
+@pytest.mark.parametrize("profile", ["posix", "posix_minimal", "esp", "esp_provisioning"])
+def test_profiles_keep_the_historical_gates(profile):
+    """The shipped profiles resolve to the gates their components provide."""
+
+    tree = kconfiglib.Kconfig(str(KCONFIG))
+    tree.load_config(str(REPO_ROOT / "defconfig" / f"{profile}.defconfig"))
+    resolved = values(
+        tree,
+        (
+            "HQ_APP_GATE_NETWORK",
+            "HQ_APP_GATE_PROVISIONING",
+            "HQ_APP_GATE_TLS",
+            "HQ_APP_GATE_SYNC",
+            "HQ_APP_GATE_HEARTBEAT",
+        ),
+    )
+
+    assert resolved["HQ_APP_GATE_NETWORK"] == "y"
+    assert resolved["HQ_APP_GATE_TLS"] == "y"
+    assert resolved["HQ_APP_GATE_SYNC"] == "y"
+    assert resolved["HQ_APP_GATE_HEARTBEAT"] == "y"
+    assert resolved["HQ_APP_GATE_PROVISIONING"] == (
+        "y" if tree.syms["HQ_WIFI_PROVISIONING"].str_value == "y" else "n"
+    )
+
+
+def expectations(defconfig: Path):
+    """Tokens a negative defconfig requires in the diagnostic."""
+
+    tokens = []
+    for line in defconfig.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# expect:"):
+            tokens.append(line.split(":", 1)[1].strip())
+    return tokens
+
+
+def validate_config(defconfig: Path):
+    """Run the Kconfig-level validator on a defconfig."""
+
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "validate_config.py"), str(KCONFIG), str(defconfig)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def configure(defconfig: Path, build_dir: Path):
+    """Run the real CMake configure step on a defconfig."""
+
+    return subprocess.run(
+        [
+            "cmake",
+            "-S",
+            str(REPO_ROOT),
+            "-B",
+            str(build_dir),
+            f"-DHQ_DEFCONFIG={defconfig}",
+            f"-DPYTHON={sys.executable}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+NEGATIVE_DEFCONFIGS = sorted(NEGATIVE_DIR.glob("*.defconfig"))
+
+
+def test_negative_defconfigs_exist():
+    """The directory documents at least the integration exclusivity cases."""
+
+    names = {defconfig.name for defconfig in NEGATIVE_DEFCONFIGS}
+
+    assert {"two_integrations.defconfig", "two_integrations_non_thingsboard.defconfig"} <= names
+    # The symbols added for the network model and the lifecycle gates are
+    # covered by their own negative cases.
+    assert {"network_without_wifi.defconfig", "gate_tls_without_mqtt.defconfig"} <= names
+
+
+@pytest.mark.parametrize("defconfig", NEGATIVE_DEFCONFIGS, ids=lambda path: path.stem)
+def test_negative_defconfig_is_rejected(defconfig, tmp_path):
+    """Every forbidden combination fails the configure step naming its cause."""
+
+    tokens = expectations(defconfig)
+    assert tokens, f"{defconfig.name} declares no '# expect:' token"
+
+    result = validate_config(defconfig)
+    output = result.stdout + result.stderr
+
+    if result.returncode == 0:
+        # A symbol may be well formed in the Kconfig tree and still have no
+        # implementation yet (the Ethernet backend of the network service);
+        # such a configuration is rejected later, at CMake configure time.
+        result = configure(defconfig, tmp_path / "build")
+        output = result.stdout + result.stderr
+
+    assert result.returncode != 0, output
+    for token in tokens:
+        assert token in output, f"{defconfig.name}: '{token}' missing from:\n{output}"

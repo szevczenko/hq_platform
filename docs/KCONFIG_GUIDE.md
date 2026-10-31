@@ -13,6 +13,8 @@ across all supported targets (POSIX, ESP32, Zephyr, STM32).
 ```
 Kconfig (root)
 ├── platform choice: HQ_PLATFORM_{POSIX,ESP,STM32,NXP}
+├── integration choice: HQ_INTEGRATION_{NONE,THINGSBOARD,HOMEASSISTANT,NODERED}
+├── lifecycle gates: HQ_APP_GATE_{NETWORK,PROVISIONING,TLS,SYNC,HEARTBEAT}
 ├── source "src/osal/Kconfig"
 ├── source "src/hal/Kconfig"
 ├── source "src/hq_storage/Kconfig"
@@ -28,7 +30,10 @@ Kconfig (root)
 
 The root `Kconfig` sources every component in `src/`. Each component owns
 exactly one `HQ_<COMPONENT>` enable symbol and models its build-time
-dependencies with `depends on` / `select`.
+dependencies with `depends on` / `select`. The three profile-level menus
+(platform, integration, lifecycle gates) live in the root `Kconfig` itself:
+they compose the image out of components and therefore belong to the profile
+layer, above every component.
 
 ## How it works
 
@@ -202,11 +207,12 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
 | `src/mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
 | `src/mongoose` (MQTT) | `HQ_MQTT` | `HQ_MONGOOSE`, `HQ_NET` | `y` |
-| `src/hq_net` | `HQ_NET` | `HQ_OSAL`, `HQ_WIFI` | `y` |
-| `src/hq_net` (backend) | `HQ_NET_WIFI` | `HQ_NET` | `y` |
+| `src/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
+| `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
+| `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | — (implementation in stage M2) | `n` |
 | `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
 | `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MONGOOSE`, `HQ_THINGSBOARD` | `y` |
-| `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET_WIFI` | `n` |
+| `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
 
 Defaults preserve the historical build: every component is enabled for the
 `posix`, `posix_minimal`, `posix_provisioning`, `esp` and `esp_provisioning`
@@ -235,15 +241,95 @@ every option requires the MQTT client:
 `HQ_THINGSBOARD` has no prompt: it follows `HQ_INTEGRATION_THINGSBOARD`, so the
 integration and the component it builds can never disagree.
 
+Network selection is expressed by the network service and its backends. There
+is no "none" backend symbol: with no backend the service itself is not
+selectable, so "no backend" is exactly "no network":
+
+| Symbol | Meaning | Depends on | Default |
+|--------|---------|------------|---------|
+| `HQ_NET` | Network service (IP connectivity) | `HQ_OSAL`; a backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
+| `HQ_NET_WIFI` | Wi-Fi network backend | `HQ_WIFI` | `y` |
+| `HQ_NET_ETH` | Ethernet network backend (implementation in stage M2) | — | `n` |
+
+Consequences of the closure:
+
+- A device with no network (no backend, for example `# CONFIG_HQ_NET_WIFI is
+  not set` on a device without Ethernet) has no network service, therefore no
+  `HQ_MQTT`, no integration, no provisioning and no `HQ_APP_GATE_NETWORK`.
+  Nothing has to be switched off by hand; the graph does it.
+- `HQ_MQTT` depends on `HQ_NET` (not on `HQ_NET_WIFI`), so once the Ethernet
+  backend exists an Ethernet image keeps MQTT and its integration.
+- `HQ_WIFI_PROVISIONING` depends on `HQ_NET` and `HQ_NET_WIFI`: there is no
+  provisioning portal without the Wi-Fi network service.
+- Only the Wi-Fi backend is implemented in this migration stage. The Ethernet
+  backend is defined, documented and selectable, and its implementation lands
+  with the hq_net decoupling in stage M2 (`docs/MIGRATION_PLAN.md`, M2 item 3,
+  which also makes the Wi-Fi component optional). A configuration that reaches
+  the network through the Ethernet backend alone is rejected at configure time
+  by the stage check in `cmake/hq_components.cmake` instead of building a
+  Wi-Fi transport into an Ethernet-only device.
+
+### Lifecycle gates
+
+The application state machine (`hq_app_state`, later `core/hq_lifecycle`) only
+reports the device `ONLINE` after the gates its profile enables have passed.
+The gates are profile-level symbols in the root `Kconfig` (menu
+"Application lifecycle") rather than component symbols: a gate depends on
+connectivity (`HQ_NET`, `HQ_MQTT`) and on the selected integration, and a core
+component must never depend on a higher layer. `HQ_APP_GATE_HEARTBEAT` has no
+connectivity dependency, so a fieldbus-only or offline profile still reaches
+`ONLINE` through it.
+
+| Symbol | Meaning | Depends on | Default |
+|--------|---------|------------|---------|
+| `HQ_APP_GATE_NETWORK` | Network link established | `HQ_APP_SERVICES`, `HQ_NET` | `y` |
+| `HQ_APP_GATE_PROVISIONING` | Provisioning finished (when provisioning is enabled) | `HQ_APP_SERVICES`, `HQ_WIFI_PROVISIONING` | `y` |
+| `HQ_APP_GATE_TLS` | TLS session to the broker verified | `HQ_APP_SERVICES`, `HQ_MQTT` | `y` |
+| `HQ_APP_GATE_SYNC` | Integration published its initial desired state | `HQ_APP_SERVICES`, `HQ_THINGSBOARD` | `y` |
+| `HQ_APP_GATE_HEARTBEAT` | First heartbeat of the local safety logic observed | `HQ_APP_SERVICES` | `y` |
+
+All gates default to `y`, which preserves the historical behaviour (every gate
+was always evaluated); a gate whose dependencies are disabled resolves to `n`
+on its own — `HQ_APP_GATE_PROVISIONING` is `n` in `esp.defconfig` and
+`posix_minimal.defconfig` because they disable `HQ_WIFI_PROVISIONING`. A
+defconfig can disable an individual gate explicitly:
+
+```
+# CONFIG_HQ_APP_GATE_SYNC is not set
+```
+
+Both profile-level menus as they appear in `menuconfig` for the `posix`
+profile:
+
+```text
+Network
+  [*] Network service
+  [*] Wi-Fi network backend
+  [ ] Ethernet network backend
+
+Application lifecycle
+  [*] Network gate (IP connectivity)
+  [*] Provisioning gate (Wi-Fi HTTP portal)
+  [*] TLS gate (verified broker connection)
+  [*] Sync gate (integration desired state)
+  [*] Heartbeat gate (liveness)
+```
+
+In this migration stage the gates are configuration only: `hq_app_state` still
+evaluates every gate unconditionally, and the component code starts honouring
+the symbols in stage M2.
+
 ## Configuration validation
 
 A defconfig that cannot be honoured fails at configure time, never at link
-time. Two mechanisms are involved:
+time. Three mechanisms are involved:
 
 1. **Kconfig** expresses the forbidden combinations: `HQ_INTEGRATION` is a
    `choice`, and the symbols that need another component declare it with
-   `depends on` (`HQ_MQTT` depends on `HQ_NET`, `HQ_WIFI_PROVISIONING` on
-   `HQ_NET_WIFI`, every `HQ_INTEGRATION_*` option on `HQ_MQTT`). An interactive
+   `depends on` (`HQ_MQTT` depends on `HQ_NET`, `HQ_NET` on a backend
+   (`HQ_NET_WIFI` or `HQ_NET_ETH`), `HQ_WIFI_PROVISIONING` on `HQ_NET` and
+   `HQ_NET_WIFI`, every `HQ_INTEGRATION_*` option on `HQ_MQTT`, and every
+   lifecycle gate on the component whose signal it waits for). An interactive
    `menuconfig` therefore cannot select them.
 2. **`scripts/validate_config.py`** (run by `cmake/configure.cmake` before the
    configuration is generated) compares what the defconfig asks for with what
@@ -258,17 +344,36 @@ time. Two mechanisms are involved:
        CONFIG_HQ_MQTT=y depends on HQ_MONGOOSE && HQ_NET; unmet: CONFIG_HQ_NET=n.
        Enable the missing dependency or disable CONFIG_HQ_MQTT.
    ```
+3. **`cmake/hq_components.cmake`** holds the stage checks for symbols that are
+   defined but not implemented yet. Today it rejects a network service built
+   from the Ethernet backend only (`CONFIG_HQ_NET` without
+   `CONFIG_HQ_NET_WIFI`), so an Ethernet-only device cannot silently receive a
+   Wi-Fi transport.
 
 `scripts/check_profiles.sh` drives both directions: it builds every defconfig
 in `defconfig/` (POSIX always, ESP-IDF profiles when `IDF_PATH` is exported)
 and requires every defconfig in `tests/config_negative/` to be rejected with
-the message declared on its `# expect:` lines.
+the message declared on its `# expect:` lines:
+
+| Negative test | Forbidden combination |
+|---------------|-----------------------|
+| `two_integrations.defconfig` | two options of the `HQ_INTEGRATION` choice |
+| `two_integrations_non_thingsboard.defconfig` | two non-ThingsBoard options of the `HQ_INTEGRATION` choice |
+| `mqtt_without_net.defconfig` | `HQ_MQTT` without `HQ_NET` |
+| `integration_without_mqtt.defconfig` | an integration without `HQ_MQTT` |
+| `provisioning_without_net_wifi.defconfig` | `HQ_WIFI_PROVISIONING` without `HQ_NET_WIFI` |
+| `network_without_wifi.defconfig` | `HQ_NET` without any network backend |
+| `eth_backend_without_wifi.defconfig` | `HQ_NET` reached through the Ethernet backend only (not implemented in this stage) |
+| `gate_tls_without_mqtt.defconfig` | `HQ_APP_GATE_TLS` without `HQ_MQTT` |
+| `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration |
 
 ## Naming conventions
 
 | Pattern | Usage |
 |---------|-------|
 | `HQ_PLATFORM_*` | Target platform selection |
+| `HQ_INTEGRATION_*` | Broker-facing integration selection (one per image) |
+| `HQ_APP_GATE_*` | Lifecycle gate of the application state machine |
 | `HQ_<COMPONENT>` | Component enable symbol (one per component) |
 | `HQ_<COMPONENT>_<OPTION>` | Option that belongs to a component symbol namespace |
 | `<COMPONENT>_<OPTION>` | Legacy option prefix retained for existing components (`OSAL_LOG_LEVEL`, `CMD_*`, `MQTT_*`, `MONGOOSE_LOG_LEVEL`, `LITTLEFS_*`) |
@@ -295,6 +400,9 @@ Rules for the symbol names:
 - Use `depends on` for platform-specific options
 - Use `source` for mandatory components, `osource` for optional ones
 - Keep one `menu ... endmenu` block per component Kconfig file
+- Keep profile-level selection (platform, integration, lifecycle gates) in the
+  root `Kconfig`: those symbols compose components, so they must not live in a
+  component Kconfig file (that would make a lower layer reference a higher one)
 - Do not put example-specific options in component Kconfig files
 - Model a component's dependencies downwards only; a lower layer must never
   depend on a higher one
