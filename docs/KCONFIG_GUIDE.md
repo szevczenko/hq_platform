@@ -12,10 +12,23 @@ across all supported targets (POSIX, ESP32, Zephyr, STM32).
 
 ```
 Kconfig (root)
+├── platform choice: HQ_PLATFORM_{POSIX,ESP,STM32,NXP}
 ├── source "src/osal/Kconfig"
+├── source "src/hal/Kconfig"
+├── source "src/hq_storage/Kconfig"
+├── source "src/hq_app_services/Kconfig"
+├── source "src/hq_input/Kconfig"
+├── source "src/wifi/Kconfig"
+├── source "src/mongoose/Kconfig"
+├── source "src/hq_net/Kconfig"
+├── source "src/thingsboard/Kconfig"
 ├── source "src/cmd/Kconfig"
-└── source "src/mongoose/Kconfig"
+└── source "src/wifi_provisioning/Kconfig"
 ```
+
+The root `Kconfig` sources every component in `src/`. Each component owns
+exactly one `HQ_<COMPONENT>` enable symbol and models its build-time
+dependencies with `depends on` / `select`.
 
 ## How it works
 
@@ -40,7 +53,7 @@ Kconfig (root)
 | File | Purpose |
 |------|---------|
 | `Kconfig` | Root — platform selection + `source` statements |
-| `src/<component>/Kconfig` | Component-specific options |
+| `src/<component>/Kconfig` | Component enable symbol + component-specific options |
 | `defconfig/posix.defconfig` | Default values for POSIX builds |
 | `defconfig/esp.defconfig` | Default values for ESP32 builds |
 | `defconfig/zephyr.defconfig` | Placeholder for Zephyr builds |
@@ -172,15 +185,65 @@ cmake -B build_posix \
 The example's `CMakeLists.txt` passes these as `-DCONFIG_LAMP_*` defines.
 Source files use `#ifndef CONFIG_LAMP_*` for fallback defaults.
 
+## Component symbols
+
+Every component in `src/` exposes exactly one `HQ_<COMPONENT>` enable symbol.
+The symbol is defined in the component's own `Kconfig` and is sourced by the
+root `Kconfig`. The table below lists the current components, their symbol and
+the dependencies expressed in Kconfig (matching the CMake build graph).
+
+| Component | Symbol | Depends on | Default |
+|-----------|--------|------------|---------|
+| `src/osal` | `HQ_OSAL` | — | `y` |
+| `src/hal` | `HQ_HAL` | — | `y` |
+| `src/hq_storage` | `HQ_STORAGE` | `HQ_OSAL` | `y` |
+| `src/hq_app_services` | `HQ_APP_SERVICES` | `HQ_OSAL` | `y` |
+| `src/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |
+| `src/wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
+| `src/mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
+| `src/mongoose` (MQTT) | `HQ_MQTT` | `HQ_MONGOOSE` | `y` |
+| `src/hq_net` | `HQ_NET` | `HQ_OSAL`, `HQ_WIFI` | `y` |
+| `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_MQTT`, `HQ_APP_SERVICES` | `y` |
+| `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MONGOOSE`, `HQ_THINGSBOARD` | `y` |
+| `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI` | `n` |
+
+Defaults preserve the historical build: every component is enabled for the
+`posix`, `posix_minimal`, `posix_provisioning`, `esp` and `esp_provisioning`
+profiles, except `HQ_WIFI_PROVISIONING`, which is enabled explicitly by the
+`posix`, `posix_provisioning` and `esp_provisioning` defconfigs.
+
+Platform selection is a choice:
+
+| Symbol | Meaning | Default |
+|--------|---------|---------|
+| `HQ_PLATFORM_POSIX` | POSIX (Linux/Windows/macOS) | `y` |
+| `HQ_PLATFORM_ESP` | ESP32 (ESP-IDF) | `n` |
+| `HQ_PLATFORM_STM32` | STM32 (not implemented, `depends on BROKEN`) | `n` |
+| `HQ_PLATFORM_NXP` | NXP (not implemented, `depends on BROKEN`) | `n` |
+
 ## Naming conventions
 
 | Pattern | Usage |
 |---------|-------|
-| `CONFIG_HQ_PLATFORM_*` | Target platform selection |
-| `CONFIG_OSAL_*` | OSAL component options |
-| `CONFIG_CMD_*` | Command-line component options |
-| `CONFIG_MQTT_*` / `CONFIG_MONGOOSE_*` | Mongoose/MQTT options |
-| `CONFIG_<COMP>_ENABLE_<FEAT>` | Boolean feature enables |
+| `HQ_PLATFORM_*` | Target platform selection |
+| `HQ_<COMPONENT>` | Component enable symbol (one per component) |
+| `HQ_<COMPONENT>_<OPTION>` | Option that belongs to a component symbol namespace |
+| `<COMPONENT>_<OPTION>` | Legacy option prefix retained for existing components (`OSAL_LOG_LEVEL`, `CMD_*`, `MQTT_*`, `MONGOOSE_LOG_LEVEL`, `LITTLEFS_*`) |
+| `HQ_PLATFORM_*` in C | `CONFIG_` is added by the generator (`CONFIG_HQ_PLATFORM_ESP`) |
+| `HQ_<COMPONENT>` in C | `CONFIG_` is added by the generator (`CONFIG_HQ_WIFI`) |
+
+Rules for the symbol names:
+
+- The Kconfig symbol is written without the `CONFIG_` prefix; generated C
+  macros and CMake variables use `CONFIG_<SYMBOL>`.
+- Component enable symbols are always `HQ_` followed by the component name in
+  upper case, e.g. `HQ_WIFI_PROVISIONING`.
+- Sub-options of a component repeat the component enable symbol as their
+  prefix, e.g. `HQ_WIFI_PROVISIONING_HTTP_URL` (generated as
+  `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`).
+- New options must use the `HQ_<COMPONENT>_<OPTION>` form; the older
+  `<COMPONENT>_<OPTION>` prefixes listed above are kept for existing options.
+- Never reuse a component's enable symbol as the name of a sub-option.
 
 ## Rules
 
@@ -190,3 +253,7 @@ Source files use `#ifndef CONFIG_LAMP_*` for fallback defaults.
 - Use `source` for mandatory components, `osource` for optional ones
 - Keep one `menu ... endmenu` block per component Kconfig file
 - Do not put example-specific options in component Kconfig files
+- Model a component's dependencies downwards only; a lower layer must never
+  depend on a higher one
+- Every component enable symbol must appear in exactly one
+  `src/<component>/Kconfig` file and be sourced from the root `Kconfig`

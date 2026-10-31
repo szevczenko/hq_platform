@@ -1,5 +1,19 @@
 menu "Command Line"
 
+config HQ_CMD
+  bool "Command line interface"
+  default y
+  depends on HQ_OSAL
+  depends on HQ_WIFI
+  depends on HQ_MONGOOSE
+  depends on HQ_THINGSBOARD
+  help
+    Build the embedded command line interface and its diagnostic commands.
+    Today the command set is provided by the Wi-Fi, Mongoose and
+    ThingsBoard components, so all of them must be enabled.
+
+if HQ_CMD
+
 choice
   prompt "ESP32 CMD output interface"
   depends on HQ_PLATFORM_ESP
@@ -78,5 +92,7 @@ config CMD_ENABLE_AUTOCOMPLETE
 config CMD_INVITATION
   string "CLI invitation"
   default "hq> "
+
+endif
 
 endmenu

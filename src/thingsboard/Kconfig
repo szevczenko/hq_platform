@@ -1,0 +1,15 @@
+menu "ThingsBoard"
+
+config HQ_THINGSBOARD
+  bool "ThingsBoard integration"
+  default y
+  depends on HQ_OSAL
+  depends on HQ_MONGOOSE
+  depends on HQ_MQTT
+  depends on HQ_APP_SERVICES
+  help
+    Build the ThingsBoard client (telemetry, attributes, RPC, provisioning,
+    claim, firmware update and state sync). The integration requires the
+    MQTT client, Mongoose and the application services.
+
+endmenu

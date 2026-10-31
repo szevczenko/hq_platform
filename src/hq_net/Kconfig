@@ -1,0 +1,13 @@
+menu "Network"
+
+config HQ_NET
+  bool "Network service"
+  default y
+  depends on HQ_OSAL
+  depends on HQ_WIFI
+  help
+    Build the network service. Today the only backend is the Wi-Fi
+    management component, so the network service is available only when
+    HQ_WIFI is enabled.
+
+endmenu

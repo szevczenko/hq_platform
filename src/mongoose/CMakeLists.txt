@@ -11,7 +11,7 @@ file(GLOB MONGOOSE_COMMON_SOURCES
 # Wi-Fi HTTP provisioning feature. Per the implementation plan it is compiled
 # only when provisioning is enabled, so a provisioning-disabled image links
 # neither the DNS listener service nor its packet codec.
-if(NOT CONFIG_WIFI_HTTP_PROVISIONING)
+if(NOT CONFIG_HQ_WIFI_PROVISIONING)
   list(REMOVE_ITEM MONGOOSE_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/captive_dns_server.c
   )
@@ -39,7 +39,7 @@ endif()
 # ESP:    ESP-IDF components register their sources at configure time, so the
 #         assets are packed during configuration on the build host.
 # ---------------------------------------------------------------------------
-if(CONFIG_WIFI_HTTP_PROVISIONING)
+if(CONFIG_HQ_WIFI_PROVISIONING)
   # Components are also built by standalone ESP examples whose top-level
   # CMakeLists sets HQ_REPO_ROOT to the repository root; CMAKE_SOURCE_DIR may
   # point at the example directory in that case, so prefer HQ_REPO_ROOT.
@@ -56,7 +56,7 @@ if(CONFIG_WIFI_HTTP_PROVISIONING)
 endif()
 
 if(ESP_PLATFORM)
-  if(CONFIG_WIFI_HTTP_PROVISIONING)
+  if(CONFIG_HQ_WIFI_PROVISIONING)
     # ESP-IDF components are registered during CMake configure, so pack the
     # assets up-front and register the generated source with the component.
     file(MAKE_DIRECTORY "${MONGOOSE_PACKED_FS_DIR}")
@@ -117,7 +117,7 @@ else()
     PRIVATE MbedTLS::mbedtls
   )
 
-  if(CONFIG_WIFI_HTTP_PROVISIONING)
+  if(CONFIG_HQ_WIFI_PROVISIONING)
     # Build the vendored Mongoose pack utility as a host tool and wire up a
     # build-time custom command that regenerates packed_fs.c whenever a web
     # asset under src/wifi_provisioning/web/ changes.

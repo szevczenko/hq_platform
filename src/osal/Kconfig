@@ -1,5 +1,21 @@
 menu "OSAL"
 
+# Mongoose depends on OSAL (hard edge: HQ_MONGOOSE depends on HQ_OSAL). The
+# reverse edge (the current OTA implementation in OSAL links Mongoose) cannot
+# be expressed as a hard select/depends without forming a Kconfig cycle; it is
+# removed when the HTTP OTA code moves out of OSAL.
+config HQ_OSAL
+  bool "OSAL (operating system abstraction layer)"
+  default y
+  help
+    Build the OS abstraction layer: tasks, timers, mutexes, logging,
+    filesystem mounting and OTA slot handling.
+
+    OSAL is the foundational component of hq_platform; all higher layers
+    depend on it.
+
+if HQ_OSAL
+
 config OSAL_LOG_LEVEL
   int "OSAL log level"
   default 3
@@ -9,5 +25,7 @@ config OSAL_LOG_LEVEL
     1 = INFO
     2 = WARNING
     3 = ERROR
+
+endif
 
 endmenu

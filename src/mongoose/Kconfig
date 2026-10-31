@@ -1,5 +1,24 @@
 menu "Mongoose"
 
+config HQ_MONGOOSE
+  bool "Mongoose (HTTP, DNS, MQTT, TLS)"
+  default y
+  depends on HQ_OSAL
+  help
+    Build the Mongoose networking library and its hq_platform wrappers.
+    Mongoose requires OSAL.
+
+config HQ_MQTT
+  bool "MQTT client"
+  default y
+  depends on HQ_MONGOOSE
+  help
+    Build the MQTT client and configuration support. Today the MQTT
+    implementation lives in the Mongoose component, so enabling MQTT
+    requires Mongoose.
+
+if HQ_MQTT
+
 config MQTT_DEFAULT_ADDRESS
   string "MQTT default broker address"
   default "mqtt://192.168.1.169:1883"
@@ -42,6 +61,10 @@ config MQTT_DEFAULT_CLIENT_ID
   help
     Default MQTT client ID used when mqtt.json is not present.
 
+endif
+
+if HQ_MONGOOSE
+
 config MONGOOSE_LOG_LEVEL
   int "Mongoose log level"
   default 2
@@ -52,5 +75,7 @@ config MONGOOSE_LOG_LEVEL
     2 = MG_LL_INFO
     3 = MG_LL_DEBUG
     4 = MG_LL_VERBOSE
+
+endif
 
 endmenu

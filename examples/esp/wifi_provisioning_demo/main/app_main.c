@@ -206,15 +206,15 @@ static int demo_init_mongoose( void )
 static int demo_init_provisioning( void )
 {
   printf( "[demo] init 5/5: provisioning app (HTTP %s, DNS %s)...\n",
-          CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL,
-          CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL );
+          CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL,
+          CONFIG_HQ_WIFI_PROVISIONING_DNS_URL );
 
-  if ( !wifi_http_provisioning_set_http_url( CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL ) )
+  if ( !wifi_http_provisioning_set_http_url( CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL ) )
   {
     printf( "[demo] ERROR: cannot configure HTTP listen URL\n" );
     return -1;
   }
-  if ( !wifi_http_provisioning_set_dns_url( CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL ) )
+  if ( !wifi_http_provisioning_set_dns_url( CONFIG_HQ_WIFI_PROVISIONING_DNS_URL ) )
   {
     printf( "[demo] ERROR: cannot configure DNS listen URL\n" );
     return -1;
@@ -262,8 +262,8 @@ void app_main( void )
   printf( "===========================================================\n" );
   printf( "     Wi-Fi Provisioning Demo (ESP32)\n" );
   printf( "===========================================================\n" );
-  printf( "Portal:   %s/\n", CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL );
-  printf( "DNS:      %s\n", CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL );
+  printf( "Portal:   %s/\n", CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL );
+  printf( "DNS:      %s\n", CONFIG_HQ_WIFI_PROVISIONING_DNS_URL );
   printf( "Ownership order: OSAL -> storage -> Wi-Fi HAL -> Mongoose -> provisioning\n" );
   printf( "Automatic fallback: enabled (no saved credential => portal opens)\n" );
   printf( "\n" );

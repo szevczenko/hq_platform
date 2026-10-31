@@ -58,19 +58,19 @@
 #include "wifi_http_provisioning.h"
 #include "wifi_provisioning_controller.h"
 
-#ifdef CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK
+#ifdef CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK
 
 /* Default success grace period when the Kconfig option is not wired into the
  * build configuration (the portal then shuts down immediately on success). */
-#ifndef CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS
-#define CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS 0u
+#ifndef CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS
+#define CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS 0u
 #endif
 
 /* Default fallback budget (consecutive CONNECT_FAILED events before the portal
  * opens) when the Kconfig option is not wired into the build configuration.
  * 1 preserves the historical first-failure behavior. */
-#ifndef CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS
-#define CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS 1u
+#ifndef CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS
+#define CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS 1u
 #endif
 
 /* Private state --------------------------------------------------------- */
@@ -128,8 +128,8 @@ static wifi_controller_ctx_t s_ctx = {
 	WIFI_PROVISIONING_CONTROLLER_DISABLED, /* state */
 	false, /* enabled */
 	false, /* fallback_started */
-	CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS, /* grace_ms */
-	CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS, /* fallback_budget */
+	CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS, /* grace_ms */
+	CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS, /* fallback_budget */
 	0u, /* fallback_failures */
 	NULL, /* grace_timer */
 	false, /* grace_timer_ready */
@@ -1067,7 +1067,7 @@ bool wifi_provisioning_controller_init_with_config(
 	++s_ctx.session; /* New lifecycle generation. */
 	/* The configured default applies only until the first explicit override. */
 	if (!s_grace_override) {
-		s_ctx.grace_ms = CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS;
+		s_ctx.grace_ms = CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS;
 	}
 	/* Install the opt-in state-change hook from the init-time configuration.
    * A NULL config (and a NULL hook) disables notifications for this fresh
@@ -1081,13 +1081,13 @@ bool wifi_provisioning_controller_init_with_config(
 		s_ctx.notify_user_ctx = NULL;
 	}
 	/* Fallback budget: a per-device init-config override wins over the build
-   * default (Kconfig CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS). A fresh
+   * default (Kconfig CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS). A fresh
    * lifecycle always starts with a re-armed (zeroed) failure counter. */
 	if (config != NULL && config->fallback_budget_set) {
 		s_ctx.fallback_budget = config->fallback_budget;
 	} else {
 		s_ctx.fallback_budget =
-			CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS;
+			CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS;
 	}
 	s_ctx.fallback_failures = 0u;
 	s_ctx.state = WIFI_PROVISIONING_CONTROLLER_AWAITING_CONNECT;
@@ -1336,4 +1336,4 @@ bool wifi_provisioning_controller_test_wait_idle(uint32_t timeout_ms)
 }
 #endif /* WIFI_PROVISIONING_TEST_OBSERVABILITY */
 
-#endif /* CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK */
+#endif /* CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK */

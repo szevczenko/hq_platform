@@ -2,7 +2,7 @@
  * Wi-Fi provisioning automatic fallback controller - public API.
  *
  * Optional policy layer over wifi_http_provisioning. When compiled
- * (CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y) it starts the provisioning
+ * (CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y) it starts the provisioning
  * application automatically so a device can be set up without a prior
  * network credential:
  *   - immediately during init when no saved Wi-Fi credential exists,
@@ -14,7 +14,7 @@
  * The failure budget is a per-device policy knob: it counts consecutive
  * CONNECT_FAILED events observed while the controller is awaiting a connection
  * and opens the portal once the budget is met. It defaults to
- * CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS and can be overridden per
+ * CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS and can be overridden per
  * device at init time (wifi_provisioning_controller_config_t). The budget is
  * reset on any successful connect and re-armed when the controller returns to
  * AWAITING_CONNECT from ONLINE, so a parked product can retry the cycle.
@@ -163,7 +163,7 @@ typedef struct {
 	void *user_ctx;
 
 	/** When true, @p fallback_budget overrides the build-time Kconfig default
-   *  (@c CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS); when false (the
+   *  (@c CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS); when false (the
    *  default), the Kconfig value applies, so a product can set the policy
    *  entirely in its build configuration without code changes. Set this flag
    *  to install a per-device override. */
@@ -219,7 +219,7 @@ bool wifi_provisioning_controller_init(void);
  * The configuration may also carry a per-device fallback budget override
  * (@c wifi_provisioning_controller_config_t.fallback_budget with
  * @c fallback_budget_set set); when the budget is not set the build-time
- * @c CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS value applies.
+ * @c CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS value applies.
  *
  * @param[in] config Optional configuration; may be NULL, in which case this
  *                   function behaves exactly like

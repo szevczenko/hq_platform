@@ -29,7 +29,7 @@ set(EXTRA_COMPONENT_DIRS
 include(${HQ_REPO_ROOT}/cmake/configure.cmake)
 # Load the generated CMake configuration (CONFIG_* variables) immediately
 # after configure.cmake and before component discovery, so configuration-
-# dependent component logic (e.g. CONFIG_WIFI_HTTP_PROVISIONING and
+# dependent component logic (e.g. CONFIG_HQ_WIFI_PROVISIONING and
 # CONFIG_CMD_ESP_OUTPUT_UART) is evaluated exactly like the root build system
 # does.
 include(${HQ_CONFIG_CMAKE})

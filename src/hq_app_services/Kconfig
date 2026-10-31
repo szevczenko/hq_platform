@@ -1,0 +1,12 @@
+menu "Application services"
+
+config HQ_APP_SERVICES
+  bool "Application services"
+  default y
+  depends on HQ_OSAL
+  help
+    Build application services shared by integrations: JSON document
+    helpers, device information and the application lifecycle state
+    machine. Application services require OSAL.
+
+endmenu

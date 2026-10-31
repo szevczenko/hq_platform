@@ -71,7 +71,7 @@ in `defconfig/esp_provisioning.defconfig` and behaves as follows:
 | Credential submitted while portal up| Station connects; portal stays for the grace period |
 | Grace period expires                | Portal stops; STA-only transition (AP retired)     |
 
-The fallback budget (`CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS`) is the
+The fallback budget (`CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`) is the
 number of consecutive `CONNECT_FAILED` events the controller must observe
 while waiting for a saved-credential connection before it opens the portal.
 The demo keeps the historical value of 1 (the portal opens on the first
@@ -138,7 +138,7 @@ idf.py -p /dev/ttyUSB0 flash monitor
 ```
 
 The generated provisioning configuration is written to
-`build/config/hq_config.h`; verify `CONFIG_WIFI_HTTP_PROVISIONING` is defined
+`build/config/hq_config.h`; verify `CONFIG_HQ_WIFI_PROVISIONING` is defined
 after configuration.
 
 ## Erase-and-reprovision

@@ -1,0 +1,11 @@
+menu "Wi-Fi"
+
+config HQ_WIFI
+  bool "Wi-Fi management"
+  default y
+  depends on HQ_OSAL
+  help
+    Build the Wi-Fi management layer (connection state machine, credential
+    configuration and the platform Wi-Fi backend). Wi-Fi requires OSAL.
+
+endmenu

@@ -286,7 +286,7 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
   - `osal`: `CONFIG_OSAL_LOG_LEVEL`.
   - `cmd`: `CONFIG_CMD_ESP_OUTPUT_CONSOLE` / `CONFIG_CMD_ESP_OUTPUT_UART` (choice), `CONFIG_CMD_ESP_UART_NUM`, `CONFIG_CMD_ESP_UART_BAUDRATE`, `CONFIG_CMD_INPUT_TASK_STACK_SIZE`, `CONFIG_CMD_RX_BUFFER_SIZE`, `CONFIG_CMD_BUFFER_SIZE`, ...
   - `mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, ...
-  - `wifi_provisioning`: `CONFIG_WIFI_HTTP_PROVISIONING` and its sub-options (`CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK`, `CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL`, `CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL`, `CONFIG_WIFI_HTTP_PROVISIONING_DNS_TTL`, `CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_WIFI_HTTP_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
+  - `wifi_provisioning`: `CONFIG_HQ_WIFI_PROVISIONING` and its sub-options (`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK`, `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_TTL`, `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
 - These options are generated into `build/config/hq_config.h` by
   `cmake/configure.cmake` (which also emits `build/config/hq_config.cmake`).
   They are not ESP-IDF sdkconfig options.
@@ -342,7 +342,7 @@ include(${HQ_REPO_ROOT}/cmake/configure.cmake)
 # Load the generated CMake configuration (CONFIG_* variables). Required for
 # every consumer of the generated hq_platform configuration: the ESP component
 # CMakeLists.txt files branch on these variables (e.g.
-# CONFIG_WIFI_HTTP_PROVISIONING in src/mongoose and src/wifi_provisioning).
+# CONFIG_HQ_WIFI_PROVISIONING in src/mongoose and src/wifi_provisioning).
 include(${HQ_CONFIG_CMAKE})
 include(${HQ_REPO_ROOT}/cmake/esp.cmake)
 include(${HQ_REPO_ROOT}/cmake/modules.cmake)

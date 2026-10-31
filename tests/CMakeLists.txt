@@ -384,7 +384,7 @@ if(NOT ESP_PLATFORM)
   # The captive DNS responder is part of the Wi-Fi HTTP provisioning feature
   # and is compiled into the Mongoose library only when provisioning is
   # enabled, so its tests follow the same gate.
-  if(CONFIG_WIFI_HTTP_PROVISIONING)
+  if(CONFIG_HQ_WIFI_PROVISIONING)
   add_executable(captive_dns_server_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mongoose/captive_dns_server_test.c
   )
@@ -461,7 +461,7 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(captive_dns_server_loopback_tests PROPERTIES LABELS "unit;mongoose")
 
   message(STATUS "Tests: Building captive DNS server loopback test application (captive_dns_server_loopback_tests)")
-  endif() # CONFIG_WIFI_HTTP_PROVISIONING (captive DNS tests)
+  endif() # CONFIG_HQ_WIFI_PROVISIONING (captive DNS tests)
 
   # Shared paths for the Wi-Fi HTTP provisioning test targets.
   set(WIFI_PROVISIONING_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi_provisioning)
@@ -472,7 +472,7 @@ if(NOT ESP_PLATFORM)
   # Each integration-style target compiles the shared test fixture
   # so it installs its own unique temporary littlefs image and tears down in
   # reverse ownership order (provisioning -> Wi-Fi -> Mongoose -> filesystem).
-  if(CONFIG_WIFI_HTTP_PROVISIONING)
+  if(CONFIG_HQ_WIFI_PROVISIONING)
     add_executable(wifi_http_provisioning_tests
       ${WIFI_PROVISIONING_TEST_DIR}/wifi_http_provisioning_test.c
       ${WIFI_PROVISIONING_TEST_DIR}/wifi_provisioning_test_fixture.c
@@ -866,12 +866,12 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building Wi-Fi HTTP provisioning captive routing test application (wifi_http_provisioning_captive_tests)")
 
     # ---- Wi-Fi provisioning automatic fallback controller tests ----
-    # Built only when CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK is enabled
+    # Built only when CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK is enabled
     # (the controller source is compiled exclusively under that guard).
     # The controller is linked against lightweight mocks of the Wi-Fi
     # management and provisioning lifecycle APIs so the policy can be driven
     # deterministically by injecting typed events.
-    if(CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK)
+    if(CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK)
       add_executable(wifi_provisioning_controller_tests
         ${WIFI_PROVISIONING_TEST_DIR}/wifi_provisioning_controller_test.c
         ${WIFI_PROVISIONING_SRC_DIR}/wifi_provisioning_controller.c

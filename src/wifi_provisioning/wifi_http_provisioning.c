@@ -54,11 +54,11 @@
 
 /* Default listen URLs from Kconfig. Overridable at runtime per-listener so
  * that tests and POSIX simulations can bind non-privileged high ports. */
-#ifndef CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL
-#define CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL "http://0.0.0.0:80"
+#ifndef CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL
+#define CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL "http://0.0.0.0:80"
 #endif
-#ifndef CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL
-#define CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL "udp://0.0.0.0:53"
+#ifndef CONFIG_HQ_WIFI_PROVISIONING_DNS_URL
+#define CONFIG_HQ_WIFI_PROVISIONING_DNS_URL "udp://0.0.0.0:53"
 #endif
 
 /* Maximum length of a configured listen URL. */
@@ -75,8 +75,8 @@
 /* Upper bound (bytes) on the provisioning request body. Derived from Kconfig
  * with a safe default so the portal runs even when the option is not wired
  * into the POSIX test configuration. Larger payloads are rejected with 413. */
-#ifndef CONFIG_WIFI_HTTP_PROVISIONING_BODY_MAX
-#define CONFIG_WIFI_HTTP_PROVISIONING_BODY_MAX 1024u
+#ifndef CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX
+#define CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX 1024u
 #endif
 
 /* Reference AP address used as the default captive DNS A-record answer. */
@@ -641,7 +641,7 @@ static void prov_handle_credentials_request(struct mg_connection *nc,
 	}
 
 	/* 413: reject oversized request bodies before buffering them. */
-	if (body_size > CONFIG_WIFI_HTTP_PROVISIONING_BODY_MAX) {
+	if (body_size > CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX) {
 		mg_http_reply(nc, 413, s_json_headers, "%s", s_err_too_large);
 		return;
 	}
@@ -1170,13 +1170,13 @@ wifi_http_provisioning_start_status_t wifi_http_provisioning_start_ex(void)
 	/* Apply Kconfig defaults when no runtime override was provided. */
 	(void)osal_mutex_take(s_mutex);
 	if (!s_http_configured) {
-		strncpy(s_http_url, CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL,
+		strncpy(s_http_url, CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL,
 			sizeof(s_http_url) - 1);
 		s_http_url[sizeof(s_http_url) - 1] = '\0';
 		s_http_configured = true;
 	}
 	if (!s_dns_configured) {
-		strncpy(s_dns_url, CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL,
+		strncpy(s_dns_url, CONFIG_HQ_WIFI_PROVISIONING_DNS_URL,
 			sizeof(s_dns_url) - 1);
 		s_dns_url[sizeof(s_dns_url) - 1] = '\0';
 		s_dns_configured = true;

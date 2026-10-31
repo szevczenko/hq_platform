@@ -58,7 +58,7 @@ cmake --build build_baseline_posix_minimal -j 24
 ```
 
 Result: configure `0`, build `0`, **55** targets built, **0** compiler
-warnings. (`posix_minimal` disables `CONFIG_WIFI_HTTP_PROVISIONING`, so the
+warnings. (`posix_minimal` disables `CONFIG_HQ_WIFI_PROVISIONING`, so the
 provisioning-only targets are not built.)
 
 ### `posix_provisioning`

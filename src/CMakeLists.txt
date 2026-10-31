@@ -10,7 +10,7 @@ add_subdirectory(thingsboard)
 add_subdirectory(cmd)
 
 # Wi-Fi provisioning is an optional component: it is only compiled when
-# CONFIG_WIFI_HTTP_PROVISIONING is enabled.
-if(CONFIG_WIFI_HTTP_PROVISIONING)
+# CONFIG_HQ_WIFI_PROVISIONING is enabled.
+if(CONFIG_HQ_WIFI_PROVISIONING)
   add_subdirectory(wifi_provisioning)
 endif()

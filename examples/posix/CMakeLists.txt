@@ -595,7 +595,7 @@ set_target_properties(thingboard_tls_demo PROPERTIES
 # Serves the provisioning portal on http://127.0.0.1:8080 and the captive
 # DNS responder on udp://127.0.0.1:10053.
 # Only built when the optional provisioning component is enabled.
-if(CONFIG_WIFI_HTTP_PROVISIONING)
+if(CONFIG_HQ_WIFI_PROVISIONING)
   add_executable(wifi_provisioning_demo
     ${CMAKE_CURRENT_LIST_DIR}/../common/wifi_provisioning_demo.c
   )

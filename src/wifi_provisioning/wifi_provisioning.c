@@ -105,7 +105,7 @@ static void enqueue_event(wifi_provisioning_event_t event)
 	++s_ctx.event_count;
 }
 
-#ifdef CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK
+#ifdef CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK
 static wifi_provisioning_event_t
 translate_transition(wifi_provisioning_controller_state_t previous,
 		     wifi_provisioning_controller_state_t current)
@@ -180,7 +180,7 @@ static void announce_reachable(void)
 
 static void observe_wait_state(void)
 {
-#ifdef CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK
+#ifdef CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK
 	uint32_t now;
 	if (!wifi_http_provisioning_is_reachable() ||
 	    wifi_provisioning_controller_get_state() !=
@@ -219,7 +219,7 @@ wifi_provisioning_status_t wifi_provisioning_init(void)
 		atomic_store_explicit(&s_ctx.initialized, true,
 				      memory_order_release);
 		give_lock(&s_ctx.lock);
-#ifdef CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK
+#ifdef CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK
 		{
 			wifi_provisioning_controller_config_t config;
 			memset(&config, 0, sizeof(config));
@@ -260,7 +260,7 @@ wifi_provisioning_status_t wifi_provisioning_deinit(void)
 #endif
 			give_lock(&s_ctx.lock);
 		}
-#ifdef CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK
+#ifdef CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK
 		wifi_provisioning_controller_deinit();
 #endif
 	}
@@ -346,7 +346,7 @@ wifi_provisioning_status_t wifi_provisioning_stop(void)
 		give_lock(&s_ctx.operation_lock);
 		return WIFI_PROVISIONING_ERR_NOT_INITIALIZED;
 	}
-#ifdef CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK
+#ifdef CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK
 	controller_ok = wifi_provisioning_controller_stop();
 #endif
 	if (!controller_ok) {
