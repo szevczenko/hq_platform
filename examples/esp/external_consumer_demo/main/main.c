@@ -9,7 +9,9 @@
  *     REQUIRES declarations in main/CMakeLists.txt,
  *   - only public hq_platform headers are included, and
  *   - at least one existing public API is called from each of the
- *     osal, wifi and thingsboard components.
+ *     osal, wifi and integration components (the integration through the
+ *     integration-neutral hq_integration.h contract, implemented by the
+ *     ThingsBoard component selected in defconfig/esp.defconfig).
  *
  * The HAL is intentionally not consumed here: this fixture neither includes
  * nor calls any HAL public API, so it does not declare the HAL as a
@@ -27,10 +29,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hq_integration.h"
 #include "osal_log.h"
 #include "osal_task.h"
-#include "tb_client.h"
-#include "tb_telemetry.h"
 #include "wifi_managment.h"
 
 #ifndef DEMO_WIFI_SSID
@@ -69,32 +70,31 @@ static int demo_wifi(void)
     return 0;
 }
 
-static int demo_thingsboard(void)
+static int demo_integration(void)
 {
-    tb_client_t *client = NULL;
-    tb_client_config_t config;
+    hq_integration_config_t config;
+    hq_integration_status_t status;
 
     memset(&config, 0, sizeof(config));
-    snprintf(config.server_url, sizeof(config.server_url),
-             "mqtt://thingsboard.local:1883");
-    snprintf(config.access_token, sizeof(config.access_token),
-             "external-consumer-demo-token");
-    snprintf(config.device_name, sizeof(config.device_name),
-             "external_consumer_demo");
+    config.endpoint = "mqtt://thingsboard.local:1883";
+    config.integration_id = "external-consumer-demo";
+    config.credential = "external-consumer-demo-token";
+    config.device_name = "external_consumer_demo";
 
-    if (tb_client_init(&client, &config) != 0) {
-        osal_log_error("[demo] thingsboard: tb_client_init failed");
+    if (hq_integration_init(&config) != HQ_INTEGRATION_OK) {
+        osal_log_error("[demo] integration: hq_integration_init failed");
         return -1;
     }
 
-    if (tb_client_is_connected(client)) {
-        tb_telemetry_send_int(client, "demo_counter", 1);
+    if (hq_integration_status(&status) == HQ_INTEGRATION_OK &&
+        status.connection == HQ_INTEGRATION_CONNECTION_READY) {
+        (void)hq_integration_publish_state("{\"demo_counter\":1}");
     } else {
-        osal_log_info("[demo] thingsboard: not connected, skipping telemetry");
+        osal_log_info("[demo] integration: not connected, skipping state");
     }
 
-    tb_client_deinit(client);
-    osal_log_info("[demo] thingsboard OK");
+    hq_integration_deinit();
+    osal_log_info("[demo] integration OK");
     return 0;
 }
 
@@ -110,8 +110,8 @@ void app_main(void)
         osal_log_error("[demo] wifi demo failed");
         return;
     }
-    if (demo_thingsboard() != 0) {
-        osal_log_error("[demo] thingsboard demo failed");
+    if (demo_integration() != 0) {
+        osal_log_error("[demo] integration demo failed");
         return;
     }
 

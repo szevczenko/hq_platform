@@ -86,7 +86,9 @@ if(CONFIG_HQ_THINGSBOARD)
   list(APPEND CMD_COMMAND_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/commands/hq_cmd_tb.c
   )
-  list(APPEND CMD_DEPENDENCIES thingsboard)
+  # The command provider speaks the integration-neutral API (hq_integration);
+  # the selected integration component provides its implementation.
+  list(APPEND CMD_DEPENDENCIES thingsboard hq_integration)
 endif()
 
 if(CONFIG_CMD_ESP_OUTPUT_UART)

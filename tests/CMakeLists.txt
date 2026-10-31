@@ -1117,6 +1117,46 @@ if(NOT ESP_PLATFORM)
   set(TB_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard)
   set(TB_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/thingsboard)
 
+  # ---- ThingsBoard identity store tests ----
+  # The identity store belongs to the integration component; its tests live
+  # in tests/thingsboard so no tb_* header is included outside it. The suite
+  # compiles the identity store and its JSON document helper directly against
+  # the in-memory OSAL file double.
+  add_executable(tb_identity_tests
+    ${TB_TEST_DIR}/tb_identity_tests.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app_services/osal_file_mock.c
+    ${TB_SRC_DIR}/tb_identity.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_app_services/hq_json_doc.c
+    ${HQ_CJSON_SOURCES}
+  )
+
+  target_include_directories(tb_identity_tests
+    PRIVATE ${TB_SRC_DIR}/include
+    PRIVATE ${TB_TEST_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app_services
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_app_services/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+    PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+    PRIVATE ${HQ_CONFIG_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unity/src
+  )
+
+  target_compile_definitions(tb_identity_tests PRIVATE CONFIG_HQ_PLATFORM_POSIX)
+  target_compile_options(tb_identity_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+  set_source_files_properties(${HQ_CJSON_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-w")
+
+  target_link_libraries(tb_identity_tests
+    unity
+    pthread
+  )
+
+  add_test(NAME tb_identity_tests COMMAND tb_identity_tests)
+  set_tests_properties(tb_identity_tests PROPERTIES LABELS "unit;thingsboard")
+
+  message(STATUS "Tests: Building ThingsBoard identity test application (tb_identity_tests)")
+
   add_executable(tb_tests
     ${TB_TEST_DIR}/tb_tests.c
     ${TB_TEST_DIR}/tb_test_common.c
@@ -1126,6 +1166,7 @@ if(NOT ESP_PLATFORM)
     ${TB_TEST_DIR}/tb_tests_provision_claim_fwu.c
     ${TB_TEST_DIR}/tb_tests_enrollment.c
     ${TB_TEST_DIR}/tb_tests_state_sync.c
+    ${TB_TEST_DIR}/tb_tests_integration.c
     ${TB_TEST_DIR}/mqtt_app_mock.c
     # ThingsBoard module sources (linked against mock, not real mqtt_app)
     ${TB_SRC_DIR}/tb_client.c
@@ -1137,11 +1178,13 @@ if(NOT ESP_PLATFORM)
     ${TB_SRC_DIR}/tb_enrollment.c
     ${TB_SRC_DIR}/tb_claim.c
     ${TB_SRC_DIR}/tb_firmware_update.c
+    ${TB_SRC_DIR}/tb_integration.c
   )
 
   target_include_directories(tb_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}

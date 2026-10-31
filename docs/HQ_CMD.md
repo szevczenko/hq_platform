@@ -36,6 +36,13 @@ src/hq_cmd/
 The engine depends on the platform core (`osal`) only. It knows no product
 command and no module.
 
+The integration command provider (`commands/hq_cmd_tb.c`) speaks only the
+integration contract `hq_integration.h` (`init`, `publish_state`, `on_command`,
+`status`); it includes no `tb_*.h` header. The ThingsBoard component implements
+the contract, so the same provider follows the profile that selects another
+integration (Home Assistant, Node-RED) later. See
+`src/integrations/hq_integration/include/hq_integration.h`.
+
 ## Registration mechanism
 
 **Chosen mechanism: an explicit, configuration-gated provider table.**

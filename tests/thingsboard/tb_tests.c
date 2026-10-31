@@ -25,6 +25,7 @@ int main(void)
 	run_enrollment_tests();
 	run_fwu_tests();
 	run_state_sync_tests();
+	run_integration_tests();
 
 #ifndef ESP_PLATFORM
 	return UNITY_END();

@@ -1,0 +1,400 @@
+/**
+ *******************************************************************************
+ * @file    hq_integration.h
+ * @brief   Broker-facing integration interface (integrations layer)
+ *
+ * Contract between the application and the broker-facing integration built
+ * into the image. The integration is the only layer that speaks an
+ * integration-specific protocol (topic layout, discovery, RPC, desired-state
+ * sync); everything above it, and everything it talks to, uses the small
+ * transport-neutral API declared here.
+ *
+ * One integration per image
+ * -------------------------
+ * The profile selects exactly one integration with the Kconfig choice
+ * HQ_INTEGRATION (NONE | THINGSBOARD | HOMEASSISTANT | NODERED). The selected
+ * integration component (src/integrations/<name>) implements every function
+ * declared below and provides a single, process-wide integration instance.
+ * Components that are not selected are not part of the build, so the
+ * application never contains two implementations and never has to choose
+ * between them at run time. A profile with HQ_INTEGRATION_NONE contains no
+ * implementation at all: it also never calls this API.
+ *
+ * The interface surface
+ * ---------------------
+ *   - hq_integration_init():      validate the configuration, connect and,
+ *                                 when the integration owns one, start the
+ *                                 initial desired-state sync.
+ *   - hq_integration_publish_state(): publish the complete current state
+ *                                 document of the device.
+ *   - hq_integration_on_command(): register the callback that receives
+ *                                 commands from the integration.
+ *   - hq_integration_status():    query connection/readiness and counters.
+ *   - hq_integration_deinit():    stop the integration and release its
+ *                                 resources (symmetry for init; test and
+ *                                 reconfiguration use).
+ *
+ * How the operations map onto Home Assistant and Node-RED
+ * -------------------------------------------------------
+ * The interface is deliberately limited to what every broker integration
+ * needs. A new integration implements the functions and maps them as follows
+ * (a fully implemented component also publishes its discovery/metadata in
+ * init(), which needs no extra API):
+ *
+ * | Operation      | ThingsBoard                                | Home Assistant (MQTT discovery)                    | Node-RED bridge                          |
+ * |----------------|--------------------------------------------|----------------------------------------------------|------------------------------------------|
+ * | init           | server URL, access token, client id; MQTT  | broker URL, credentials, node id; MQTT connect     | broker URL, credentials, site/device id  |
+ * |                | connect; optional desired-state sync        | and discovery config publication                   | and topic namespace in `site_id`         |
+ * | publish_state  | device state document (telemetry/          | current state document, retained on the state      | current state document on the state      |
+ * |                | attributes; integration decides)            | topic (`hq/v1/<site>/<id>/state`)                  | topic (`hq/v1/<site>/<id>/state`)        |
+ * | on_command     | server-side RPC (`rpc/request/<id>`) and    | `hq/v1/<site>/<id>/cmd/<name>` subscription        | same command topic contract              |
+ * |                | shared-attribute updates                    |                                                    |                                          |
+ * | status         | MQTT state; READY once connected             | MQTT state; READY after discovery is published      | MQTT state; READY once connected        |
+ *
+ * The caller supplies a complete JSON object to publish_state() and receives
+ * a command name plus a JSON payload in the command callback. No integration
+ * specific header, topic or credential type crosses this boundary, which is
+ * what lets the profile swap ThingsBoard for Home Assistant or Node-RED
+ * without touching the application.
+ *
+ * Threading and lifetime
+ * ----------------------
+ * The API is called from the application context. Command callbacks run in
+ * the integration/transport context (the MQTT event loop for the broker
+ * integrations): they must not block, must not call back into this API and
+ * must copy everything they need before returning. The command payload and
+ * name are only valid for the duration of the callback. The response buffer
+ * passed to the callback is owned by the integration and is cleared before
+ * every call.
+ *
+ * @note Application code includes this header, never an integration-specific
+ *       header (`tb_*.h` belongs to the ThingsBoard component and its own
+ *       examples).
+ *******************************************************************************
+ */
+
+#ifndef HQ_INTEGRATION_H
+#define HQ_INTEGRATION_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Bounds                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/** Maximum length (without NUL) of a configuration string. */
+#define HQ_INTEGRATION_ENDPOINT_MAX_LEN 128u
+#define HQ_INTEGRATION_ID_MAX_LEN 64u
+#define HQ_INTEGRATION_CREDENTIAL_MAX_LEN 128u
+#define HQ_INTEGRATION_NAME_MAX_LEN 64u
+#define HQ_INTEGRATION_SITE_MAX_LEN 64u
+
+/** Recommended upper bound of one state document accepted by the adapters. */
+#define HQ_INTEGRATION_STATE_MAX_BYTES 4096u
+
+/** Maximum command name length (without NUL) delivered to the callback. */
+#define HQ_INTEGRATION_COMMAND_NAME_MAX_LEN 48u
+
+/** Size of the response buffer an adapter passes to the command callback. */
+#define HQ_INTEGRATION_RESPONSE_MAX_BYTES 256u
+
+/* ------------------------------------------------------------------------- */
+/* Result codes                                                              */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Result of an integration operation.
+ *
+ * Negative values are errors, #HQ_INTEGRATION_OK is success.
+ */
+typedef enum hq_integration_result {
+	HQ_INTEGRATION_OK = 0,
+	/** A required argument is NULL, empty or longer than its limit. */
+	HQ_INTEGRATION_ERR_INVALID_ARGUMENT = -1,
+	/** The integration has not been initialized. */
+	HQ_INTEGRATION_ERR_NOT_INITIALIZED = -2,
+	/** hq_integration_init() was called twice without a deinit. */
+	HQ_INTEGRATION_ERR_ALREADY_INITIALIZED = -3,
+	/** There is no transport to publish on (not connected yet). */
+	HQ_INTEGRATION_ERR_NOT_CONNECTED = -4,
+	/** The operation is not supported by the selected integration. */
+	HQ_INTEGRATION_ERR_UNSUPPORTED = -5,
+	/** The integration ran out of its own resources. */
+	HQ_INTEGRATION_ERR_NO_RESOURCE = -6,
+	/** The transport or the integration rejected the operation. */
+	HQ_INTEGRATION_ERR_TRANSPORT = -7
+} hq_integration_result_t;
+
+/* ------------------------------------------------------------------------- */
+/* Configuration                                                             */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Integration configuration passed to hq_integration_init().
+ *
+ * All strings are UTF-8, NUL-terminated and owned by the caller; the
+ * integration copies what it needs during init(), so the structure and its
+ * strings may be released as soon as init() returns. Optional fields are
+ * marked as such and may be NULL (or empty) when the integration does not
+ * need them.
+ */
+typedef struct hq_integration_config {
+	/**
+	 * Broker or server URI. Required.
+	 *
+	 * Examples: "mqtt://broker.local:1883" (Home Assistant, Node-RED),
+	 * "mqtts://thingsboard.local:8883" (ThingsBoard). The scheme selects
+	 * the transport security policy of the integration; the selected
+	 * integration validates it and reports
+	 * #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for a URI it cannot use.
+	 */
+	const char *endpoint;
+
+	/**
+	 * Identity of this device inside the integration. Required.
+	 *
+	 * ThingsBoard uses it as the MQTT client id; Home Assistant and
+	 * Node-RED use it as the `<device_id>` part of the `hq/v1/...` topic
+	 * namespace and as the discovery node id.
+	 */
+	const char *integration_id;
+
+	/**
+	 * Credential presented to the integration. Optional.
+	 *
+	 * ThingsBoard: the device access token. Home Assistant / Node-RED: the
+	 * MQTT password (the user name is the integration id unless the
+	 * integration documents otherwise). NULL or "" selects an
+	 * unauthenticated session.
+	 */
+	const char *credential;
+
+	/** Human-readable device name used in metadata/discovery. Optional. */
+	const char *device_name;
+
+	/**
+	 * Site namespace of the topic contract (`hq/v1/<site_id>/...`).
+	 * Optional; broker integrations that use the HQ topic contract default
+	 * to "default" when it is NULL or empty. Ignored by ThingsBoard.
+	 */
+	const char *site_id;
+
+	/**
+	 * MQTT keep-alive in seconds. Optional; 0 selects the integration
+	 * default (60 s), which is what every shipped adapter uses.
+	 */
+	uint16_t keepalive_sec;
+} hq_integration_config_t;
+
+/* ------------------------------------------------------------------------- */
+/* Commands                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief One command received from the integration.
+ *
+ * The structure and the strings it points at are valid only for the duration
+ * of the callback; copy what is needed.
+ */
+typedef struct hq_integration_command {
+	/**
+	 * Command/method name (NUL-terminated, bounded by
+	 * #HQ_INTEGRATION_COMMAND_NAME_MAX_LEN).
+	 *
+	 * ThingsBoard: the server-side RPC method. Home Assistant / Node-RED:
+	 * the `<name>` part of `hq/v1/<site>/<id>/cmd/<name>`.
+	 */
+	const char *name;
+
+	/**
+	 * JSON payload of the command (NUL-terminated object). Never NULL;
+	 * an empty command carries "{}".
+	 */
+	const char *payload_json;
+
+	/**
+	 * Correlation id of the command, or 0 when the integration has no
+	 * request/response correlation. ThingsBoard: the RPC request id, which
+	 * the adapter echoes in the RPC response topic.
+	 */
+	uint32_t request_id;
+} hq_integration_command_t;
+
+/**
+ * @brief Outcome of a command callback.
+ */
+typedef enum hq_integration_command_result {
+	/** The command is not handled; the integration sends no response. */
+	HQ_INTEGRATION_COMMAND_UNHANDLED = 0,
+	/** The command was executed; the response buffer is the result. */
+	HQ_INTEGRATION_COMMAND_ACCEPTED,
+	/** The command was rejected; the response buffer carries the reason. */
+	HQ_INTEGRATION_COMMAND_REJECTED
+} hq_integration_command_result_t;
+
+/**
+ * @brief Command handler registered with hq_integration_on_command().
+ *
+ * Runs in the integration/transport context: must not block and must not call
+ * back into this API. The response buffer has
+ * #HQ_INTEGRATION_RESPONSE_MAX_BYTES bytes and is cleared before the call.
+ * When the callback returns #HQ_INTEGRATION_COMMAND_ACCEPTED or
+ * #HQ_INTEGRATION_COMMAND_REJECTED, a non-empty response buffer is published
+ * as the JSON result of the command; an empty buffer selects the integration
+ * default ("{}" for accepted, an error object for rejected).
+ *
+ * @param[in]  command       The command being delivered (valid only now).
+ * @param[out] response_json Buffer for the JSON response (may stay empty).
+ * @param[in]  response_size Size of @p response_json.
+ * @param[in]  user_data     Pointer supplied to hq_integration_on_command().
+ *
+ * @return The command result.
+ */
+typedef hq_integration_command_result_t (*hq_integration_command_fn_t)(
+	const hq_integration_command_t *command, char *response_json,
+	size_t response_size, void *user_data);
+
+/* ------------------------------------------------------------------------- */
+/* Status                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Connection/readiness state of the integration.
+ */
+typedef enum hq_integration_connection {
+	/** Not initialized, or the integration is stopped. */
+	HQ_INTEGRATION_CONNECTION_OFFLINE = 0,
+	/** Initialized and connecting/reconnecting the transport. */
+	HQ_INTEGRATION_CONNECTION_CONNECTING,
+	/**
+	 * Transport up, initial desired-state synchronization in progress
+	 * (ThingsBoard). Integrations without a sync phase skip this state.
+	 */
+	HQ_INTEGRATION_CONNECTION_SYNCHRONIZING,
+	/**
+	 * Transport up and the integration is ready for state publication and
+	 * command delivery (a synchronization, when the integration has one,
+	 * has completed).
+	 */
+	HQ_INTEGRATION_CONNECTION_READY
+} hq_integration_connection_t;
+
+/**
+ * @brief Snapshot returned by hq_integration_status().
+ */
+typedef struct hq_integration_status {
+	/** Current connection/readiness state. */
+	hq_integration_connection_t connection;
+	/** Is the integration initialized (hq_integration_init() succeeded)? */
+	bool initialized;
+	/** Is a command handler registered? */
+	bool command_handler_set;
+	/** Last error reported by the integration; 0 when the last call succeeded. */
+	int32_t last_error;
+	/** State documents successfully published since init(). */
+	uint32_t published_states;
+	/** Commands delivered to the handler since init(). */
+	uint32_t received_commands;
+} hq_integration_status_t;
+
+/* ------------------------------------------------------------------------- */
+/* API                                                                       */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Initialize and start the selected integration.
+ *
+ * Validates @p config, copies it, opens the transport connection and, when
+ * the integration owns a desired-state sync, starts it. The call returns as
+ * soon as the connection has been requested; the transport may still be
+ * connecting. A command handler registered with hq_integration_on_command()
+ * is subscribed as soon as the transport becomes usable.
+ *
+ * @param[in] config Non-NULL configuration; @c endpoint and
+ *                   @c integration_id are required.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for a missing/too long field,
+ *         #HQ_INTEGRATION_ERR_ALREADY_INITIALIZED when already started,
+ *         #HQ_INTEGRATION_ERR_TRANSPORT when the transport rejected the
+ *         connection request.
+ */
+hq_integration_result_t
+hq_integration_init(const hq_integration_config_t *config);
+
+/**
+ * @brief Stop the integration and release its resources.
+ *
+ * Idempotent. Afterwards the state is #HQ_INTEGRATION_CONNECTION_OFFLINE and
+ * every other API call except hq_integration_status() and a fresh
+ * hq_integration_init() returns #HQ_INTEGRATION_ERR_NOT_INITIALIZED. A
+ * previously registered command handler is dropped.
+ */
+void hq_integration_deinit(void);
+
+/**
+ * @brief Publish the complete current state of the device.
+ *
+ * @p state_json is a NUL-terminated JSON object. The whole document is the
+ * state: the integration maps it to its own representation (ThingsBoard
+ * telemetry/attributes, Home Assistant retained state topic, Node-RED state
+ * topic). Publication requires a usable transport; an integration that
+ * buffers offline state documents may accept them, but the shipped adapters
+ * return #HQ_INTEGRATION_ERR_NOT_CONNECTED instead of losing data silently.
+ *
+ * @param[in] state_json JSON object; NULL is rejected. The adapter copies or
+ *                       publishes it synchronously.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for a NULL document,
+ *         #HQ_INTEGRATION_ERR_NOT_CONNECTED while the transport is down,
+ *         #HQ_INTEGRATION_ERR_TRANSPORT when the publication failed.
+ */
+hq_integration_result_t hq_integration_publish_state(const char *state_json);
+
+/**
+ * @brief Register (or remove) the command handler.
+ *
+ * Only one handler exists at a time; a second call replaces the previous one.
+ * Passing a NULL @p handler removes it and stops the command subscription, so
+ * the integration delivers no further commands.
+ *
+ * @param[in] handler   Command handler, or NULL to unregister.
+ * @param[in] user_data Opaque pointer passed back to @p handler.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_TRANSPORT when the command subscription could
+ *         not be established (the handler stays registered and the
+ *         subscription is retried on the next connection event).
+ */
+hq_integration_result_t
+hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
+
+/**
+ * @brief Query the current status.
+ *
+ * Safe to call before init() and after deinit(); in both cases the snapshot
+ * reports #HQ_INTEGRATION_CONNECTION_OFFLINE and initialized=false. The call
+ * never blocks and never changes the integration state.
+ *
+ * @param[out] out_status Non-NULL snapshot to fill.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT when @p out_status is NULL.
+ */
+hq_integration_result_t
+hq_integration_status(hq_integration_status_t *out_status);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HQ_INTEGRATION_H */

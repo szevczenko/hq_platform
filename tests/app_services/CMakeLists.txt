@@ -3,7 +3,6 @@ project(hq_app_services_tests LANGUAGES C)
 
 set(PLATFORM_ROOT ${CMAKE_CURRENT_LIST_DIR}/../..)
 set(APP_SERVICES_DIR ${PLATFORM_ROOT}/src/hq_app_services)
-set(TB_DIR ${PLATFORM_ROOT}/src/thingsboard)
 set(OSAL_DIR ${PLATFORM_ROOT}/src/osal)
 set(CJSON_DIR ${PLATFORM_ROOT}/third_party/cJSON)
 set(UNITY_DIR ${PLATFORM_ROOT}/tests/unity/src)
@@ -54,20 +53,21 @@ add_app_state_gate_test(hq_app_state_heartbeat_tests
 )
 endif() # CONFIG_HQ_APP_SERVICES
 
-# ---- Application services / ThingsBoard identity suite -----------------
+# ---- Application services suite ---------------------------------------
 #
-# This suite also covers the ThingsBoard identity store (tb_identity.c), so
-# it belongs to the ThingsBoard-dependent test surface and follows the
-# component's Kconfig gate (CONFIG_HQ_THINGSBOARD). Its state-machine tests
-# use the full network gate configuration.
-if(CONFIG_HQ_THINGSBOARD)
+# hq_app_services is a core component: its suite builds and runs in every
+# profile that enables the component, including the profiles without any
+# broker integration. The ThingsBoard identity store is not part of this
+# suite - it lives in the integration component and is covered by
+# tests/thingsboard/tb_identity_tests.c. Its state-machine tests use the full
+# network gate configuration.
+if(CONFIG_HQ_APP_SERVICES)
 add_executable(hq_app_services_tests
     app_services_test.c
     osal_file_mock.c
     osal_test_support.c
     ${APP_SERVICES_DIR}/hq_json_doc.c
     ${APP_SERVICES_DIR}/hq_device_info.c
-    ${TB_DIR}/tb_identity.c
     ${APP_SERVICES_DIR}/hq_app_state.c
     ${CJSON_DIR}/cJSON.c
     ${UNITY_DIR}/unity.c
@@ -78,7 +78,6 @@ target_include_directories(hq_app_services_tests PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/config
     ${APP_SERVICES_DIR}/include
-    ${TB_DIR}/include
     ${OSAL_DIR}/include
     ${OSAL_DIR}/posix
     ${CJSON_DIR}
@@ -101,5 +100,5 @@ enable_testing()
 add_test(NAME hq_app_services_tests COMMAND hq_app_services_tests)
 set_tests_properties(hq_app_services_tests PROPERTIES LABELS "unit;platform;app_services")
 else()
-  message(STATUS "Tests: hq_app_services_tests skipped (CONFIG_HQ_THINGSBOARD is disabled)")
+  message(STATUS "Tests: hq_app_services_tests skipped (CONFIG_HQ_APP_SERVICES is disabled)")
 endif()

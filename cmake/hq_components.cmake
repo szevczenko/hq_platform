@@ -215,6 +215,10 @@ hq_register_component(mongoose            DIR src/mongoose                      
 hq_register_component(hq_mqtt             DIR src/hq_mqtt                               SYMBOL HQ_MQTT)
 hq_register_component(hq_ota_http         DIR src/hq_ota_http                           SYMBOL HQ_OTA_HTTP)
 hq_register_component(hq_net              DIR src/hq_net                                SYMBOL HQ_NET)
+# Header-only contract of the integrations layer (hq_integration.h): the
+# selected integration implements it. It contains no code and is enabled in
+# every profile.
+hq_register_component(hq_integration      DIR src/integrations/hq_integration           SYMBOL HQ_INTEGRATION_API)
 hq_register_component(thingsboard         DIR src/thingsboard                           SYMBOL HQ_THINGSBOARD)
 hq_register_component(hq_cmd              DIR src/hq_cmd                                SYMBOL HQ_CMD)
 hq_register_component(wifi_provisioning   DIR src/wifi_provisioning                     SYMBOL HQ_WIFI_PROVISIONING)

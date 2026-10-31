@@ -39,5 +39,6 @@ void run_provision_claim_tests(void);
 void run_enrollment_tests(void);
 void run_fwu_tests(void);
 void run_state_sync_tests(void);
+void run_integration_tests(void);
 
 #endif

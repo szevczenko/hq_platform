@@ -226,15 +226,24 @@ component:
 | `hq_ota_http` | `src/hq_ota_http/include` | `hq_ota_http.h` |
 | `wifi`    | `src/wifi`              | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
 | `wifi_provisioning` | `src/wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
+| `hq_integration` | `src/integrations/hq_integration/include` | `hq_integration.h` (integration contract: init, publish_state, on_command, status) |
 | `thingsboard` | `src/thingsboard/include` | all `tb_*.h` (e.g. `tb_client.h`, `tb_telemetry.h`, `tb_attributes.h`, `tb_rpc.h`, `tb_provision.h`, `tb_claim.h`, `tb_firmware_update.h`) |
 
 Uses:
 
 ```c
-#include "osal_task.h"   /* OK: osal public header */
-#include "mongoose.h"    /* OK: mongoose public header */
-#include "tb_client.h"    /* OK: thingsboard public header */
+#include "osal_task.h"       /* OK: osal public header */
+#include "mongoose.h"        /* OK: mongoose public header */
+#include "hq_integration.h"  /* OK: integration contract (application code) */
 ```
+
+The `tb_*.h` headers belong to the ThingsBoard integration component and to
+its own examples (`examples/common/thingboard_*`, `examples/esp/thingboard_*`).
+Application code depends on the integration contract (`hq_integration.h`), not
+on a specific integration: the profile selects ThingsBoard, Home Assistant or
+Node-RED and the corresponding component implements the contract. A profile
+with `HQ_INTEGRATION_NONE` builds without any integration component and its
+`tb_*` headers.
 
 Inclusion rules:
 

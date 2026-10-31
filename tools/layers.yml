@@ -55,6 +55,7 @@ components:
   mongoose: connectivity
   hq_ota_http: connectivity
   # integrations
+  hq_integration: integrations
   thingsboard: integrations
   # tools
   hq_cmd: tools
