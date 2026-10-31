@@ -1,0 +1,394 @@
+# Contracts and code generation
+
+Status: implemented (`contracts/`, `tools/codegen/`). Related:
+`c4_model/documentation/03-protokoly-i-kontrakty.md` (protocol analysis and the
+topic namespace), `c4_model/documentation/04-hq-platform-repo-layout.md`
+(section 3: `contracts/` is the source of truth), `docs/MIGRATION_PLAN.md`
+(stage M4).
+
+## 1. Why contracts
+
+The firmware, the escape-room gateway, the screen controller and the
+broker-facing integrations must agree on names: entity identifiers, state field
+names, command names, topic templates. Writing those names twice - once in a
+document and once in C - guarantees that they diverge.
+
+`contracts/` is therefore the single source of truth and `tools/codegen/`
+generates the C side from it:
+
+```text
+contracts/devices/<id>.yaml      device model (entities, commands, parameters)
+        |
+        +--> tools/codegen/generate.py --> build/gen/hq_contract_<id>.h
+contracts/mqtt.asyncapi.yaml     topic and payload contract
+        |
+        +--> tools/codegen/generate.py --> build/gen/hq_mqtt_topics.h
+```
+
+Rules that follow from this:
+
+* **Generated files are never committed.** They are written to the build
+  directory (`build/gen` in the CMake build, `HQ_CODEGEN_OUT_DIR`). A generated
+  file in the tree is a file that can be edited by hand.
+* **A contract that does not validate is not generated.** Validation runs
+  before anything is written, so an invalid document produces no output at all.
+* **The contract is versioned, not the generated header.** A breaking change of
+  the format bumps `schema_version` of the documents; there is no
+  compatibility layer (the project has no products and no releases).
+
+## 2. Directory layout
+
+```text
+contracts/
+├─ devices/
+│  ├─ schema.json          JSON Schema (2020-12) of a device descriptor
+│  ├─ puzzle_rfid.yaml     escape-room RFID puzzle node
+│  └─ rgb_lamp.yaml        smart-home RGB lamp
+└─ mqtt.asyncapi.yaml      AsyncAPI 3.0 topic and payload contract
+
+tools/codegen/
+├─ contract.py             device descriptor: loading, validation, model
+├─ asyncapi.py             MQTT contract: loading, validation, topics
+├─ cheader.py              C header rendering
+├─ generate.py             CLI: contracts -> headers
+├─ validate.py             CLI: validate everything (CI gate)
+└─ README.md               short usage reference
+
+tests/tools/test_codegen.py   pytest suite (valid and invalid documents)
+examples/common/contract_demo.c   consumer of a generated header
+cmake/codegen.cmake               build-time generation helper
+```
+
+The CANopen object-dictionary mapping of the same entities, commands and
+parameters is added later by `hq_platform-can-tasks.md` TASK-103, which extends
+the device schema with a `canopen` section and the generator with the
+object-dictionary sources. It is deliberately not part of the format yet.
+
+## 3. Device contract
+
+One file per device: `contracts/devices/<id>.yaml`. The file name **must** equal
+`device.id`; the generator rejects a mismatch because the identifier is the
+prefix of every generated C symbol.
+
+```yaml
+schema_version: 1
+
+device:
+  id: puzzle_rfid            # identifier, equals the file name
+  name: RFID puzzle node     # human readable name
+  description: ...           # optional, one sentence
+  profile: puzzle_node       # optional, defconfig/<profile>.defconfig
+
+entities: [...]              # at least one
+commands: [...]
+parameters: [...]
+```
+
+### 3.1 Entities
+
+An entity is one addressable part of the device model: a puzzle, a lock, a
+sensor, an actuator, a screen or a controller.
+
+```yaml
+entities:
+  - id: puzzle
+    name: RFID puzzle
+    kind: puzzle             # puzzle | lock | sensor | actuator | screen | controller
+    description: ...         # optional
+    state:                   # named state fields, in document order
+      - id: state
+        type: enum
+        values: [init, armed, active, solved, fault]
+      - id: attempts
+        type: uint
+    events:                  # event identifiers the entity can emit
+      - state_changed
+      - solved
+```
+
+### 3.2 Commands
+
+A command is published on `hq/v1/<site_id>/<device_id>/cmd/<id>`; the
+identifier of the command is the `<name>` of the topic. Its parameters are the
+members of the `params` object of the command payload.
+
+```yaml
+commands:
+  - id: solve
+    description: Solve the puzzle on behalf of the game controller.
+    params:
+      - id: reason
+        type: enum
+        values: [player, gm_override, timeout, failsafe]
+        default: gm_override
+        required: true
+```
+
+### 3.3 Parameters
+
+Configuration parameters of the device (timeouts, limits, installed hardware).
+They are validated by the application against the contract - the generated
+header carries the default value and the allowed range.
+
+```yaml
+parameters:
+  - id: timeout_ms
+    type: uint
+    unit: ms
+    default: 60000
+    min: 1000
+    max: 600000
+    description: Time from heartbeat loss to the fail-safe unlock request.
+```
+
+### 3.4 Value fields
+
+State fields, command parameters and configuration parameters share one
+definition:
+
+| Member | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | Identifier: `[a-z][a-z0-9_]*`, unique per entity / command / document |
+| `type` | yes | `bool`, `uint`, `int`, `float`, `string` or `enum` |
+| `description` | no | One sentence, copied into the metadata skeleton |
+| `unit` | no | Unit of a numeric value (`ms`, `percent`, ...) |
+| `values` | enum only | Allowed values, in declaration order; required for `enum`, forbidden otherwise |
+| `default` | no | Default value; its type must match `type` and it must lie inside `min`/`max` |
+| `min`, `max` | no | Inclusive range of a numeric value; forbidden for `bool`, `string` and `enum` |
+| `required` | command parameters only | The parameter must be present in the command payload |
+
+### 3.5 Validation rules
+
+`tools/codegen/contract.py` enforces, in this order:
+
+1. the document is valid YAML and not empty;
+2. the document matches `contracts/devices/schema.json` (shape, required
+   members, value domains, unknown members rejected - a new section such as
+   `canopen` must be added to the schema first);
+3. the semantic rules the schema cannot express:
+   * `device.id` equals the file name;
+   * entity, command, parameter, state field and event identifiers are unique
+     in their scope;
+   * a `default` matches the declared type and lies inside `min`/`max`;
+   * `min` is not greater than `max`;
+   * `values` holds no duplicates;
+   * `required` is only used on command parameters.
+
+All findings of a document are reported in one error, not only the first one.
+
+## 4. MQTT contract
+
+`contracts/mqtt.asyncapi.yaml` is an AsyncAPI 3.0 document. It describes the
+topic namespace of `03-protokoly-i-kontrakty.md` section 5 and the JSON payloads
+of the messages.
+
+### 4.1 Channels
+
+Every channel has an `address` (the topic template), the `parameters` the
+address uses, a `messages` mapping and two hq extensions:
+
+| Extension | Meaning |
+| --- | --- |
+| `x-hq-qos` | QoS of the channel: `0`, `1` or `2` |
+| `x-hq-retained` | `true` when the broker keeps the last message of the channel |
+
+```yaml
+channels:
+  device_state:
+    address: 'hq/v1/{site_id}/{device_id}/state'
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      state:
+        $ref: '#/components/messages/state'
+```
+
+Operations name the direction from the point of view of the platform:
+`publish_*` is a message the platform sends, `subscribe_*` a message it
+consumes. The screen topics are produced by `screen-ctrl` (a separate project),
+so the gateway subscribes to their state, event and availability.
+
+### 4.2 Topic namespace
+
+| Channel | Address | QoS | Retained |
+| --- | --- | --- | --- |
+| `device_availability` | `hq/v1/{site_id}/{device_id}/availability` | 1 | yes |
+| `device_meta` | `hq/v1/{site_id}/{device_id}/meta` | 1 | yes |
+| `device_state` | `hq/v1/{site_id}/{device_id}/state` | 1 | yes |
+| `device_event` | `hq/v1/{site_id}/{device_id}/event` | 1 | no |
+| `device_command` | `hq/v1/{site_id}/{device_id}/cmd/{name}` | 1 | no |
+| `device_command_result` | `hq/v1/{site_id}/{device_id}/cmd/{name}/res` | 1 | no |
+| `device_health` | `hq/v1/{site_id}/{device_id}/health` | 0 | no |
+| `game_heartbeat` | `hq/v1/{site_id}/{room_id}/gm/heartbeat` | 0 | no |
+| `puzzle_state` | `hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/state` | 1 | yes |
+| `puzzle_event` | `hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/event` | 1 | no |
+| `puzzle_command` | `hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/cmd/{name}` | 1 | no |
+| `screen_command` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/cmd/{name}` | 1 | no |
+| `screen_state` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/state` | 1 | yes |
+| `screen_event` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/event` | 1 | no |
+| `screen_availability` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/availability` | 1 | yes |
+
+The eight device and game-controller topics are the **core set of contract v1**:
+`tools/codegen/asyncapi.py` (`REQUIRED_ADDRESSES`) fails the validation when one
+of them disappears, so a consumer cannot lose a topic silently.
+
+### 4.3 Payload conventions
+
+Every payload is JSON and carries:
+
+| Member | Meaning |
+| --- | --- |
+| `v` | Schema version of the payload; `1` in this contract |
+| `ts` | Milliseconds since the Unix epoch |
+| `seq`, `event_id` | Event payloads: monotonic sequence number and event identity for de-duplication |
+| `command_id`, `corr_id`, `expires_at` | Command payloads: idempotency key, correlation identifier, expiry |
+| `corr_id`, `ok`, `code`, `error` | Command results: the correlation identifier of the request and the outcome |
+
+Commands are idempotent (QoS1 may deliver a duplicate), never retained, and a
+command that arrives after `expires_at` is rejected. State, meta, availability
+and the puzzle/screen state are retained; events and commands are not.
+
+### 4.4 Validation rules
+
+`tools/codegen/asyncapi.py` checks:
+
+1. `asyncapi` is a 3.x version string, `info.title` and `info.version` exist;
+2. every channel has an address inside `hq/v1/`, a valid `x-hq-qos` and a
+   boolean `x-hq-retained`;
+3. every placeholder of an address is declared in the channel `parameters`, and
+   every declared parameter is used by the address;
+4. every `$ref` points at an existing message, parameter or channel;
+5. every channel is used by at least one operation, and every operation has an
+   `action` of `send` or `receive`;
+6. the core topic set of contract v1 is present.
+
+## 5. Code generation
+
+### 5.1 Command line
+
+```bash
+# one device, default MQTT contract (contracts/mqtt.asyncapi.yaml)
+python tools/codegen/generate.py contracts/devices/puzzle_rfid.yaml --out build/gen
+
+# several devices at once; the topic header is written once
+python tools/codegen/generate.py contracts/devices/*.yaml --out build/gen
+
+# validate only (no output) - the CI schema gate
+python tools/codegen/validate.py
+```
+
+Both commands exit with status 1 and print `error: ...` on stderr when a
+contract is invalid; `generate.py` writes nothing in that case.
+
+### 5.2 Generated files
+
+`hq_mqtt_topics.h` (from the AsyncAPI contract):
+
+| Symbol | Meaning |
+| --- | --- |
+| `HQ_MQTT_TOPIC_VERSION`, `HQ_MQTT_TOPIC_PREFIX` | Contract version and the `hq/v1/` namespace |
+| `HQ_MQTT_TOPIC_COUNT` | Number of topics |
+| `HQ_MQTT_TOPIC_<CHANNEL>` | Topic template of one channel, e.g. `HQ_MQTT_TOPIC_DEVICE_STATE` |
+| `hq_mqtt_topic_meta_t`, `hq_mqtt_topic_table()` | Table of name, template, QoS and retention |
+
+`hq_contract_<id>.h` (from one device descriptor, includes the topic header):
+
+| Symbol | Meaning |
+| --- | --- |
+| `HQ_CONTRACT_<ID>_SCHEMA_VERSION`, `_ID`, `_NAME`, `_DESCRIPTION`, `_PROFILE` | Contract identity |
+| `HQ_CONTRACT_<ID>_VALUE_*`, `hq_contract_<id>_value_type_t` | Value types of the format |
+| `HQ_CONTRACT_<ID>_KIND_*`, `hq_contract_<id>_entity_kind_t` | Entity kinds |
+| `HQ_CONTRACT_<ID>_ENTITY_<ENTITY>`, `hq_contract_<id>_entity_t` | Entity identifiers |
+| `HQ_CONTRACT_<ID>_ENTITY_<ENTITY>_{ID,NAME,KIND,STATE_COUNT,EVENT_COUNT}` | Entity constants |
+| `HQ_CONTRACT_<ID>_STATE_<ENTITY>_<FIELD>`, `hq_contract_<id>_state_t` | State field identifiers |
+| `HQ_CONTRACT_<ID>_STATE_<ENTITY>_<FIELD>_{ID,ENTITY,TYPE,UNIT,VALUES,VALUE_COUNT}` | State field constants |
+| `HQ_CONTRACT_<ID>_CMD_<COMMAND>`, `hq_contract_<id>_command_t` | Command identifiers |
+| `HQ_CONTRACT_<ID>_CMD_<COMMAND>_{ID,PARAM_COUNT}` | Command constants |
+| `HQ_CONTRACT_<ID>_CMD_<COMMAND>_PARAM_<PARAM>_*` | Command parameter constants |
+| `HQ_CONTRACT_<ID>_PARAM_<PARAM>`, `hq_contract_<id>_parameter_t` | Parameter identifiers |
+| `HQ_CONTRACT_<ID>_PARAM_<PARAM>_{ID,TYPE,UNIT,VALUES,VALUE_COUNT,DEFAULT,MIN,MAX}` | Parameter constants |
+| `hq_contract_<id>_{entity,state,event,command,parameter}_meta_t` | Metadata skeleton |
+| `hq_contract_<id>_meta_t`, `hq_contract_<id>_meta()` | Device metadata and its accessor |
+| `hq_contract_<id>_value_type_name()` | Printable name of a value type |
+
+The `<ENTITY>`, `<FIELD>`, `<COMMAND>` and `<PARAM>` fragments are the
+identifiers of the contract, upper-cased. Enum values are emitted as a
+`|`-separated `_VALUES` string plus a `_VALUE_COUNT`; an enum `default` becomes
+`_DEFAULT_NAME` (the value) and `_DEFAULT_INDEX` (its position in `values`),
+while every other type emits a `_DEFAULT` literal of its C type (`60000u`,
+`true`, `"text"`).
+
+Every symbol is prefixed with the contract identifier and the headers are
+self-contained C99, so two generated headers can be included by the same
+translation unit. The metadata skeleton is what a transport turns into the
+`meta` payload and what a configuration loader validates the stored parameters
+against; it contains the tables (`entities`, `state`, `events`, `commands`,
+`parameters`) and the `static inline` accessor that returns them.
+
+### 5.3 Build integration
+
+`cmake/codegen.cmake` adds the generation rule to a CMake target:
+
+```cmake
+include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
+hq_codegen_require_python()
+hq_codegen_contract_header(
+  ${HQ_DEVICE_CONTRACTS_DIR}/puzzle_rfid.yaml
+  HQ_CONTRACT_PUZZLE_RFID_HEADER
+)
+
+add_executable(contract_demo demo.c ${HQ_CONTRACT_PUZZLE_RFID_HEADER})
+target_include_directories(contract_demo PRIVATE ${HQ_CODEGEN_OUT_DIR})
+```
+
+* the header is listed as a source of the target, so it is generated before the
+  compiler runs and a change of the contract (or of the generator) triggers a
+  regeneration;
+* `hq_codegen_require_python()` fails at **configure** time when the tooling
+  interpreter cannot import `yaml` or `jsonschema`, with the command that fixes
+  it - a missing dependency never turns into a build error of an unrelated
+  target;
+* the output directory is `HQ_CODEGEN_OUT_DIR` (`<build>/gen` by default).
+
+`examples/common/contract_demo.c` is the reference consumer: it includes the
+generated header, prints the metadata and seeds `hq_device_info_t` from the
+generated identifiers. It is built by the standard POSIX build
+(`-DHQ_BUILD_EXAMPLES=ON`) and proves that the generated header compiles.
+
+## 6. Validation in CI
+
+| Gate | Command | Covers |
+| --- | --- | --- |
+| Contracts job (`build.yml`) | `python3 tools/codegen/validate.py` | every device descriptor and the MQTT contract |
+| Contracts job (`build.yml`) | `python3 tools/codegen/generate.py contracts/devices/*.yaml --out build/gen` | the documented generator invocation |
+| Unit tests (`tools_tests`) | `pytest tests/tools` | generator and validator behavior, valid and invalid documents |
+| POSIX build | `contract_demo` target | the generated header compiles in an example |
+
+The pytest suite (`tests/tools/test_codegen.py`) covers the accepted documents
+(the contracts of the repository) and one failing case per documented rule -
+schema violations, duplicate identifiers, typed default values, ranges, the
+file-name convention, the topic structure - plus the compile-and-run check of
+the generated header.
+
+## 7. Extending the format
+
+1. **New member of a device descriptor** (for example the `canopen` section of
+   TASK-103): add it to `contracts/devices/schema.json`, extend
+   `tools/codegen/contract.py` (model plus semantic checks) and
+   `tools/codegen/cheader.py` (rendering), and add tests. The schema rejects
+   unknown members on purpose, so a document cannot carry a section the
+   generator ignores.
+2. **New topic**: add a channel with `x-hq-qos`, `x-hq-retained`, its
+   parameters and messages, add the operation that uses it, and regenerate.
+   The topic identifier appears in `hq_mqtt_topics.h` automatically.
+3. **New device**: add `contracts/devices/<id>.yaml`; the file name is the
+   contract identifier and the generated header name.
+4. **Breaking change of a format**: bump `schema_version` (device descriptor)
+   or the AsyncAPI `info.version` (topics). There is no migration path: the
+   project has no products yet, and a stale document must fail validation
+   instead of being silently accepted.

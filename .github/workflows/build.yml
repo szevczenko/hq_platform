@@ -31,6 +31,39 @@ jobs:
       - name: Check component dependencies
         run: python3 tools/check_deps.py --strict
 
+  contracts:
+    name: Contracts (schema validation + codegen)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-hq
+
+      - name: Install test tooling
+        run: pip install pytest
+
+      # Schema gate: every device descriptor is validated against
+      # contracts/devices/schema.json plus the semantic rules of
+      # tools/codegen/contract.py, and the MQTT contract against the structure
+      # rules of tools/codegen/asyncapi.py (topic namespace, QoS, retention and
+      # the core topic set of contract v1). See docs/CONTRACTS.md.
+      - name: Validate contracts
+        run: python3 tools/codegen/validate.py
+
+      # The documented generator invocation: the headers land in the build
+      # directory and are never committed to the repository.
+      - name: Generate headers into the build directory
+        run: python3 tools/codegen/generate.py contracts/devices/*.yaml --out build/gen
+
+      - name: Code generator tests
+        run: python3 -m pytest tests/tools -q
+
   core-only-profile:
     name: Core-only profile build + core tests
     runs-on: ubuntu-latest

@@ -156,6 +156,12 @@ endif()
 # src/connectivity/hq_net/CMakeLists.txt).
 set(ENV{HQ_CONFIG_CMAKE} "${HQ_CONFIG_CMAKE}")
 
+# Interpreter of the repository Python tooling. It is exported so that later
+# stages (contract code generation, see cmake/codegen.cmake) reuse the very
+# interpreter that generated the configuration instead of resolving their own.
+set(HQ_PYTHON_EXECUTABLE "${_hq_python}" CACHE FILEPATH
+    "Python interpreter used by the repository tooling (Kconfig, codegen)")
+
 # Clean up local variables
 unset(_hq_python)
 unset(_genconfig_result)

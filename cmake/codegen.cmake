@@ -1,0 +1,107 @@
+#
+# codegen.cmake - contract code generation
+#
+# contracts/ is the source of truth for the device model and the MQTT topic
+# namespace:
+#
+#   contracts/devices/<id>.yaml     one device: entities, commands, parameters
+#   contracts/devices/schema.json   JSON Schema of a device descriptor
+#   contracts/mqtt.asyncapi.yaml    AsyncAPI 3 topic and payload contract
+#
+# tools/codegen/generate.py turns them into C headers with the entity and topic
+# identifiers and a metadata skeleton. The headers are generated into the build
+# directory (HQ_CODEGEN_OUT_DIR, <build>/gen by default) and never into the
+# repository: a generated file in the tree is a file that can be edited by hand
+# and drift away from the contract.
+#
+# Usage:
+#
+#   include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
+#   hq_codegen_require_python()
+#   hq_codegen_contract_header(${HQ_REPO_ROOT}/contracts/devices/puzzle_rfid.yaml HQ_CONTRACT_HEADER)
+#
+#   add_executable(demo demo.c ${HQ_CONTRACT_HEADER})
+#   target_include_directories(demo PRIVATE ${HQ_CODEGEN_OUT_DIR})
+#
+# The generated header is listed as a source of the target, so the generator
+# runs before the compiler and a contract change triggers a regeneration.
+
+set(HQ_CODEGEN_OUT_DIR "${CMAKE_BINARY_DIR}/gen" CACHE PATH
+    "Directory for the headers generated from contracts/")
+
+set(HQ_CONTRACTS_DIR "${HQ_REPO_ROOT}/contracts")
+set(HQ_DEVICE_CONTRACTS_DIR "${HQ_CONTRACTS_DIR}/devices")
+set(HQ_MQTT_CONTRACT "${HQ_CONTRACTS_DIR}/mqtt.asyncapi.yaml")
+set(HQ_DEVICE_SCHEMA "${HQ_DEVICE_CONTRACTS_DIR}/schema.json")
+
+set(HQ_CODEGEN_TOOL_DIR "${HQ_REPO_ROOT}/tools/codegen")
+# Every module of the generator is a dependency of the generated header: an
+# edit to the renderer regenerates the header exactly like an edit to the
+# contract does.
+set(HQ_CODEGEN_SOURCES
+  "${HQ_CODEGEN_TOOL_DIR}/generate.py"
+  "${HQ_CODEGEN_TOOL_DIR}/contract.py"
+  "${HQ_CODEGEN_TOOL_DIR}/asyncapi.py"
+  "${HQ_CODEGEN_TOOL_DIR}/cheader.py"
+)
+
+# hq_codegen_require_python()
+#
+# Fails at configure time when the tooling interpreter cannot import the modules
+# the generator needs (PyYAML for the contracts, jsonschema for the schema
+# validation). A missing dependency must surface as a configuration error with
+# the command that fixes it, never as a build failure of a target that happens
+# to be built first.
+function(hq_codegen_require_python)
+  if(NOT DEFINED HQ_PYTHON_EXECUTABLE OR HQ_PYTHON_EXECUTABLE STREQUAL "")
+    message(FATAL_ERROR
+      "HQ_PYTHON_EXECUTABLE is not set. Include cmake/configure.cmake before "
+      "cmake/codegen.cmake.")
+  endif()
+
+  foreach(_hq_module IN ITEMS yaml jsonschema)
+    execute_process(
+      COMMAND "${HQ_PYTHON_EXECUTABLE}" -c "import ${_hq_module}"
+      RESULT_VARIABLE _hq_codegen_import_result
+      OUTPUT_QUIET
+      ERROR_QUIET
+    )
+    if(NOT _hq_codegen_import_result EQUAL 0)
+      message(FATAL_ERROR
+        "The Python interpreter '${HQ_PYTHON_EXECUTABLE}' cannot import "
+        "'${_hq_module}', which tools/codegen needs to validate the contracts "
+        "in ${HQ_CONTRACTS_DIR}.\n"
+        "Install the tooling dependencies with:\n"
+        "  ${HQ_PYTHON_EXECUTABLE} -m pip install pyyaml jsonschema")
+    endif()
+  endforeach()
+  unset(_hq_module)
+  unset(_hq_codegen_import_result)
+endfunction()
+
+# hq_codegen_contract_header(<device.yaml> <output variable>)
+#
+# Adds a build-time rule that generates the C header of one device contract and
+# returns its path in <output variable>. The header name follows the contract
+# identifier (contracts/devices/<id>.yaml -> hq_contract_<id>.h), which the
+# generator enforces.
+function(hq_codegen_contract_header device output)
+  get_filename_component(_hq_device "${device}" ABSOLUTE)
+  get_filename_component(_hq_id "${_hq_device}" NAME_WE)
+  set(_hq_header "${HQ_CODEGEN_OUT_DIR}/hq_contract_${_hq_id}.h")
+
+  add_custom_command(
+    OUTPUT "${_hq_header}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${HQ_CODEGEN_OUT_DIR}"
+    COMMAND "${HQ_PYTHON_EXECUTABLE}" "${HQ_CODEGEN_TOOL_DIR}/generate.py"
+            "${_hq_device}"
+            --out "${HQ_CODEGEN_OUT_DIR}"
+            --asyncapi "${HQ_MQTT_CONTRACT}"
+    DEPENDS "${_hq_device}" "${HQ_MQTT_CONTRACT}" "${HQ_DEVICE_SCHEMA}"
+            ${HQ_CODEGEN_SOURCES}
+    COMMENT "Generating contract header hq_contract_${_hq_id}.h"
+    VERBATIM
+  )
+
+  set(${output} "${_hq_header}" PARENT_SCOPE)
+endfunction()

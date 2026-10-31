@@ -5,6 +5,9 @@
 # disabled in the configuration is not built at all. The component list itself
 # lives in cmake/hq_components.cmake; only the symbol names appear here.
 
+# Contract code generation (contracts/ -> C headers in the build directory).
+include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
+
 if(CONFIG_HQ_OSAL)
 add_executable(osal_demo
   ${CMAKE_CURRENT_LIST_DIR}/../common/osal_demo.c
@@ -46,6 +49,43 @@ set_target_properties(cmd_demo PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
 )
 endif() # CONFIG_HQ_CMD
+
+# -- contract_demo example --
+# The demo compiles the header generated from a device contract: the contract is
+# the source of truth for the entity identifiers, the MQTT topic identifiers and
+# the metadata skeleton, and the header is generated into the build directory by
+# tools/codegen/generate.py at build time (cmake/codegen.cmake). It is gated on
+# hq_app_services because the generated metadata seeds the device information
+# document of that component.
+if(CONFIG_HQ_APP_SERVICES)
+hq_codegen_require_python()
+hq_codegen_contract_header(
+  ${HQ_DEVICE_CONTRACTS_DIR}/puzzle_rfid.yaml
+  HQ_CONTRACT_PUZZLE_RFID_HEADER
+)
+
+add_executable(contract_demo
+  ${CMAKE_CURRENT_LIST_DIR}/../common/contract_demo.c
+  ${HQ_CONTRACT_PUZZLE_RFID_HEADER}
+)
+
+target_include_directories(contract_demo
+  PRIVATE ${HQ_CODEGEN_OUT_DIR}
+  PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/hq_app_services/include
+  PRIVATE ${HQ_CONFIG_DIR}
+)
+
+target_compile_options(contract_demo PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+target_link_libraries(contract_demo
+  hq_app_services
+  pthread
+)
+
+set_target_properties(contract_demo PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples
+)
+endif() # CONFIG_HQ_APP_SERVICES
 
 if(CONFIG_HQ_APP_SERVICES AND CONFIG_HQ_NET)
 add_executable(iot_device_template

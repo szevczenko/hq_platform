@@ -5,6 +5,8 @@ requires-python = ">=3.10"
 dependencies = [
     "kconfiglib",
     "pyyaml",
+    # Schema validation of the device contracts (tools/codegen, CI gate).
+    "jsonschema",
 ]
 
 # Test-only tooling for tools/ (dependency checker); not needed for a build.

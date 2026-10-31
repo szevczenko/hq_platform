@@ -1334,36 +1334,52 @@ if(NOT ESP_PLATFORM)
   message(STATUS "Tests: Building ThingsBoard TLS integration test (tb_tls_integration_tests)")
   endif() # CONFIG_HQ_THINGSBOARD
 
-  # ---- Python tooling tests (tools/check_deps.py) ----
-  # The dependency checker only needs the standard library and PyYAML; its
-  # pytest suite lives in tests/tools.  It is registered as a unit test only
-  # when the host interpreter also provides pytest, so a machine without
-  # pytest still configures and builds the C test suites.
+  # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
+  # The tooling needs the standard library, PyYAML and jsonschema (all declared
+  # in pyproject.toml) plus pytest for the suites themselves. The interpreter is
+  # probed in the same order as the configuration generator: the configured
+  # PYTHON, the first python3 in PATH, and finally the repository virtualenv.
+  # The test is registered only when one of them can import pytest, so a machine
+  # without pytest still configures and builds the C test suites.
+  set(_hq_tools_python_candidates "")
   if(DEFINED PYTHON AND NOT PYTHON STREQUAL "")
-    set(_hq_tools_python "${PYTHON}")
-  else()
-    find_program(_hq_tools_python NAMES python3 python)
+    list(APPEND _hq_tools_python_candidates "${PYTHON}")
   endif()
-  set(_hq_pytest_available FALSE)
-  if(_hq_tools_python)
+  find_program(_hq_path_python NAMES python3 python)
+  if(_hq_path_python)
+    list(APPEND _hq_tools_python_candidates "${_hq_path_python}")
+  endif()
+  if(EXISTS "${HQ_REPO_ROOT}/.venv/bin/python")
+    list(APPEND _hq_tools_python_candidates "${HQ_REPO_ROOT}/.venv/bin/python")
+  endif()
+
+  set(_hq_tools_python "")
+  foreach(_hq_candidate IN LISTS _hq_tools_python_candidates)
     execute_process(
-      COMMAND ${_hq_tools_python} -c "import pytest, yaml"
+      COMMAND "${_hq_candidate}" -c "import pytest, yaml, jsonschema"
       RESULT_VARIABLE _hq_pytest_available
       OUTPUT_QUIET
       ERROR_QUIET
     )
-  endif()
-  if(_hq_pytest_available EQUAL 0)
+    if(_hq_pytest_available EQUAL 0)
+      set(_hq_tools_python "${_hq_candidate}")
+      break()
+    endif()
+  endforeach()
+
+  if(_hq_tools_python)
     add_test(
-      NAME check_deps_tests
+      NAME tools_tests
       COMMAND ${_hq_tools_python} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/tools -q
     )
-    set_tests_properties(check_deps_tests PROPERTIES LABELS "unit;tools")
-    message(STATUS "Tests: Registering dependency checker tests (check_deps_tests)")
+    set_tests_properties(tools_tests PROPERTIES LABELS "unit;tools")
+    message(STATUS "Tests: Registering Python tooling tests (tools_tests) with ${_hq_tools_python}")
   else()
-    message(STATUS "Tests: pytest not available, skipping check_deps_tests")
+    message(STATUS "Tests: pytest not available, skipping the Python tooling tests")
   endif()
+  unset(_hq_tools_python_candidates)
   unset(_hq_tools_python)
+  unset(_hq_candidate)
   unset(_hq_pytest_available)
 
 else()

@@ -95,8 +95,11 @@ them; no component lives there yet.
 | `src/tools/hq_cmd` | `hq_cmd` | tools | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
 | `cmake/hq_components.cmake` | — | — | Single registry of components (name -> directory -> Kconfig symbol) and the source of `EXTRA_COMPONENT_DIRS` |
 | `cmake/configure.cmake` | — | — | Generates `hq_config.h` / `hq_config.cmake` from Kconfig + defconfig |
+| `cmake/codegen.cmake` | — | — | Build-time contract code generation (`contracts/` -> headers in the build directory) |
 | `cmake/esp.cmake`, `cmake/modules.cmake` | — | — | ESP platform flags and vendored-library paths |
 | `tools/layers.yml`, `tools/check_deps.py` | — | — | Layer matrix and the dependency checker (`--strict` in CI) |
+| `tools/codegen/` | — | — | Contract validator and C header generator (see [docs/CONTRACTS.md](docs/CONTRACTS.md)) |
+| `contracts/devices/*.yaml`, `contracts/mqtt.asyncapi.yaml` | — | — | Source of truth for the device model (entities, commands, parameters) and the MQTT topic contract (see [docs/CONTRACTS.md](docs/CONTRACTS.md)) |
 | `defconfig/*.defconfig` | — | — | hq_platform configuration presets (profiles) |
 | `third_party/` | — | — | vendored submodules (littlefs, mongoose, embedded-cli, cJSON, mbedtls) |
 

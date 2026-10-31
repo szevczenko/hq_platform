@@ -1,0 +1,75 @@
+# Device contract: smart-home RGB lamp.
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/devices/schema.json.
+# MQTT topics and payloads: contracts/mqtt.asyncapi.yaml.
+#
+# A second descriptor, deliberately small: it shows the same format applied to a
+# device that is not an escape-room puzzle and that has no events of its own.
+
+schema_version: 1
+
+device:
+  id: rgb_lamp
+  name: RGB lamp
+  description: Smart-home lamp with power, brightness and colour.
+  profile: smart_home_wifi
+
+entities:
+  - id: light
+    name: Light
+    kind: actuator
+    description: The lamp itself.
+    state:
+      - id: power
+        type: bool
+        description: True when the lamp is on.
+      - id: brightness
+        type: uint
+        unit: percent
+        min: 0
+        max: 100
+        description: Brightness in percent.
+      - id: color
+        type: string
+        description: Colour as #rrggbb.
+    events:
+      - state_changed
+
+commands:
+  - id: set_power
+    description: Switch the lamp on or off.
+    params:
+      - id: power
+        type: bool
+        required: true
+  - id: set_brightness
+    description: Set the brightness in percent.
+    params:
+      - id: brightness
+        type: uint
+        unit: percent
+        min: 0
+        max: 100
+        required: true
+  - id: set_color
+    description: Set the colour as #rrggbb.
+    params:
+      - id: color
+        type: string
+        required: true
+
+parameters:
+  - id: default_brightness
+    type: uint
+    unit: percent
+    default: 80
+    min: 0
+    max: 100
+    description: Brightness applied when the lamp is switched on.
+  - id: transition_ms
+    type: uint
+    unit: ms
+    default: 250
+    min: 0
+    max: 10000
+    description: Fade time of a brightness or colour change.
