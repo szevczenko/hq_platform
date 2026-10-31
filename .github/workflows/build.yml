@@ -9,6 +9,59 @@ on:
   workflow_dispatch:
 
 jobs:
+  dependency-graph:
+    name: Dependency graph (check_deps.py --strict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-hq
+
+      # Blocking mode: a dependency cycle, an #include of a component that is
+      # not declared as a dependency, or a dependency the layer matrix
+      # (tools/layers.yml) forbids fails the job. The matrix describes the
+      # target state of the migration (docs/MIGRATION_PLAN.md, M2 exit
+      # criterion: zero violations).
+      - name: Check component dependencies
+        run: python3 tools/check_deps.py --strict
+
+  core-only-profile:
+    name: Core-only profile build + core tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-hq
+
+      # The reference "core only" image: osal, hq_storage, hq_app_services,
+      # hq_hal, hq_input and hq_cmd, no connectivity stack at all. It must
+      # build and pass its unit tests (which are exactly the core test set,
+      # because the profile enables no other component).
+      - name: Configure
+        run: |
+          cmake -B build_core_only \
+            -DHQ_DEFCONFIG=defconfig/posix_core_only.defconfig \
+            -DHQ_BUILD_TESTS=ON \
+            -DHQ_BUILD_EXAMPLES=ON
+
+      - name: Build
+        run: cmake --build build_core_only --parallel
+
+      - name: Run core unit tests (CTest)
+        run: ctest --test-dir build_core_only -L unit --output-on-failure
+
   posix-build-and-unit-tests:
     name: POSIX build + ctest
     runs-on: ubuntu-latest

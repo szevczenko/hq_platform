@@ -1,18 +1,37 @@
-# POSIX core-only profile: the core platform plus the diagnostic CLI.
+# POSIX core-only profile: the platform core plus the diagnostic CLI.
 #
-# No connectivity stack at all: no Wi-Fi component, no Mongoose, no network
-# service, no MQTT client and no broker integration (HQ_INTEGRATION_NONE). The
-# image contains the platform core (OSAL, HAL, storage, application services,
-# input) together with the hq_cmd diagnostic tool.
+# The smallest complete image of the platform and the reference for the
+# downward-only dependency direction (docs/MIGRATION_PLAN.md, M2 exit
+# criterion): exactly the six core components are built -
 #
-# The profile is the reference for the "core only" build of hq_cmd: because no
-# module is enabled, the CLI carries the core commands (hello, fs) and nothing
-# else — the wifi/mqtt/tb commands are neither compiled nor registered. It is
-# the counterpart of defconfig/posix_no_net.defconfig, which is the same core
-# platform without the diagnostic tool (a production-like image).
+#   osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
+#
+# and nothing else. No connectivity stack at all: no Wi-Fi component, no
+# Mongoose, no network service, no MQTT client and no broker integration
+# (HQ_INTEGRATION_NONE). The only other component the configuration enables is
+# the header-only hq_integration contract (HQ_INTEGRATION_API, a non-prompt
+# symbol): it publishes hq_integration.h and adds neither code nor a dependency
+# to the image.
+#
+# Because no module is enabled, the CLI carries the core commands (hello, fs)
+# and nothing else — the wifi/mqtt/tb commands are neither compiled nor
+# registered. defconfig/posix_no_net.defconfig is the same core platform
+# without the diagnostic tool (a production-like image).
+#
+# Built and tested by scripts/check_profiles.sh, which also runs the core unit
+# tests (osal, hal, app_services, platform) for this profile.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n
+
+# --- the platform core -----------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_INPUT=y
+
+# --- the diagnostic CLI ----------------------------------------------------
 CONFIG_HQ_CMD=y
 CONFIG_CMD_INPUT_TASK_STACK_SIZE=65536
 CONFIG_CMD_INPUT_TASK_PRIORITY=5

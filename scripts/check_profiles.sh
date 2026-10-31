@@ -13,6 +13,13 @@
 #        * ESP profiles need ESP-IDF: they are built with the root ESP-IDF
 #          project when IDF_PATH is exported and skipped (never reported as
 #          passed) otherwise.
+#        * The *_core_only profiles additionally run their unit tests
+#          (`ctest -L unit`): they are the reference images of the M2 exit
+#          criterion (core only, no connectivity), and a green build alone does
+#          not prove that the core components still work without the network
+#          stack. Every other test of those trees belongs to a component that
+#          the profile does not build, so the selection is exactly the core
+#          test set.
 #
 #   2. Negative: every defconfig in tests/config_negative/ must FAIL the
 #      configuration step, and the error output must contain every token
@@ -24,7 +31,12 @@
 #      MQTT, a lifecycle gate without the component it waits for); see
 #      tests/config_negative/README.md.
 #
-# The validation itself lives in scripts/validate_config.py, which
+# Before either group, the dependency graph is checked with
+# `tools/check_deps.py --strict` (see below): the layer matrix in
+# tools/layers.yml is the target state of the migration, so the dependency
+# direction is a gate of its own and not an outcome of the build.
+#
+# The configuration validation itself lives in scripts/validate_config.py, which
 # cmake/configure.cmake runs before the configuration is generated, and in the
 # per-component CMakeLists.txt checks: an inconsistent configuration fails at
 # configure time with a message naming the cause, never at link time.
@@ -37,10 +49,13 @@
 #   IDF_PATH               — ESP-IDF location; ESP profiles are built only when set
 #   IDF_TARGET             — ESP chip for the ESP profile builds (default: esp32)
 #   HQ_PROFILE_BUILD_DIR   — build directory root (default: <repo>/build_profiles)
-#   PYTHON / HQ_PYTHON     — interpreter used for the Kconfig tooling
+#   PYTHON / HQ_PYTHON     — interpreter used for the Kconfig tooling and
+#                            tools/check_deps.py (it needs kconfiglib and PyYAML,
+#                            both declared in pyproject.toml)
 #
-# Exit status: 0 when every profile builds and every negative test is rejected,
-# 1 otherwise. Logs stay in the build directory of each profile.
+# Exit status: 0 when the dependency graph is clean, every profile builds (and
+# the *_core_only profiles pass their unit tests) and every negative test is
+# rejected, 1 otherwise. Logs stay in the build directory of each profile.
 
 set -u
 
@@ -131,7 +146,56 @@ build_dir_for() {
   printf '%s/%s\n' "$BUILD_ROOT" "$(basename "$defconfig" .defconfig)"
 }
 
+# --- dependency architecture check -----------------------------------------
+
+# tools/check_deps.py reads the declared dependencies (REQUIRES /
+# PRIV_REQUIRES, target_link_libraries) and the #include directives of every
+# component and compares the resulting graph with the layer matrix in
+# tools/layers.yml. It runs in --strict mode, i.e. in blocking mode: a cycle,
+# an #include of a component that is not declared as a dependency, or a
+# dependency the matrix forbids (a lower layer including a higher one) fails
+# the gate.
+#
+# The matrix describes the target state of the migration, so this is the check
+# that keeps the dependency direction downward-only regardless of which
+# profile is built - M2 exit criterion of docs/MIGRATION_PLAN.md: "zero
+# cycles, zero matrix violations, zero #include outside REQUIRES".
+check_dependency_graph() {
+  local log="${BUILD_ROOT}/check_deps.log"
+  printf 'Dependency graph (tools/check_deps.py --strict):\n'
+  mkdir -p "$BUILD_ROOT"
+
+  if "$HQ_PYTHON" "${PROJECT_DIR}/tools/check_deps.py" --strict >"$log" 2>&1; then
+    ok "no cycles, no undeclared includes, no layer violations"
+  else
+    failed "dependency violations (tools/check_deps.py --strict)"
+    show_log "$log"
+  fi
+}
+
 # --- positive checks -------------------------------------------------------
+
+# The *_core_only profiles are the reference "core only" images: they must not
+# only build, they must also run the unit tests of the components they ship
+# (osal, hal, app_services, platform). A profile that enables no other
+# component has no other tests, so `ctest -L unit` on that build tree is
+# exactly the core test set.
+run_core_tests() {
+  local defconfig=$1 build_dir=$2
+  local log="${build_dir}.log"
+
+  case "$(basename "$defconfig")" in
+    *_core_only.defconfig) ;;
+    *) return 0 ;;
+  esac
+
+  if ctest --test-dir "$build_dir" -L unit --output-on-failure >>"$log" 2>&1; then
+    ok "core tests $(basename "$defconfig")"
+  else
+    failed "core tests $(basename "$defconfig")"
+    show_log "$log"
+  fi
+}
 
 build_posix_profile() {
   local defconfig=$1
@@ -160,6 +224,7 @@ build_posix_profile() {
   fi
 
   ok "posix profile $(basename "$defconfig")"
+  run_core_tests "$defconfig" "$build_dir"
 }
 
 build_esp_profile() {
@@ -275,6 +340,7 @@ printf '  build root: %s\n' "$BUILD_ROOT"
 printf '  python:     %s\n' "$HQ_PYTHON"
 printf '  esp-idf:    %s\n' "${IDF_PATH:-<not set - ESP profiles skipped>}"
 
+check_dependency_graph
 check_profiles
 check_negative_configs
 

@@ -6,23 +6,33 @@ This directory contains automated build scripts for the HQ Platform project.
 
 ### check_profiles.sh
 
-**Purpose:** Configuration gate — every profile must build and every forbidden
-combination must be rejected.
+**Purpose:** Configuration gate — the dependency graph must be clean, every
+profile must build, the core-only profiles must pass their tests and every
+forbidden combination must be rejected.
 
 ```bash
 bash scripts/check_profiles.sh
 IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP profiles
 ```
 
+- Runs `tools/check_deps.py --strict`: a dependency cycle, an `#include` of a
+  component that is not declared as a dependency, or a dependency the layer
+  matrix in `tools/layers.yml` forbids fails the gate (blocking mode, zero
+  violations required — M2 exit criterion of `docs/MIGRATION_PLAN.md`).
 - Builds every defconfig in `defconfig/`: POSIX profiles with the host
   toolchain, ESP profiles with ESP-IDF only when `IDF_PATH` is set (otherwise
   they are reported as skipped, never as passed).
+- Runs the unit tests (`ctest -L unit`) of the `*_core_only` profiles after
+  their build — the core platform with no connectivity stack is the reference
+  image of the M2 exit criterion, and its test tree is exactly the core test
+  set.
 - Runs every defconfig in `tests/config_negative/` through the CMake configure
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).
 - Build artefacts and logs stay in `build_profiles/` (git-ignored).
 - Environment: `IDF_PATH`, `IDF_TARGET` (default `esp32`),
-  `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON`.
+  `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON` (the interpreter needs
+  `kconfiglib` and `pyyaml`, both declared in `pyproject.toml`).
 
 ### validate_config.py
 
