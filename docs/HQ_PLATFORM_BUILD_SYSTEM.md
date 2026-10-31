@@ -382,8 +382,11 @@ time.
 
 ### 15.3 Verification
 
-POSIX: configure a defconfig with `# CONFIG_HQ_THINGSBOARD is not set` and
-`# CONFIG_HQ_WIFI_PROVISIONING is not set`, then compare the target lists:
+POSIX: configure a defconfig with `CONFIG_HQ_INTEGRATION_NONE=y` (the
+`HQ_INTEGRATION` choice disables the ThingsBoard component) and
+`# CONFIG_HQ_WIFI_PROVISIONING is not set`, then compare the target lists.
+`HQ_CMD` still depends on `HQ_THINGSBOARD`, so the CLI targets disappear as
+well until M2 removes that dependency:
 
 ```bash
 cmake -B build_notb -DHQ_DEFCONFIG=<that defconfig> -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON

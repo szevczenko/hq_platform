@@ -10,4 +10,15 @@ config HQ_NET
     management component, so the network service is available only when
     HQ_WIFI is enabled.
 
+config HQ_NET_WIFI
+  bool "Wi-Fi network backend"
+  default y
+  depends on HQ_NET
+  help
+    Provide the network service in front of the Wi-Fi management component.
+    Every consumer of IP connectivity (HQ_MQTT, HQ_WIFI_PROVISIONING)
+    requires this backend; disabling it describes a device without a
+    network, and a consumer left enabled without it is a configuration
+    error.
+
 endmenu

@@ -1,0 +1,9 @@
+# The MQTT client runs over the network service; without HQ_NET there is no
+# transport to publish on.
+#
+# expect: CONFIG_HQ_MQTT=y
+# expect: CONFIG_HQ_NET=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_NET is not set
+CONFIG_HQ_MQTT=y

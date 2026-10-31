@@ -34,6 +34,55 @@ endchoice
 
 endmenu
 
+menu "Integrations"
+
+# Exactly one integration per image: the integration owns the broker-facing
+# protocol (topic layout, discovery, RPC) and the lifecycle gates, so two of
+# them cannot share a build. The choice is the Kconfig-level guarantee; a
+# defconfig that requests two options fails in scripts/validate_config.py.
+#
+# Every option depends on HQ_MQTT: an integration without a messaging
+# transport is a configuration error, not a build without telemetry.
+
+choice HQ_INTEGRATION
+
+  prompt "Integration"
+  default HQ_INTEGRATION_THINGSBOARD
+  help
+    Broker-facing integration built into this image. One at a time.
+
+config HQ_INTEGRATION_NONE
+  bool "None"
+  help
+    No integration: the image contains the platform components only (no
+    broker connection, no integration lifecycle).
+
+config HQ_INTEGRATION_THINGSBOARD
+  bool "ThingsBoard"
+  depends on HQ_MQTT
+  help
+    ThingsBoard telemetry, attributes, RPC, claim, provisioning and firmware
+    update (component src/thingsboard, symbol HQ_THINGSBOARD).
+
+config HQ_INTEGRATION_HOMEASSISTANT
+  bool "Home Assistant (MQTT discovery)"
+  depends on HQ_MQTT
+  help
+    Home Assistant MQTT discovery. The hq_homeassistant component is added in
+    a later migration stage; the option is defined now so that the
+    integration choice is complete and validated.
+
+config HQ_INTEGRATION_NODERED
+  bool "Node-RED bridge"
+  depends on HQ_MQTT
+  help
+    Node-RED bridge. Like Home Assistant, the component follows in a later
+    migration stage; the option reserves the integration slot.
+
+endchoice
+
+endmenu
+
 source "src/osal/Kconfig"
 source "src/hal/Kconfig"
 source "src/hq_storage/Kconfig"

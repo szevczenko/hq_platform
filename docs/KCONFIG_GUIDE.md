@@ -201,11 +201,12 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |
 | `src/wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
 | `src/mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
-| `src/mongoose` (MQTT) | `HQ_MQTT` | `HQ_MONGOOSE` | `y` |
+| `src/mongoose` (MQTT) | `HQ_MQTT` | `HQ_MONGOOSE`, `HQ_NET` | `y` |
 | `src/hq_net` | `HQ_NET` | `HQ_OSAL`, `HQ_WIFI` | `y` |
-| `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_MQTT`, `HQ_APP_SERVICES` | `y` |
+| `src/hq_net` (backend) | `HQ_NET_WIFI` | `HQ_NET` | `y` |
+| `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
 | `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MONGOOSE`, `HQ_THINGSBOARD` | `y` |
-| `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI` | `n` |
+| `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET_WIFI` | `n` |
 
 Defaults preserve the historical build: every component is enabled for the
 `posix`, `posix_minimal`, `posix_provisioning`, `esp` and `esp_provisioning`
@@ -220,6 +221,48 @@ Platform selection is a choice:
 | `HQ_PLATFORM_ESP` | ESP32 (ESP-IDF) | `n` |
 | `HQ_PLATFORM_STM32` | STM32 (not implemented, `depends on BROKEN`) | `n` |
 | `HQ_PLATFORM_NXP` | NXP (not implemented, `depends on BROKEN`) | `n` |
+
+Integration selection is a choice — exactly one integration per image, and
+every option requires the MQTT client:
+
+| Symbol | Meaning | Default |
+|--------|---------|---------|
+| `HQ_INTEGRATION_NONE` | No integration | `n` |
+| `HQ_INTEGRATION_THINGSBOARD` | ThingsBoard (`HQ_THINGSBOARD`) | `y` |
+| `HQ_INTEGRATION_HOMEASSISTANT` | Home Assistant MQTT discovery (component follows) | `n` |
+| `HQ_INTEGRATION_NODERED` | Node-RED bridge (component follows) | `n` |
+
+`HQ_THINGSBOARD` has no prompt: it follows `HQ_INTEGRATION_THINGSBOARD`, so the
+integration and the component it builds can never disagree.
+
+## Configuration validation
+
+A defconfig that cannot be honoured fails at configure time, never at link
+time. Two mechanisms are involved:
+
+1. **Kconfig** expresses the forbidden combinations: `HQ_INTEGRATION` is a
+   `choice`, and the symbols that need another component declare it with
+   `depends on` (`HQ_MQTT` depends on `HQ_NET`, `HQ_WIFI_PROVISIONING` on
+   `HQ_NET_WIFI`, every `HQ_INTEGRATION_*` option on `HQ_MQTT`). An interactive
+   `menuconfig` therefore cannot select them.
+2. **`scripts/validate_config.py`** (run by `cmake/configure.cmake` before the
+   configuration is generated) compares what the defconfig asks for with what
+   the Kconfig tree resolved. `genconfig` drops unsatisfiable assignments
+   silently; the validator turns each one into a `FATAL_ERROR` naming the
+   symbol and the dependency it is missing:
+
+   ```text
+   CMake Error at cmake/configure.cmake (message):
+     Invalid configuration: tests/config_negative/mqtt_without_net.defconfig
+     CONFIG_HQ_MQTT=y was requested but the configuration resolves it to 'n'.
+       CONFIG_HQ_MQTT=y depends on HQ_MONGOOSE && HQ_NET; unmet: CONFIG_HQ_NET=n.
+       Enable the missing dependency or disable CONFIG_HQ_MQTT.
+   ```
+
+`scripts/check_profiles.sh` drives both directions: it builds every defconfig
+in `defconfig/` (POSIX always, ESP-IDF profiles when `IDF_PATH` is exported)
+and requires every defconfig in `tests/config_negative/` to be rejected with
+the message declared on its `# expect:` lines.
 
 ## Naming conventions
 

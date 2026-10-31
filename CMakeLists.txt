@@ -7,6 +7,14 @@ option(HQ_BUILD_EXAMPLES "Build examples" OFF)
 option(HQ_BUILD_TOOLS "Build host tools" OFF)
 set(HQ_DEFCONFIG "" CACHE FILEPATH "Path to defconfig file")
 
+# A profile can also be selected from the environment, which keeps the ESP-IDF
+# invocation short (`idf.py` accepts a single -D cache entry):
+#   HQ_DEFCONFIG=defconfig/esp.defconfig idf.py -B <dir> -D SDKCONFIG=<dir>/sdkconfig build
+if((NOT DEFINED HQ_DEFCONFIG OR HQ_DEFCONFIG STREQUAL "")
+   AND DEFINED ENV{HQ_DEFCONFIG} AND NOT "$ENV{HQ_DEFCONFIG}" STREQUAL "")
+  set(HQ_DEFCONFIG "$ENV{HQ_DEFCONFIG}")
+endif()
+
 if(NOT DEFINED HQ_DEFCONFIG OR HQ_DEFCONFIG STREQUAL "")
   if(ESP_PLATFORM)
     message(WARNING "HQ_DEFCONFIG is not defined. Using default defconfig for ESP platform.")
@@ -35,6 +43,11 @@ if(ESP_PLATFORM)
   hq_components_esp_dirs(HQ_COMPONENT_DIRS)
   set(EXTRA_COMPONENT_DIRS ${HQ_REPO_ROOT}/main ${HQ_COMPONENT_DIRS})
 
+  # Shared third-party variables (HQ_CJSON_*, HQ_MBEDTLS_*) are consumed by the
+  # component CMakeLists.txt files, which ESP-IDF processes inside project():
+  # they must be defined before it, exactly as every ESP-IDF example does.
+  include(${CMAKE_CURRENT_LIST_DIR}/cmake/modules.cmake)
+
   include($ENV{IDF_PATH}/tools/cmake/project.cmake)
   project(hq_platform)
 else()
@@ -54,7 +67,9 @@ if(NOT ESP_PLATFORM)
   endif()
 endif()
 
-include(${CMAKE_CURRENT_LIST_DIR}/cmake/modules.cmake)
+if(NOT ESP_PLATFORM)
+  include(${CMAKE_CURRENT_LIST_DIR}/cmake/modules.cmake)
+endif()
 
 if(HQ_BUILD_TESTS AND NOT ESP_PLATFORM)
   enable_testing()

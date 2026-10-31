@@ -6,6 +6,7 @@ config HQ_WIFI_PROVISIONING
   depends on HQ_OSAL
   depends on HQ_MONGOOSE
   depends on HQ_WIFI
+  depends on HQ_NET_WIFI
   help
     Build the Mongoose and OSAL based Wi-Fi provisioning portal,
     captive DNS responder, automatic fallback controller, and the

@@ -12,10 +12,11 @@ config HQ_MQTT
   bool "MQTT client"
   default y
   depends on HQ_MONGOOSE
+  depends on HQ_NET
   help
     Build the MQTT client and configuration support. Today the MQTT
-    implementation lives in the Mongoose component, so enabling MQTT
-    requires Mongoose.
+    implementation lives in the Mongoose component and its transport is the
+    network service, so enabling MQTT requires both Mongoose and HQ_NET.
 
 if HQ_MQTT
 

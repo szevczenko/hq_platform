@@ -4,6 +4,40 @@ This directory contains automated build scripts for the HQ Platform project.
 
 ## Scripts
 
+### check_profiles.sh
+
+**Purpose:** Configuration gate — every profile must build and every forbidden
+combination must be rejected.
+
+```bash
+bash scripts/check_profiles.sh
+IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP profiles
+```
+
+- Builds every defconfig in `defconfig/`: POSIX profiles with the host
+  toolchain, ESP profiles with ESP-IDF only when `IDF_PATH` is set (otherwise
+  they are reported as skipped, never as passed).
+- Runs every defconfig in `tests/config_negative/` through the CMake configure
+  step and requires it to fail with the message declared on its `# expect:`
+  lines (the offending symbol and the dependency it is missing).
+- Build artefacts and logs stay in `build_profiles/` (git-ignored).
+- Environment: `IDF_PATH`, `IDF_TARGET` (default `esp32`),
+  `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON`.
+
+### validate_config.py
+
+**Purpose:** Reject a defconfig the Kconfig tree cannot satisfy.
+
+`genconfig` silently drops unsatisfiable assignments; this script compares the
+values the defconfig requests with the resolved configuration and fails with a
+message naming the symbol and the unmet dependency. It is called by
+`cmake/configure.cmake`, so an inconsistent configuration fails at configure
+time (a `CMake Error`) instead of producing a build without the feature:
+
+```bash
+python3 scripts/validate_config.py Kconfig defconfig/posix.defconfig
+```
+
 ### posix_build.sh
 
 **Purpose:** Build the project for POSIX platforms (Linux/macOS)
