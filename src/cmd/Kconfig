@@ -5,12 +5,12 @@ config HQ_CMD
   default y
   depends on HQ_OSAL
   depends on HQ_WIFI
-  depends on HQ_MONGOOSE
+  depends on HQ_MQTT
   depends on HQ_THINGSBOARD
   help
     Build the embedded command line interface and its diagnostic commands.
-    Today the command set is provided by the Wi-Fi, Mongoose and
-    ThingsBoard components, so all of them must be enabled.
+    Today the command set is provided by the Wi-Fi, MQTT and ThingsBoard
+    components, so all of them must be enabled.
 
 if HQ_CMD
 

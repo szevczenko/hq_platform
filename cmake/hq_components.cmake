@@ -232,6 +232,7 @@ hq_register_component(hq_app_services     DIR src/hq_app_services               
 hq_register_component(hq_input            DIR src/hq_input                              SYMBOL HQ_INPUT)
 hq_register_component(wifi                DIR src/wifi                                  SYMBOL HQ_WIFI)
 hq_register_component(mongoose            DIR src/mongoose                              SYMBOL HQ_MONGOOSE)
+hq_register_component(hq_mqtt             DIR src/hq_mqtt                               SYMBOL HQ_MQTT)
 hq_register_component(hq_ota_http         DIR src/hq_ota_http                           SYMBOL HQ_OTA_HTTP)
 hq_register_component(hq_net              DIR src/hq_net                                SYMBOL HQ_NET)
 hq_register_component(thingsboard         DIR src/thingsboard                           SYMBOL HQ_THINGSBOARD)

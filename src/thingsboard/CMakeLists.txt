@@ -18,19 +18,19 @@ set(TB_SOURCES
 
 if(ESP_PLATFORM)
   # The ThingsBoard public headers expose only opaque handles and standard
-  # types; osal, mongoose and json (cJSON) are used solely by the
+  # types; osal, hq_mqtt and json (cJSON) are used solely by the
   # implementation, so they are declared as private requirements.
   # tb_identity.h exposes hq_json_doc status codes (hq_app_services).
   idf_component_register(SRCS ${TB_SOURCES}
                          INCLUDE_DIRS ${TB_PUBLIC_INCLUDES}
                          REQUIRES hq_app_services
-                         PRIV_REQUIRES osal mongoose json)
+                         PRIV_REQUIRES osal hq_mqtt json)
 else()
   add_library(hq_thingsboard STATIC ${TB_SOURCES})
 
   target_include_directories(hq_thingsboard
     PUBLIC ${TB_PUBLIC_INCLUDES}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hq_mqtt/include
             ${CMAKE_CURRENT_SOURCE_DIR}/../osal/include
             ${HQ_CJSON_INCLUDE_DIRS}
             ${HQ_CONFIG_DIR}
@@ -47,6 +47,6 @@ else()
   endif()
 
   target_link_libraries(hq_thingsboard
-    PUBLIC hq_osal hq_mongoose hq_cjson hq_app_services
+    PUBLIC hq_osal hq_mqtt hq_cjson hq_app_services
   )
 endif()

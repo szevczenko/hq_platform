@@ -104,7 +104,7 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms);
  * @brief Register the product/client MQTT lifecycle callbacks.
  *
  * These callbacks are owned by the MQTT consumer (for example ThingsBoard)
- * and may be replaced at any time.  They are invoked on the Mongoose poll
+ * and may be replaced at any time.  They are invoked on the transport poll
  * thread and are always invoked IN ADDITION to the platform safety observer
  * (see mqtt_app_set_safety_callbacks()).
  */
@@ -124,7 +124,7 @@ void mqtt_app_set_connect_failure_callback(mqtt_connect_failure_callback_t cb);
  *
  * Registration is idempotent (a repeated call simply replaces the whole
  * safety set) and thread-safe, and is legal before mqtt_app_init() and while
- * the transport is stopped.  All three callbacks run on the Mongoose poll
+ * the transport is stopped.  All three callbacks run on the transport poll
  * thread and must not block.
  *
  * Only the platform safety owner (the designated configuration owner, e.g.
@@ -140,7 +140,7 @@ void mqtt_app_set_safety_callbacks(mqtt_connect_callback_t connect_cb,
  * Lets a designated configuration owner (for example the verified-TLS product
  * component) veto the generic apply-config reconnect path
  * (mqtt_config_save() -> MQTT_CMD_TYPE_APPLY_CONFIG).  The callback is
- * invoked on the Mongoose poll thread, from the apply-config handler, before
+ * invoked on the transport poll thread, from the apply-config handler, before
  * the transport is disconnected/reconnected, with a snapshot of the exact
  * values the reconnect would use (see mqtt_config_snapshot_t).
  *

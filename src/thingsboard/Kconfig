@@ -2,19 +2,19 @@ menu "ThingsBoard"
 
 # Derived symbol: not selectable on its own, it follows the integration choice
 # (menu "Integrations" in the root Kconfig). HQ_INTEGRATION_THINGSBOARD already
-# depends on HQ_MQTT, which depends on HQ_MONGOOSE and HQ_NET, so the
-# dependencies below only state the remaining requirement of the component.
+# depends on HQ_MQTT, so the dependencies below only state the remaining
+# requirements of the component. Mongoose is not a requirement: the component
+# talks to the MQTT client (hq_mqtt) and never to its transport backend.
 config HQ_THINGSBOARD
   bool
   default y if HQ_INTEGRATION_THINGSBOARD
   depends on HQ_OSAL
-  depends on HQ_MONGOOSE
   depends on HQ_MQTT
   depends on HQ_APP_SERVICES
   help
     Build the ThingsBoard client (telemetry, attributes, RPC, provisioning,
     claim, firmware update and state sync). Enabled by selecting the
-    ThingsBoard integration; the component requires the MQTT client, Mongoose
-    and the application services.
+    ThingsBoard integration; the component requires the MQTT client and the
+    application services.
 
 endmenu

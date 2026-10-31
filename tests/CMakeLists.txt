@@ -315,18 +315,23 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building POSIX Wi-Fi HAL test application (wifi_hal_posix_tests)")
   endif()
 
+  # ---- MQTT client tests (hq_mqtt) ----
+  # The MQTT client is an optional component: its tests follow the same Kconfig
+  # gate as the component itself, so a configuration without HQ_MQTT builds no
+  # MQTT test binary at all.
+  if(CONFIG_HQ_MQTT)
   add_executable(mqtt_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_config_test.c
   )
 
   target_include_directories(mqtt_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   target_link_libraries(mqtt_tests
-    hq_mongoose
+    hq_mqtt
     unity
     pthread
   )
@@ -335,6 +340,7 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(mqtt_tests PROPERTIES LABELS "unit;mqtt")
 
   message(STATUS "Tests: Building MQTT test application (mqtt_tests)")
+  endif() # CONFIG_HQ_MQTT
 
   # ---- MQTT safety observer + configuration gate tests ----
   # Exercises the real mqtt_app transport against an in-process mongoose MQTT
@@ -342,17 +348,22 @@ if(NOT ESP_PLATFORM)
   # configuration-owner validation gate (rejected apply-config leaves the
   # transport disconnected and never reconnects) and the skip-verify /
   # SSL-off / raw-cert refusal cases.  POSIX only; no external broker needed.
+  # The in-process broker is a Mongoose MQTT server, so these two harnesses
+  # additionally require the Mongoose component.
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
   add_executable(mqtt_safety_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_safety_gate_test.c
   )
 
   target_include_directories(mqtt_safety_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   target_link_libraries(mqtt_safety_tests
+    hq_mqtt
     hq_mongoose
     unity
     pthread
@@ -368,18 +379,21 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(mqtt_functional_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   target_link_libraries(mqtt_functional_tests
+    hq_mqtt
     hq_mongoose
     unity
     pthread
   )
 
   message(STATUS "Tests: Building MQTT functional test application (mqtt_functional_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Mongoose process poll-thread invocation tests ----
   add_executable(mongoose_process_tests
@@ -1090,7 +1104,7 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
@@ -1129,6 +1143,7 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_reconnect_integration_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
@@ -1143,6 +1158,7 @@ if(NOT ESP_PLATFORM)
 
   target_link_libraries(tb_reconnect_integration_tests
     hq_osal
+    hq_mqtt
     hq_mongoose
     hq_cjson
     unity
@@ -1166,6 +1182,7 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_tls_integration_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hq_mqtt/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
@@ -1180,6 +1197,7 @@ if(NOT ESP_PLATFORM)
 
   target_link_libraries(tb_tls_integration_tests
     hq_osal
+    hq_mqtt
     hq_mongoose
     hq_cjson
     unity

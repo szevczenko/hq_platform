@@ -22,6 +22,7 @@ Kconfig (root)
 ├── source "src/hq_input/Kconfig"
 ├── source "src/wifi/Kconfig"
 ├── source "src/mongoose/Kconfig"
+├── source "src/hq_mqtt/Kconfig"
 ├── source "src/hq_ota_http/Kconfig"
 ├── source "src/hq_net/Kconfig"
 ├── source "src/thingsboard/Kconfig"
@@ -207,13 +208,14 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |
 | `src/wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
 | `src/mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
-| `src/mongoose` (MQTT) | `HQ_MQTT` | `HQ_MONGOOSE`, `HQ_NET` | `y` |
+| `src/hq_mqtt` | `HQ_MQTT` | `HQ_OSAL`, `HQ_NET`, a backend (`HQ_MQTT_BACKEND_MONGOOSE` today) | `y` |
+| `src/hq_mqtt` (Mongoose backend) | `HQ_MQTT_BACKEND_MONGOOSE` | `HQ_MONGOOSE` | `y` |
 | `src/hq_ota_http` | `HQ_OTA_HTTP` | `HQ_OSAL`, `HQ_MONGOOSE` | `y` |
 | `src/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
 | `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
 | `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | — (implementation in stage M2) | `n` |
-| `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
-| `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MONGOOSE`, `HQ_THINGSBOARD` | `y` |
+| `src/thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
+| `src/cmd` | `HQ_CMD` | `HQ_OSAL`, `HQ_WIFI`, `HQ_MQTT`, `HQ_THINGSBOARD` | `y` |
 | `src/wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
 
 Defaults preserve the historical build: every component is enabled for the
@@ -261,6 +263,9 @@ Consequences of the closure:
   Nothing has to be switched off by hand; the graph does it.
 - `HQ_MQTT` depends on `HQ_NET` (not on `HQ_NET_WIFI`), so once the Ethernet
   backend exists an Ethernet image keeps MQTT and its integration.
+- `HQ_MQTT` also depends on the selected transport backend
+  (`HQ_MQTT_BACKEND_MONGOOSE` today): the MQTT client is transport-agnostic,
+  the backend supplies the network transport.
 - `HQ_WIFI_PROVISIONING` depends on `HQ_NET` and `HQ_NET_WIFI`: there is no
   provisioning portal without the Wi-Fi network service.
 - Only the Wi-Fi backend is implemented in this migration stage. The Ethernet
@@ -343,7 +348,8 @@ time. Three mechanisms are involved:
    CMake Error at cmake/configure.cmake (message):
      Invalid configuration: tests/config_negative/mqtt_without_net.defconfig
      CONFIG_HQ_MQTT=y was requested but the configuration resolves it to 'n'.
-       CONFIG_HQ_MQTT=y depends on HQ_MONGOOSE && HQ_NET; unmet: CONFIG_HQ_NET=n.
+       CONFIG_HQ_MQTT=y depends on HQ_OSAL && HQ_NET && HQ_MQTT_BACKEND_MONGOOSE;
+       unmet: CONFIG_HQ_NET=n.
        Enable the missing dependency or disable CONFIG_HQ_MQTT.
    ```
 3. **`cmake/hq_components.cmake`** holds the stage checks for symbols that are

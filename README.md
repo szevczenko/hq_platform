@@ -79,7 +79,8 @@ files into their own tree.
 |------|----------------------|-------|
 | `src/osal` | `osal` | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
 | `src/cmd` | `cmd` | Command-line interface |
-| `src/mongoose` | `mongoose` | Mongoose/MQTT networking layer |
+| `src/mongoose` | `mongoose` | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
+| `src/hq_mqtt` | `hq_mqtt` | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
 | `src/hq_ota_http` | `hq_ota_http` | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `osal` and `mongoose`) |
 | `src/wifi` | `wifi` | Wi-Fi management |
 | `src/wifi_provisioning` | `wifi_provisioning` | Wi-Fi HTTP provisioning (optional) |
@@ -175,6 +176,7 @@ include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
 hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS
   osal
   mongoose
+  hq_mqtt                # only if needed
   wifi                   # only if needed
   wifi_provisioning      # only if needed
   thingsboard            # only if needed
@@ -219,7 +221,8 @@ component:
 |-----------|--------------------------|---------------|
 | `osal`    | `src/osal/include`       | `osal_assert.h`, `osal_bin_sem.h`, `osal_common_type.h`, `osal_count_sem.h`, `osal_dir.h`, `osal_error.h`, `osal_file.h`, `osal_log.h`, `osal_macro.h`, `osal_mount.h`, `osal_mutex.h`, `osal_ota.h`, `osal_ota_state.h`, `osal_queue.h`, `osal_task.h`, `osal_time.h`, `osal_timer.h` |
 | `cmd`     | `src/cmd/include`        | `hq_cmd.h` |
-| `mongoose`| `src/mongoose`           | `mongoose.h`, `mongoose_process.h`, `mqtt_app.h`, `mqtt_config.h`, `captive_dns_server.h` |
+| `mongoose`| `src/mongoose`           | `mongoose.h`, `mongoose_process.h`, `captive_dns_server.h` |
+| `hq_mqtt` | `src/hq_mqtt/include`    | `mqtt_app.h`, `mqtt_config.h` |
 | `hq_ota_http` | `src/hq_ota_http/include` | `hq_ota_http.h` |
 | `wifi`    | `src/wifi`              | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
 | `wifi_provisioning` | `src/wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
@@ -306,7 +309,8 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
   `hq_config.h`:
   - `osal`: `CONFIG_OSAL_LOG_LEVEL`.
   - `cmd`: `CONFIG_CMD_ESP_OUTPUT_CONSOLE` / `CONFIG_CMD_ESP_OUTPUT_UART` (choice), `CONFIG_CMD_ESP_UART_NUM`, `CONFIG_CMD_ESP_UART_BAUDRATE`, `CONFIG_CMD_INPUT_TASK_STACK_SIZE`, `CONFIG_CMD_RX_BUFFER_SIZE`, `CONFIG_CMD_BUFFER_SIZE`, ...
-  - `mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, ...
+  - `mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, ...
+  - `hq_mqtt`: `CONFIG_HQ_MQTT_BACKEND_MONGOOSE` (choice `HQ_MQTT_BACKEND`) and `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, ...
   - `wifi_provisioning`: `CONFIG_HQ_WIFI_PROVISIONING` and its sub-options (`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK`, `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_TTL`, `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
 - These options are generated into `build/config/hq_config.h` by
   `cmake/configure.cmake` (which also emits `build/config/hq_config.cmake`).

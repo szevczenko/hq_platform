@@ -4,8 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "mongoose.h"
-#include "mongoose_process.h"
+#include "mqtt_backend.h"
 #include "mqtt_config.h"
 #include "osal_bin_sem.h"
 #include "osal_log.h"
@@ -61,16 +60,13 @@ typedef struct {
 typedef struct {
 	bool initialized;
 	bool connected;
-	struct mg_connection *nc;
-	struct mg_connection *control_nc;
-	unsigned long control_conn_id;
+	hq_mqtt_backend_session_t *session;
 	mqtt_subscription_t subscriptions[MAX_SUBSCRIPTIONS];
 	char pending_subscribe_topic[MQTT_APP_TOPIC_MAX_LEN];
 	char pending_unsubscribe_topic[MQTT_APP_TOPIC_MAX_LEN];
 	char publish_topic[MQTT_APP_TOPIC_MAX_LEN];
 	char publish_message[MQTT_APP_MESSAGE_MAX_LEN];
 	int retries;
-	struct mg_mqtt_opts publish_opts;
 	uint16_t keepalive_sec;
 	uint32_t reconnect_initial_delay_ms;
 	uint32_t reconnect_max_delay_ms;
@@ -94,7 +90,6 @@ typedef struct {
 	osal_bin_sem_id_t suback;
 	osal_bin_sem_id_t unsuback;
 	osal_bin_sem_id_t shutdown_sem;
-	osal_bin_sem_id_t init_sem;
 	osal_mutex_id_t subscriptions_lock;
 } mqtt_sync_t;
 
@@ -124,14 +119,14 @@ static mqtt_callbacks_t mqtt_safety_callbacks = { 0 };
 static mqtt_config_validation_callback_t mqtt_config_validator = NULL;
 
 /* Guards the callback sets and the validator against concurrent readers
- * (Mongoose poll thread) and writers (registration thread).  Created lazily
+ * (transport poll thread) and writers (registration thread).  Created lazily
  * on first registration so registration stays legal before mqtt_app_init()
  * and while the transport is stopped; never deleted, because the observer
  * set is module ownership state, not a transport resource.
  *
  * Initialization is synchronized once: mqtt_registry_lock_state is published
  * with a compare-and-swap plus a full memory barrier (the same pattern
- * mongoose_process.c uses for its own mutex bootstrap), so concurrent first
+ * the Mongoose backend uses for its own mutex bootstrap), so concurrent first
  * registrations observe a single published mutex instead of racing on a
  * plain non-atomic pointer.  If mutex creation fails, callers refuse the
  * registration rather than silently proceed without synchronization. */
@@ -151,7 +146,8 @@ static mqtt_connection_policy_t mqtt_policy = {
 	.reconnect_exponential_backoff = false,
 };
 
-static void ev_handler(struct mg_connection *nc, int ev, void *ev_data);
+static void mqtt_backend_event_cb(const hq_mqtt_backend_event_t *event,
+				  void *user);
 static void mqtt_queue_cmd(mqtt_cmd_type_t type);
 
 /* ---------- Observer registry (thread-safe registration) ------------------ */
@@ -161,7 +157,7 @@ static void mqtt_queue_cmd(mqtt_cmd_type_t type);
  * the registry never proceeds without synchronization. */
 static uint8_t mqtt_registry_lock_state_load(void)
 {
-	/* An atomic read is required here too: readers may be the Mongoose poll
+	/* An atomic read is required here too: readers may be the transport
 	 * thread and can arrive before the first registration has completed. */
 	return __sync_val_compare_and_swap(&mqtt_registry_lock_state, 0, 0);
 }
@@ -230,13 +226,13 @@ static void mqtt_registry_lock_give(void)
 		(void)osal_mutex_give(lock);
 }
 
-/* ---------- Observer fan-out (called only from Mongoose thread) ----------- */
+/* ---------- Observer fan-out (transport poll thread only) ----------------- */
 
 /* Every *notify* helper snapshots both the safety and the client callback
  * sets under the registry lock and invokes them afterwards, outside the
  * lock.  The safety callbacks are always invoked first and IN ADDITION to
  * (never instead of) the product/client callbacks.  All callbacks run on
- * the Mongoose poll thread (the caller of these helpers). */
+ * the transport poll thread (the caller of these helpers). */
 
 static void mqtt_notify_connect(void)
 {
@@ -294,7 +290,7 @@ static void mqtt_notify_connect_failure(mqtt_connect_failure_reason_t reason)
 /* Owned, immutable copy of every transport configuration value the
  * apply-config handler (and only it) uses for its reconnect.  This is the
  * single source of truth for both the validation step and the subsequent
- * connect: mqtt_connect()/setup_tls() never reread the mutable mqtt_config
+ * connect: mqtt_connect() never rereads the mutable mqtt_config
  * globals for a gated reconnect, so a concurrent public setter cannot change
  * the address, SSL mode, skip-verify flag or certificate material between
  * the gate's approval and the transport actually using it.  The string
@@ -318,12 +314,12 @@ typedef struct {
 } mqtt_candidate_t;
 
 /* The candidate approved by the gate for the in-flight apply-config
- * reconnect.  Candidate contents are owned by the Mongoose poll thread;
+ * reconnect.  Candidate contents are owned by the transport poll thread;
  * the validity bit is also invalidated by the application thread when
  * deinitialization begins.  It is meaningful only between
  * MQTT_CMD_TYPE_APPLY_CONFIG acceptance and connect completion. */
 static mqtt_candidate_t mqtt_pending_candidate;
-/* Accessed by the application thread during deinit and by the Mongoose poll
+/* Accessed by the application thread during deinit and by the transport
  * thread during connect setup.  Keep the validity bit atomic: the candidate
  * remains allocated for the whole module lifetime, but its approval is valid
  * only for the current in-flight apply-config operation. */
@@ -424,7 +420,7 @@ static void mqtt_snapshot_from_candidate(mqtt_config_snapshot_t *snapshot,
  * true can lift it.  With no designated owner registered the update is
  * refused, so an unvalidated mutated configuration can never reach the
  * transport through the generic mqtt_config_save() path.  Runs on the
- * Mongoose poll thread. */
+ * transport poll thread. */
 static bool mqtt_config_gate_accepts(mqtt_config_snapshot_t *snapshot)
 {
 	mqtt_config_validation_callback_t validator = NULL;
@@ -505,7 +501,7 @@ static uint32_t compute_reconnect_delay_ms(void)
 	return delay;
 }
 
-/* ---------- Subscription helpers (called only from Mongoose thread) ------- */
+/* ---------- Subscription helpers (transport poll thread only) ------------- */
 
 static mqtt_subscription_t *find_subscription(const char *topic)
 {
@@ -545,7 +541,7 @@ static void resubscribe_all(void)
 	char topics[MAX_SUBSCRIPTIONS][MQTT_APP_TOPIC_MAX_LEN] = { 0 };
 	int topic_count = 0;
 
-	if (!mqtt_state.nc)
+	if (!mqtt_state.session)
 		return;
 
 	lock_rc = osal_mutex_take(mqtt_sync.subscriptions_lock);
@@ -577,10 +573,8 @@ static void resubscribe_all(void)
 			}
 		}
 
-		mg_mqtt_sub(mqtt_state.nc, &(struct mg_mqtt_opts){
-						   .topic = mg_str(topics[i]),
-						   .qos = qos,
-					   });
+		(void)hq_mqtt_backend_subscribe(mqtt_state.session, topics[i],
+						qos);
 	}
 }
 
@@ -628,51 +622,10 @@ static void mqtt_queue_cmd(mqtt_cmd_type_t type)
 static void mqtt_queue_cmd_wakeup(mqtt_cmd_type_t type)
 {
 	mqtt_queue_cmd(type);
-	if (mqtt_state.control_conn_id > 0)
-		mg_wakeup(&mgr, mqtt_state.control_conn_id, NULL, 0);
+	hq_mqtt_backend_wakeup();
 }
 
-/* ---------- TLS setup (called only from Mongoose thread) ------------------ */
-
-static void setup_tls(struct mg_connection *nc, const char *address)
-{
-	struct mg_tls_opts tls;
-	const char *ca, *cert, *key;
-	bool skip = false;
-	bool use_cand = mqtt_pending_candidate_is_valid();
-
-	memset(&tls, 0, sizeof(tls));
-
-	if (use_cand) {
-		/* A gated apply-config reconnect must use ONLY the validated
-		 * candidate; never reread the mutable global configuration. */
-		skip = mqtt_pending_candidate.skip_verify;
-		ca = mqtt_pending_candidate.cert_resolved;
-		cert = mqtt_pending_candidate.client_cert_resolved;
-		key = mqtt_pending_candidate.client_key_resolved;
-	} else {
-		(void)mqtt_config_get_bool(&skip,
-					   MQTT_CONFIG_VALUE_SKIP_VERIFY);
-		ca = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CERT);
-		cert = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_CERT);
-		key = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY);
-	}
-
-	tls.skip_verification = skip ? 1 : 0;
-
-	if (!skip && ca && ca[0] != '\0')
-		tls.ca = mg_str(ca);
-	if (!skip)
-		tls.name = mg_url_host(address);
-	if (cert && cert[0] != '\0')
-		tls.cert = mg_str(cert);
-	if (key && key[0] != '\0')
-		tls.key = mg_str(key);
-
-	mg_tls_init(nc, &tls);
-}
-
-/* ---------- Mongoose-thread MQTT actions ---------------------------------- */
+/* ---------- Transport-thread MQTT actions --------------------------------- */
 
 static void schedule_reconnect(void)
 {
@@ -689,7 +642,9 @@ static void schedule_reconnect(void)
 static void mqtt_connect(void)
 {
 	const char *address, *username, *password, *client_id;
-	struct mg_mqtt_opts opts;
+	const char *tls_ca, *tls_cert, *tls_key;
+	hq_mqtt_backend_connect_opts_t opts;
+	bool skip_verify = false;
 	bool use_cand = mqtt_pending_candidate_is_valid();
 
 	if (use_cand) {
@@ -699,11 +654,20 @@ static void mqtt_connect(void)
 		username = mqtt_pending_candidate.username;
 		password = mqtt_pending_candidate.password;
 		client_id = mqtt_pending_candidate.client_id;
+		skip_verify = mqtt_pending_candidate.skip_verify;
+		tls_ca = mqtt_pending_candidate.cert_resolved;
+		tls_cert = mqtt_pending_candidate.client_cert_resolved;
+		tls_key = mqtt_pending_candidate.client_key_resolved;
 	} else {
 		address = mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
 		username = mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME);
 		password = mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD);
 		client_id = mqtt_config_get_string(MQTT_CONFIG_VALUE_CLIENT_ID);
+		(void)mqtt_config_get_bool(&skip_verify,
+					   MQTT_CONFIG_VALUE_SKIP_VERIFY);
+		tls_ca = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CERT);
+		tls_cert = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_CERT);
+		tls_key = mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY);
 	}
 
 	if (!address || address[0] == '\0') {
@@ -711,21 +675,28 @@ static void mqtt_connect(void)
 		return;
 	}
 
-	if (mqtt_state.nc != NULL)
-		mqtt_state.nc->is_closing = 1;
+	if (mqtt_state.session != NULL) {
+		hq_mqtt_backend_abort(mqtt_state.session);
+		mqtt_state.session = NULL;
+	}
 
 	memset(&opts, 0, sizeof(opts));
-	opts.user = mg_str(username ? username : "");
-	opts.pass = mg_str(password ? password : "");
-	opts.client_id = mg_str(client_id && client_id[0] ? client_id : "hq_");
-	opts.keepalive = mqtt_state.keepalive_sec;
-	opts.clean = true;
+	opts.address = address;
+	opts.client_id = client_id && client_id[0] ? client_id : "hq_";
+	opts.username = username ? username : "";
+	opts.password = password ? password : "";
+	opts.keepalive_sec = mqtt_state.keepalive_sec;
+	opts.clean_session = true;
+	opts.tls_skip_verify = skip_verify;
+	opts.tls_ca_pem = tls_ca;
+	opts.tls_client_cert_pem = tls_cert;
+	opts.tls_client_key_pem = tls_key;
 
 	osal_log_info("MQTT connecting address=%s client_id=%s", address,
-		      opts.client_id.buf);
+		      opts.client_id);
 
-	mqtt_state.nc = mg_mqtt_connect(&mgr, address, &opts, ev_handler, NULL);
-	if (!mqtt_state.nc) {
+	mqtt_state.session = hq_mqtt_backend_connect(&opts);
+	if (!mqtt_state.session) {
 		osal_log_error("MQTT connection creation failed");
 		mqtt_notify_connect_failure(
 			MQTT_CONNECT_FAILURE_REASON_CONNECT_CREATE_FAILED);
@@ -765,7 +736,7 @@ static void mqtt_disconnected(mqtt_disconnect_reason_t reason)
 	bool was_connected = mqtt_state.connected;
 
 	mqtt_state.connected = false;
-	mqtt_state.nc = NULL;
+	mqtt_state.session = NULL;
 	osal_log_warning("MQTT disconnected");
 
 	(void)osal_timer_stop(mqtt_timers.reconnect, 0);
@@ -805,10 +776,9 @@ static void mqtt_disconnect_internal(bool preserve_pending_candidate)
 	mqtt_state.reconnect_attempt = 0;
 	mqtt_reset_runtime_timers();
 
-	if (mqtt_state.nc != NULL) {
-		mg_mqtt_disconnect(mqtt_state.nc, NULL);
-		mqtt_state.nc->is_closing = 1;
-		mqtt_state.nc = NULL;
+	if (mqtt_state.session != NULL) {
+		hq_mqtt_backend_disconnect(mqtt_state.session);
+		mqtt_state.session = NULL;
 	}
 
 	mqtt_state.connected = false;
@@ -817,7 +787,7 @@ static void mqtt_disconnect_internal(bool preserve_pending_candidate)
 		mqtt_notify_disconnect(MQTT_DISCONNECT_REASON_EXPLICIT);
 }
 
-/* ---------- Command handlers (all run in Mongoose thread) ----------------- */
+/* ---------- Command handlers (transport poll thread) ---------------------- */
 
 static void handle_cmd_connect(void)
 {
@@ -863,10 +833,10 @@ static void handle_cmd_apply_config(void)
 		return;
 	}
 
-	/* Approved: the reconnect below (and setup_tls on MG_EV_CONNECT) reads
-	 * only mqtt_pending_candidate, never the mutable global configuration,
-	 * so a concurrent setter cannot swap in values the owner did not
-	 * approve. */
+	/* Approved: the reconnect below (including the TLS parameters it hands to
+	 * the transport backend) reads only mqtt_pending_candidate, never the
+	 * mutable global configuration, so a concurrent setter cannot swap in
+	 * values the owner did not approve. */
 	mqtt_set_pending_candidate_valid(true);
 	mqtt_disconnect_internal(true);
 	mqtt_state.reconnect_enabled = true;
@@ -875,13 +845,12 @@ static void handle_cmd_apply_config(void)
 
 static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 {
-	if (!mqtt_state.nc || !mqtt_state.connected) {
+	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT publish skipped: disconnected");
 		return;
 	}
 
 	mqtt_acks.puback_received = false;
-	memset(&mqtt_state.publish_opts, 0, sizeof(mqtt_state.publish_opts));
 
 	strncpy(mqtt_state.publish_topic, cmd->topic,
 		sizeof(mqtt_state.publish_topic) - 1);
@@ -891,13 +860,11 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 	mqtt_state.publish_message[sizeof(mqtt_state.publish_message) - 1] =
 		'\0';
 
-	mqtt_state.publish_opts.qos = cmd->qos;
-	mqtt_state.publish_opts.topic = mg_str(mqtt_state.publish_topic);
-	mqtt_state.publish_opts.version = 4;
-	mqtt_state.publish_opts.message = mg_str(mqtt_state.publish_message);
 	mqtt_state.retries = 0;
 
-	mg_mqtt_pub(mqtt_state.nc, &mqtt_state.publish_opts);
+	(void)hq_mqtt_backend_publish(mqtt_state.session,
+				      mqtt_state.publish_topic,
+				      mqtt_state.publish_message, cmd->qos);
 
 	if (cmd->qos == 1)
 		(void)osal_timer_start(mqtt_timers.puback, 0);
@@ -905,7 +872,7 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 
 static void handle_cmd_subscribe(const mqtt_cmd_t *cmd)
 {
-	if (!mqtt_state.nc || !mqtt_state.connected) {
+	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT subscribe skipped: disconnected");
 		(void)osal_bin_sem_give(mqtt_sync.suback);
 		return;
@@ -917,14 +884,13 @@ static void handle_cmd_subscribe(const mqtt_cmd_t *cmd)
 		[sizeof(mqtt_state.pending_subscribe_topic) - 1] = '\0';
 
 	mqtt_acks.suback_received = false;
-	mg_mqtt_sub(mqtt_state.nc,
-		    &(struct mg_mqtt_opts){ .topic = mg_str(cmd->topic),
-					    .qos = cmd->qos });
+	(void)hq_mqtt_backend_subscribe(mqtt_state.session, cmd->topic,
+					cmd->qos);
 }
 
 static void handle_cmd_unsubscribe(const mqtt_cmd_t *cmd)
 {
-	if (!mqtt_state.nc || !mqtt_state.connected) {
+	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT unsubscribe skipped: disconnected");
 		(void)osal_bin_sem_give(mqtt_sync.unsuback);
 		return;
@@ -936,14 +902,13 @@ static void handle_cmd_unsubscribe(const mqtt_cmd_t *cmd)
 		[sizeof(mqtt_state.pending_unsubscribe_topic) - 1] = '\0';
 
 	mqtt_acks.unsuback_received = false;
-	mg_mqtt_unsub(mqtt_state.nc,
-		      &(struct mg_mqtt_opts){ .topic = mg_str(cmd->topic) });
+	(void)hq_mqtt_backend_unsubscribe(mqtt_state.session, cmd->topic);
 }
 
 static void handle_cmd_ping(void)
 {
-	if (mqtt_state.connected && mqtt_state.nc != NULL)
-		mg_mqtt_ping(mqtt_state.nc);
+	if (mqtt_state.connected && mqtt_state.session != NULL)
+		(void)hq_mqtt_backend_ping(mqtt_state.session);
 }
 
 static void handle_cmd_puback_timeout(void)
@@ -951,7 +916,7 @@ static void handle_cmd_puback_timeout(void)
 	if (mqtt_acks.puback_received)
 		return;
 
-	if (mqtt_state.retries < RETRY_COUNT && mqtt_state.nc) {
+	if (mqtt_state.retries < RETRY_COUNT && mqtt_state.session) {
 		osal_log_warning("MQTT PUBACK timeout, retries disabled");
 		mqtt_state.retries = RETRY_COUNT;
 		return;
@@ -983,17 +948,12 @@ static void handle_cmd_unsuback_timeout(void)
 static void handle_cmd_shutdown(void)
 {
 	mqtt_disconnect_internal(false);
-
-	if (mqtt_state.control_nc != NULL) {
-		mqtt_state.control_nc->is_closing = 1;
-		mqtt_state.control_nc = NULL;
-		mqtt_state.control_conn_id = 0;
-	}
+	hq_mqtt_backend_stop();
 
 	(void)osal_bin_sem_give(mqtt_sync.shutdown_sem);
 }
 
-/* ---------- Command dispatch (Mongoose thread) ---------------------------- */
+/* ---------- Command dispatch (transport poll thread) ---------------------- */
 
 static void dispatch_cmd(const mqtt_cmd_t *cmd)
 {
@@ -1046,38 +1006,65 @@ static void drain_command_queue(void)
 	}
 }
 
-/* ---------- MQTT event handling (Mongoose thread) ------------------------- */
+/* ---------- MQTT topic filter matching ------------------------------------ */
 
-static void handle_mqtt_message(struct mg_mqtt_message *mm)
+/* Matches an MQTT topic filter against a concrete topic name.  '+' matches
+ * exactly one topic level and '#' matches the remaining levels.  The
+ * transport delivers raw topic strings, so the matching belongs to the
+ * protocol layer and not to a backend. */
+static bool mqtt_topic_matches(const char *filter, const char *topic)
+{
+	if (!filter || !topic)
+		return false;
+
+	while (*filter != '\0') {
+		/* "a/#" matches "a" as well as "a/b/c". */
+		if (filter[0] == '/' && filter[1] == '#' && filter[2] == '\0' &&
+		    *topic == '\0')
+			return true;
+		if (*filter == '#')
+			return true;
+		if (*filter == '+') {
+			while (*topic != '\0' && *topic != '/')
+				topic++;
+			filter++;
+			continue;
+		}
+		if (*topic != *filter)
+			return false;
+		topic++;
+		filter++;
+	}
+
+	return *topic == '\0';
+}
+
+/* ---------- MQTT event handling (transport poll thread) ------------------- */
+
+static void handle_mqtt_message(const hq_mqtt_backend_event_t *event)
 {
 	char topic_str[129] = { 0 };
 	mqtt_message_callback_t callback = NULL;
-	size_t topic_len = mm->topic.len < sizeof(topic_str) - 1 ?
-				   mm->topic.len :
+	size_t topic_len = event->topic_len < sizeof(topic_str) - 1 ?
+				   event->topic_len :
 				   sizeof(topic_str) - 1;
-	size_t payload_preview_len = mm->data.len < 120 ? mm->data.len : 120;
-	memcpy(topic_str, mm->topic.buf, topic_len);
+	size_t payload_preview_len =
+		event->payload_len < 120 ? event->payload_len : 120;
+
+	if (event->topic != NULL)
+		memcpy(topic_str, event->topic, topic_len);
 
 	osal_log_info("MQTT RX topic=%s payload_len=%u payload=%.*s", topic_str,
-		      (unsigned)mm->data.len, (int)payload_preview_len,
-		      mm->data.buf ? mm->data.buf : "");
+		      (unsigned)event->payload_len, (int)payload_preview_len,
+		      event->payload ? event->payload : "");
 
 	if (osal_mutex_take(mqtt_sync.subscriptions_lock) == OSAL_SUCCESS) {
 		for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
 			if (mqtt_state.subscriptions[i].active &&
 			    mqtt_state.subscriptions[i].callback) {
-				/* Convert MQTT wildcard '+' to mg_match '*' */
-				char pattern[MQTT_APP_TOPIC_MAX_LEN];
-				strncpy(pattern,
-					mqtt_state.subscriptions[i].topic,
-					sizeof(pattern) - 1);
-				pattern[sizeof(pattern) - 1] = '\0';
-				for (char *p = pattern; *p; p++) {
-					if (*p == '+')
-						*p = '*';
-				}
-				if (mg_match(mg_str(topic_str), mg_str(pattern),
-					     NULL)) {
+				if (mqtt_topic_matches(
+					    mqtt_state.subscriptions[i].topic,
+					    topic_str)) {
 					callback = mqtt_state.subscriptions[i]
 							   .callback;
 					break;
@@ -1087,135 +1074,93 @@ static void handle_mqtt_message(struct mg_mqtt_message *mm)
 		(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
 	}
 
-	if (callback) {
-		callback(topic_str, mm->data.buf, mm->data.len);
-	}
+	if (callback)
+		callback(topic_str, event->payload, event->payload_len);
 }
 
-static void handle_mqtt_command_event(struct mg_mqtt_message *mm)
+/* ---------- Backend event dispatch (transport poll thread) ---------------- */
+
+static void
+handle_backend_connect_rejected(const hq_mqtt_backend_event_t *event)
 {
-	switch (mm->cmd) {
-	case MQTT_CMD_CONNACK:
-		if (mm->ack == 0) {
-			mqtt_connected();
-		} else {
-			osal_log_error("MQTT CONNACK rejected ack=%u",
-				       (unsigned)mm->ack);
-			mqtt_notify_connect_failure(
-				(mm->ack == 4u || mm->ack == 5u ||
-				 mm->ack == 0x86u || mm->ack == 0x87u) ?
-					MQTT_CONNECT_FAILURE_REASON_AUTH_REJECTED :
-					MQTT_CONNECT_FAILURE_REASON_CONNACK_REJECTED);
-			if (mqtt_state.nc != NULL)
-				mqtt_state.nc->is_closing = 1;
-		}
+	osal_log_error("MQTT CONNACK rejected ack=%u",
+		       (unsigned)event->connack_code);
+	mqtt_notify_connect_failure(
+		(event->connack_code == 4u || event->connack_code == 5u ||
+		 event->connack_code == 0x86u || event->connack_code == 0x87u) ?
+			MQTT_CONNECT_FAILURE_REASON_AUTH_REJECTED :
+			MQTT_CONNECT_FAILURE_REASON_CONNACK_REJECTED);
+	hq_mqtt_backend_abort(event->session);
+}
+
+static void mqtt_backend_event_cb(const hq_mqtt_backend_event_t *event,
+				  void *user)
+{
+	(void)user;
+
+	if (event == NULL)
+		return;
+
+	/* The wakeup is a request to drain the command queue; it is not tied to
+	 * a session. */
+	if (event->type == HQ_MQTT_BACKEND_EVENT_WAKEUP) {
+		drain_command_queue();
+		return;
+	}
+
+	/* Ignore events from stale (already replaced) sessions. */
+	if (event->session == NULL || event->session != mqtt_state.session)
+		return;
+
+	switch (event->type) {
+	case HQ_MQTT_BACKEND_EVENT_TRANSPORT_OPEN:
+		/* Deinitialization invalidates an approved candidate before it asks
+		 * the poll thread to stop.  Do not fall back to mutable global
+		 * configuration for a connection event that raced with that stop. */
+		if (!mqtt_state.initialized || mqtt_state.shutdown_requested)
+			hq_mqtt_backend_abort(event->session);
 		break;
 
-	case MQTT_CMD_SUBACK:
+	case HQ_MQTT_BACKEND_EVENT_CONNECTED:
+		mqtt_connected();
+		break;
+
+	case HQ_MQTT_BACKEND_EVENT_CONNACK_REJECTED:
+		handle_backend_connect_rejected(event);
+		break;
+
+	case HQ_MQTT_BACKEND_EVENT_CLOSED:
+		mqtt_disconnected(MQTT_DISCONNECT_REASON_REMOTE_CLOSE);
+		break;
+
+	case HQ_MQTT_BACKEND_EVENT_ERROR:
+		mqtt_disconnected(MQTT_DISCONNECT_REASON_ERROR);
+		break;
+
+	case HQ_MQTT_BACKEND_EVENT_SUBACK:
 		mqtt_acks.suback_received = true;
 		(void)osal_timer_stop(mqtt_timers.suback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.suback);
 		break;
 
-	case MQTT_CMD_UNSUBACK:
+	case HQ_MQTT_BACKEND_EVENT_UNSUBACK:
 		mqtt_acks.unsuback_received = true;
 		(void)osal_timer_stop(mqtt_timers.unsuback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.unsuback);
 		break;
 
-	case MQTT_CMD_PUBACK:
+	case HQ_MQTT_BACKEND_EVENT_PUBACK:
 		mqtt_acks.puback_received = true;
 		(void)osal_timer_stop(mqtt_timers.puback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.puback);
 		break;
 
-	default:
-		break;
-	}
-}
-
-/* ---------- Unified ev_handler -------------------------------------------- */
-
-static void ev_handler(struct mg_connection *nc, int ev, void *ev_data)
-{
-	/* Control connection: handle wakeup events */
-	if (nc == mqtt_state.control_nc) {
-		if (ev == MG_EV_WAKEUP)
-			drain_command_queue();
-		return;
-	}
-
-	/* Ignore events from stale broker connections */
-	if (nc != mqtt_state.nc)
-		return;
-
-	switch (ev) {
-	case MG_EV_CONNECT: {
-		const char *addr;
-
-		osal_log_info("ev_handler: CONNECT nc=%p", (void *)nc);
-		/* Deinitialization invalidates an approved candidate before it asks the
-		 * poll thread to stop.  Do not fall back to mutable global configuration
-		 * for a connection event that raced with that stop. */
-		if (!mqtt_state.initialized || mqtt_state.shutdown_requested) {
-			nc->is_closing = 1;
-			break;
-		}
-		if (mqtt_pending_candidate_is_valid())
-			addr = mqtt_pending_candidate.address;
-		else
-			addr = mqtt_config_get_string(
-				MQTT_CONFIG_VALUE_ADDRESS);
-		if (addr && mg_url_is_ssl(addr))
-			setup_tls(nc, addr);
-		break;
-	}
-
-	case MG_EV_MQTT_CMD:
-		osal_log_info("ev_handler: MQTT_CMD cmd=%d nc=%p",
-			      ((struct mg_mqtt_message *)ev_data)->cmd,
-			      (void *)nc);
-		handle_mqtt_command_event((struct mg_mqtt_message *)ev_data);
-		break;
-
-	case MG_EV_MQTT_MSG:
-		osal_log_info("ev_handler: MQTT_MSG nc=%p", (void *)nc);
-		handle_mqtt_message((struct mg_mqtt_message *)ev_data);
-		break;
-
-	case MG_EV_CLOSE:
-		osal_log_info("ev_handler: CLOSE nc=%p", (void *)nc);
-		mqtt_disconnected(MQTT_DISCONNECT_REASON_REMOTE_CLOSE);
-		break;
-
-	case MG_EV_ERROR:
-		osal_log_error("ev_handler: ERROR nc=%p err=%s", (void *)nc,
-			       (char *)ev_data);
-		mqtt_disconnected(MQTT_DISCONNECT_REASON_ERROR);
+	case HQ_MQTT_BACKEND_EVENT_MESSAGE:
+		handle_mqtt_message(event);
 		break;
 
 	default:
 		break;
-	}
-}
-
-/* ---------- Control connection bootstrap (Mongoose thread via poll cb) ----- */
-
-static void init_poll_cb(struct mg_connection *nc, int ev, void *ev_data)
-{
-	(void)ev_data;
-	if (ev == MG_EV_POLL && mqtt_state.control_nc == NULL &&
-	    !mqtt_state.shutdown_requested) {
-		mqtt_state.control_nc =
-			mg_listen(&mgr, "udp://127.0.0.1:0", ev_handler, NULL);
-		if (mqtt_state.control_nc) {
-			mqtt_state.control_conn_id = mqtt_state.control_nc->id;
-			osal_log_info("MQTT control connection id=%lu",
-				      mqtt_state.control_conn_id);
-			(void)osal_bin_sem_give(mqtt_sync.init_sem);
-		}
-		/* Remove this temporary listener after first poll */
-		nc->is_closing = 1;
 	}
 }
 
@@ -1333,16 +1278,11 @@ static bool create_sync_objects(void)
 	if (osal_bin_sem_create(&mqtt_sync.shutdown_sem, "mqtt_shutdown_sem",
 				OSAL_SEM_EMPTY) != OSAL_SUCCESS)
 		goto fail_unsuback;
-	if (osal_bin_sem_create(&mqtt_sync.init_sem, "mqtt_init_sem",
-				OSAL_SEM_EMPTY) != OSAL_SUCCESS)
-		goto fail_shutdown_sem;
 	if (osal_mutex_create(&mqtt_sync.subscriptions_lock,
 			      "mqtt_subscriptions_lock") != OSAL_SUCCESS)
-		goto fail_init_sem;
+		goto fail_shutdown_sem;
 	return true;
 
-fail_init_sem:
-	(void)osal_bin_sem_delete(mqtt_sync.init_sem);
 fail_shutdown_sem:
 	(void)osal_bin_sem_delete(mqtt_sync.shutdown_sem);
 fail_unsuback:
@@ -1365,7 +1305,6 @@ static void destroy_sync_objects(void)
 	(void)osal_bin_sem_delete(mqtt_sync.suback);
 	(void)osal_bin_sem_delete(mqtt_sync.unsuback);
 	(void)osal_bin_sem_delete(mqtt_sync.shutdown_sem);
-	(void)osal_bin_sem_delete(mqtt_sync.init_sem);
 	(void)osal_mutex_delete(mqtt_sync.subscriptions_lock);
 	memset(&mqtt_sync, 0, sizeof(mqtt_sync));
 }
@@ -1402,12 +1341,11 @@ void mqtt_app_init(void)
 	mqtt_state.reconnect_enabled = true;
 	mqtt_state.shutdown_requested = false;
 
-	/* Create a temporary listener to bootstrap the control connection
-	 * from within the Mongoose poll thread. */
-	mg_listen(&mgr, "udp://127.0.0.1:0", init_poll_cb, NULL);
-
-	/* Wait for control connection to be established */
-	if (osal_bin_sem_timed_wait(mqtt_sync.init_sem, 2000) != OSAL_SUCCESS) {
+	/* Register the transport event sink and start the backend service.  The
+	 * backend creates its control (wakeup) connection from within the
+	 * transport poll thread; the start call blocks until it is usable. */
+	hq_mqtt_backend_set_event_handler(mqtt_backend_event_cb, NULL);
+	if (!hq_mqtt_backend_start()) {
 		osal_log_error("MQTT control connection init timeout");
 		goto err_init;
 	}
@@ -1495,13 +1433,13 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 	}
 	mqtt_acks.suback_received = false;
 
-	/* Queue SUBSCRIBE command and wake Mongoose thread */
+	/* Queue SUBSCRIBE command and wake the transport poll thread */
 	cmd.type = MQTT_CMD_TYPE_SUBSCRIBE;
 	cmd.qos = qos;
 	strncpy(cmd.topic, topic, sizeof(cmd.topic) - 1);
 	cmd.topic[sizeof(cmd.topic) - 1] = '\0';
 	(void)osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0);
-	mg_wakeup(&mgr, mqtt_state.control_conn_id, NULL, 0);
+	hq_mqtt_backend_wakeup();
 
 	(void)osal_timer_change_period(mqtt_timers.suback, timeout_ms, 0);
 	(void)osal_timer_start(mqtt_timers.suback, 0);
@@ -1550,12 +1488,12 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 	}
 	mqtt_acks.unsuback_received = false;
 
-	/* Queue UNSUBSCRIBE command and wake Mongoose thread */
+	/* Queue UNSUBSCRIBE command and wake the transport poll thread */
 	cmd.type = MQTT_CMD_TYPE_UNSUBSCRIBE;
 	strncpy(cmd.topic, topic, sizeof(cmd.topic) - 1);
 	cmd.topic[sizeof(cmd.topic) - 1] = '\0';
 	(void)osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0);
-	mg_wakeup(&mgr, mqtt_state.control_conn_id, NULL, 0);
+	hq_mqtt_backend_wakeup();
 
 	(void)osal_timer_change_period(mqtt_timers.unsuback, timeout_ms, 0);
 	(void)osal_timer_start(mqtt_timers.unsuback, 0);
@@ -1599,7 +1537,7 @@ bool mqtt_app_post_data(const char *topic, const char *message, int qos)
 	if (osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0) != OSAL_SUCCESS)
 		return false;
 
-	mg_wakeup(&mgr, mqtt_state.control_conn_id, NULL, 0);
+	hq_mqtt_backend_wakeup();
 	return true;
 }
 

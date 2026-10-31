@@ -1,68 +1,19 @@
 menu "Mongoose"
 
+# Mongoose is the HTTP/DNS engine of the platform: the pinned upstream library
+# plus its hq_platform wrappers (the shared poll-thread process and the captive
+# DNS responder used by the Wi-Fi provisioning portal). MQTT lives in its own
+# component (hq_mqtt), which reaches Mongoose only through the backend selected
+# in src/hq_mqtt/Kconfig.
 config HQ_MONGOOSE
-  bool "Mongoose (HTTP, DNS, MQTT, TLS)"
+  bool "Mongoose (HTTP, DNS, process)"
   default y
   depends on HQ_OSAL
   help
-    Build the Mongoose networking library and its hq_platform wrappers.
-    Mongoose requires OSAL.
-
-config HQ_MQTT
-  bool "MQTT client"
-  default y
-  depends on HQ_MONGOOSE
-  depends on HQ_NET
-  help
-    Build the MQTT client and configuration support. Today the MQTT
-    implementation lives in the Mongoose component and its transport is the
-    network service, so enabling MQTT requires both Mongoose and HQ_NET.
-
-if HQ_MQTT
-
-config MQTT_DEFAULT_ADDRESS
-  string "MQTT default broker address"
-  default "mqtt://192.168.1.169:1883"
-  help
-    Default broker URL used when mqtt.json is not present.
-
-config MQTT_DEFAULT_SSL
-  bool "MQTT default SSL enabled"
-  default n
-  help
-    Default SSL mode used when mqtt.json is not present.
-
-config MQTT_DEFAULT_TOPIC_PREFIX
-  string "MQTT default topic prefix"
-  default "/config/"
-  help
-    Default MQTT topic prefix used when mqtt.json is not present.
-
-config MQTT_DEFAULT_POST_TOPIC
-  string "MQTT default post-data topic"
-  default "/post_data/"
-  help
-    Default post-data topic used when mqtt.json is not present.
-
-config MQTT_DEFAULT_USERNAME
-  string "MQTT default username"
-  default ""
-  help
-    Default MQTT username used when mqtt.json is not present.
-
-config MQTT_DEFAULT_PASSWORD
-  string "MQTT default password"
-  default ""
-  help
-    Default MQTT password used when mqtt.json is not present.
-
-config MQTT_DEFAULT_CLIENT_ID
-  string "MQTT default client ID"
-  default "hq_"
-  help
-    Default MQTT client ID used when mqtt.json is not present.
-
-endif
+    Build the Mongoose networking library and its hq_platform wrappers: the
+    HTTP client/server engine, the DNS responder and the shared poll-thread
+    process. Mongoose requires OSAL. It carries no MQTT code: the MQTT client
+    is the hq_mqtt component.
 
 if HQ_MONGOOSE
 

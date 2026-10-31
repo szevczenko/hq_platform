@@ -51,7 +51,7 @@ set(CMD_ALL_SOURCES
 )
 
 if(ESP_PLATFORM)
-  set(CMD_REQUIRES osal wifi mongoose thingsboard)
+  set(CMD_REQUIRES osal wifi hq_mqtt thingsboard)
   if(CONFIG_CMD_ESP_OUTPUT_UART)
     list(APPEND CMD_REQUIRES driver)
   endif()
@@ -66,5 +66,5 @@ else()
     PUBLIC ${CMD_PUBLIC_INCLUDES}
     PRIVATE ${CMD_PRIVATE_INCLUDES} ${CMD_PLATFORM_INCLUDES}
   )
-  target_link_libraries(hq_cmd PUBLIC hq_osal hq_wifi hq_mongoose hq_thingsboard)
+  target_link_libraries(hq_cmd PUBLIC hq_osal hq_wifi hq_mqtt hq_thingsboard)
 endif()

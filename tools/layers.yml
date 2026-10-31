@@ -47,6 +47,7 @@ components:
   #  are introduced in M4)
   # connectivity
   hq_net: connectivity
+  hq_mqtt: connectivity
   wifi: connectivity
   wifi_provisioning: connectivity
   mongoose: connectivity
