@@ -37,9 +37,12 @@
 /* Module state                                                           */
 /* --------------------------------------------------------------------- */
 
-/* Sentinel used for "no retry target" table slots; must not match a
- * real state (real states are 0..10, so -1 is safe). */
+/* Sentinels used in table slots; must not match a real state. */
 #define HQ_APP_STATE_NONE_SAFE ((hq_app_state_t)-1)
+#define HQ_APP_STATE_NEXT_AFTER_CONFIGURATION ((hq_app_state_t)-2)
+#define HQ_APP_STATE_NEXT_AFTER_NETWORK ((hq_app_state_t)-3)
+#define HQ_APP_STATE_NEXT_AFTER_TLS ((hq_app_state_t)-4)
+#define HQ_APP_STATE_RETRY_FIRST_GATE ((hq_app_state_t)-5)
 
 /** @brief One legal transition of the machine. */
 typedef struct hq_app_state_transition {
@@ -62,6 +65,12 @@ typedef struct hq_app_state_transition {
  *   - FATAL:        any state -> FATAL (any owner; always honored),
  *   - RETRY_DUE:    SAFE_OFF -> retry target (owner TIMER; new episode).
  *
+ * The network-stage rows exist only when the matching profile gate is
+ * enabled.  Successful stage events carry a NEXT_AFTER_* sentinel that
+ * app_resolve_target() turns into the next enabled gate (or ONLINE), so
+ * disabling TLS, SYNC or the whole network chain needs no hand-written
+ * shortcut path.
+ *
  * The DISCONNECTED rows below are encoded with owner HQ_APP_OWNER_MQTT;
  * app_owner_ok() deliberately widens DISCONNECT-class rows to ALSO accept
  * HQ_APP_OWNER_NETWORK (both transports may report "transport down" — see the
@@ -83,22 +92,28 @@ static const hq_app_state_transition_t HQ_APP_STATE_TRANSITIONS[] = {
 	  HQ_APP_STATE_NONE_SAFE, false },
 	{ HQ_APP_STATE_FILESYSTEM, HQ_APP_EVENT_DISCONNECTED,
 	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
-	  HQ_APP_STATE_NETWORK, false },
+	  HQ_APP_STATE_RETRY_FIRST_GATE, false },
 	{ HQ_APP_STATE_CONFIGURATION, HQ_APP_EVENT_CONFIG_OK,
-	  HQ_APP_STATE_NETWORK, HQ_APP_OWNER_CONFIGURATION,
+	  HQ_APP_STATE_NEXT_AFTER_CONFIGURATION, HQ_APP_OWNER_CONFIGURATION,
 	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NONE_SAFE, false },
 	{ HQ_APP_STATE_CONFIGURATION, HQ_APP_EVENT_CONFIG_FAIL,
 	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_CONFIGURATION,
 	  HQ_APP_FAILURE_DEGRADED, HQ_APP_STATE_NONE_SAFE, false },
 	{ HQ_APP_STATE_CONFIGURATION, HQ_APP_EVENT_DISCONNECTED,
 	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
-	  HQ_APP_STATE_NETWORK, false },
+	  HQ_APP_STATE_RETRY_FIRST_GATE, false },
+#if HQ_APP_GATE_NETWORK_ENABLED
 	{ HQ_APP_STATE_NETWORK, HQ_APP_EVENT_NETWORK_CONNECTED,
-	  HQ_APP_STATE_TLS, HQ_APP_OWNER_NETWORK, HQ_APP_FAILURE_RETRYABLE,
-	  HQ_APP_STATE_NONE_SAFE, false },
+	  HQ_APP_STATE_NEXT_AFTER_NETWORK, HQ_APP_OWNER_NETWORK,
+	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NONE_SAFE, false },
 	{ HQ_APP_STATE_NETWORK, HQ_APP_EVENT_NETWORK_FAILED,
 	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_NETWORK, HQ_APP_FAILURE_RETRYABLE,
 	  HQ_APP_STATE_NETWORK, false },
+	{ HQ_APP_STATE_NETWORK, HQ_APP_EVENT_DISCONNECTED,
+	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_STATE_RETRY_FIRST_GATE, false },
+#endif
+#if HQ_APP_GATE_PROVISIONING_ENABLED
 	{ HQ_APP_STATE_NETWORK, HQ_APP_EVENT_PROVISIONING_STARTED,
 	  HQ_APP_STATE_PROVISIONING, HQ_APP_OWNER_NETWORK,
 	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NONE_SAFE, false },
@@ -108,36 +123,54 @@ static const hq_app_state_transition_t HQ_APP_STATE_TRANSITIONS[] = {
 	{ HQ_APP_STATE_PROVISIONING, HQ_APP_EVENT_PROVISIONING_FAILED,
 	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_NETWORK, HQ_APP_FAILURE_RETRYABLE,
 	  HQ_APP_STATE_NETWORK, false },
-	{ HQ_APP_STATE_NETWORK, HQ_APP_EVENT_DISCONNECTED,
-	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
-	  HQ_APP_STATE_NETWORK, false },
-	{ HQ_APP_STATE_TLS, HQ_APP_EVENT_TLS_CONNECTED, HQ_APP_STATE_SYNC,
-	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NONE_SAFE,
-	  false },
+#endif
+#if HQ_APP_GATE_TLS_ENABLED
+	{ HQ_APP_STATE_TLS, HQ_APP_EVENT_TLS_CONNECTED,
+	  HQ_APP_STATE_NEXT_AFTER_TLS, HQ_APP_OWNER_MQTT,
+	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NONE_SAFE, false },
 	{ HQ_APP_STATE_TLS, HQ_APP_EVENT_TLS_FAILED, HQ_APP_STATE_SAFE_OFF,
 	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_TLS,
 	  false },
 	{ HQ_APP_STATE_TLS, HQ_APP_EVENT_DISCONNECTED, HQ_APP_STATE_SAFE_OFF,
-	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NETWORK,
-	  false },
+	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_STATE_RETRY_FIRST_GATE, false },
+#endif
+#if HQ_APP_GATE_SYNC_ENABLED
 	{ HQ_APP_STATE_SYNC, HQ_APP_EVENT_SYNC_COMPLETE, HQ_APP_STATE_ONLINE,
-	  HQ_APP_OWNER_THINGSBOARD, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_OWNER_INTEGRATION, HQ_APP_FAILURE_RETRYABLE,
 	  HQ_APP_STATE_NONE_SAFE, false },
 	{ HQ_APP_STATE_SYNC, HQ_APP_EVENT_SYNC_FAILED, HQ_APP_STATE_SAFE_OFF,
-	  HQ_APP_OWNER_THINGSBOARD, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_SYNC,
+	  HQ_APP_OWNER_INTEGRATION, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_SYNC,
 	  false },
 	{ HQ_APP_STATE_SYNC, HQ_APP_EVENT_INVALID_STATE, HQ_APP_STATE_SAFE_OFF,
-	  HQ_APP_OWNER_THINGSBOARD, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_SYNC,
+	  HQ_APP_OWNER_INTEGRATION, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_SYNC,
 	  false },
 	{ HQ_APP_STATE_SYNC, HQ_APP_EVENT_DISCONNECTED, HQ_APP_STATE_SAFE_OFF,
-	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NETWORK,
-	  false },
+	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_STATE_RETRY_FIRST_GATE, false },
+#endif
+#if HQ_APP_HEARTBEAT_PATH_ACTIVE
+	{ HQ_APP_STATE_HEARTBEAT, HQ_APP_EVENT_HEARTBEAT, HQ_APP_STATE_ONLINE,
+	  HQ_APP_OWNER_HEARTBEAT, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_STATE_NONE_SAFE, false },
+	{ HQ_APP_STATE_HEARTBEAT, HQ_APP_EVENT_HEARTBEAT_LOST,
+	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_HEARTBEAT,
+	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_HEARTBEAT, false },
+	{ HQ_APP_STATE_ONLINE, HQ_APP_EVENT_HEARTBEAT, HQ_APP_STATE_ONLINE,
+	  HQ_APP_OWNER_HEARTBEAT, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_STATE_NONE_SAFE, false },
+	{ HQ_APP_STATE_ONLINE, HQ_APP_EVENT_HEARTBEAT_LOST,
+	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_HEARTBEAT,
+	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_HEARTBEAT, false },
+#endif
 	{ HQ_APP_STATE_ONLINE, HQ_APP_EVENT_DISCONNECTED, HQ_APP_STATE_SAFE_OFF,
-	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NETWORK,
-	  false },
+	  HQ_APP_OWNER_MQTT, HQ_APP_FAILURE_RETRYABLE,
+	  HQ_APP_STATE_RETRY_FIRST_GATE, false },
+#if HQ_APP_GATE_SYNC_ENABLED
 	{ HQ_APP_STATE_ONLINE, HQ_APP_EVENT_INVALID_STATE,
-	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_THINGSBOARD,
+	  HQ_APP_STATE_SAFE_OFF, HQ_APP_OWNER_INTEGRATION,
 	  HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_SYNC, false },
+#endif
 	{ HQ_APP_STATE_ONLINE, HQ_APP_EVENT_OTA_BEGIN, HQ_APP_STATE_OTA,
 	  HQ_APP_OWNER_OTA, HQ_APP_FAILURE_RETRYABLE, HQ_APP_STATE_NONE_SAFE,
 	  true },
@@ -217,17 +250,85 @@ static uint32_t app_now(void)
 	return s_state.cfg.now_fn();
 }
 
+/* --------------------------------------------------------------------- */
+/* Gate chain                                                             */
+/* --------------------------------------------------------------------- */
+
+/** @brief First stage the profile requires before ONLINE. */
+static hq_app_state_t app_first_active_gate(void)
+{
+#if HQ_APP_GATE_NETWORK_ENABLED
+	return HQ_APP_STATE_NETWORK;
+#elif HQ_APP_GATE_TLS_ENABLED
+	return HQ_APP_STATE_TLS;
+#elif HQ_APP_GATE_SYNC_ENABLED
+	return HQ_APP_STATE_SYNC;
+#elif HQ_APP_HEARTBEAT_PATH_ACTIVE
+	return HQ_APP_STATE_HEARTBEAT;
+#else
+	return HQ_APP_STATE_ONLINE;
+#endif
+}
+
+/** @brief Stage after NETWORK_CONNECTED (the next enabled network gate). */
+static hq_app_state_t app_next_after_network(void)
+{
+#if HQ_APP_GATE_TLS_ENABLED
+	return HQ_APP_STATE_TLS;
+#elif HQ_APP_GATE_SYNC_ENABLED
+	return HQ_APP_STATE_SYNC;
+#else
+	return HQ_APP_STATE_ONLINE;
+#endif
+}
+
+/** @brief Stage after TLS_CONNECTED. */
+static hq_app_state_t app_next_after_tls(void)
+{
+#if HQ_APP_GATE_SYNC_ENABLED
+	return HQ_APP_STATE_SYNC;
+#else
+	return HQ_APP_STATE_ONLINE;
+#endif
+}
+
+/** @brief Resolve a NEXT_AFTER_* table sentinel to the next enabled gate. */
+static hq_app_state_t app_resolve_target(hq_app_state_t target)
+{
+	if (target == HQ_APP_STATE_NEXT_AFTER_CONFIGURATION) {
+		return app_first_active_gate();
+	}
+	if (target == HQ_APP_STATE_NEXT_AFTER_NETWORK) {
+		return app_next_after_network();
+	}
+	if (target == HQ_APP_STATE_NEXT_AFTER_TLS) {
+		return app_next_after_tls();
+	}
+	return target;
+}
+
 static bool hq_app_state_is_disconnect_class(hq_app_state_event_t event)
 {
 	switch (event) {
 	case HQ_APP_EVENT_FS_FAIL:
 	case HQ_APP_EVENT_CONFIG_FAIL:
+#if HQ_APP_GATE_NETWORK_ENABLED
 	case HQ_APP_EVENT_NETWORK_FAILED:
+#endif
+#if HQ_APP_GATE_PROVISIONING_ENABLED
 	case HQ_APP_EVENT_PROVISIONING_FAILED:
+#endif
+#if HQ_APP_GATE_TLS_ENABLED
 	case HQ_APP_EVENT_TLS_FAILED:
+#endif
+#if HQ_APP_GATE_SYNC_ENABLED
 	case HQ_APP_EVENT_SYNC_FAILED:
-	case HQ_APP_EVENT_DISCONNECTED:
 	case HQ_APP_EVENT_INVALID_STATE:
+#endif
+#if HQ_APP_GATE_HEARTBEAT_ENABLED
+	case HQ_APP_EVENT_HEARTBEAT_LOST:
+#endif
+	case HQ_APP_EVENT_DISCONNECTED:
 	case HQ_APP_EVENT_OTA_FAILED:
 		return true;
 	default:
@@ -244,14 +345,26 @@ static const char *hq_app_state_name(hq_app_state_t state)
 		return "filesystem";
 	case HQ_APP_STATE_CONFIGURATION:
 		return "configuration";
+#if HQ_APP_GATE_NETWORK_ENABLED
 	case HQ_APP_STATE_NETWORK:
 		return "network";
+#endif
+#if HQ_APP_GATE_PROVISIONING_ENABLED
 	case HQ_APP_STATE_PROVISIONING:
 		return "provisioning";
+#endif
+#if HQ_APP_GATE_TLS_ENABLED
 	case HQ_APP_STATE_TLS:
 		return "tls";
+#endif
+#if HQ_APP_GATE_SYNC_ENABLED
 	case HQ_APP_STATE_SYNC:
 		return "sync";
+#endif
+#if HQ_APP_GATE_HEARTBEAT_ENABLED
+	case HQ_APP_STATE_HEARTBEAT:
+		return "heartbeat";
+#endif
 	case HQ_APP_STATE_ONLINE:
 		return "online";
 	case HQ_APP_STATE_SAFE_OFF:
@@ -277,28 +390,42 @@ static const char *app_event_name(hq_app_state_event_t event)
 		return "config-ok";
 	case HQ_APP_EVENT_CONFIG_FAIL:
 		return "config-fail";
+#if HQ_APP_GATE_NETWORK_ENABLED
 	case HQ_APP_EVENT_NETWORK_CONNECTED:
 		return "network-connected";
 	case HQ_APP_EVENT_NETWORK_FAILED:
 		return "network-failed";
+#endif
+#if HQ_APP_GATE_PROVISIONING_ENABLED
 	case HQ_APP_EVENT_PROVISIONING_STARTED:
 		return "provisioning-started";
 	case HQ_APP_EVENT_PROVISIONING_SUCCEEDED:
 		return "provisioning-succeeded";
 	case HQ_APP_EVENT_PROVISIONING_FAILED:
 		return "provisioning-failed";
+#endif
+#if HQ_APP_GATE_TLS_ENABLED
 	case HQ_APP_EVENT_TLS_CONNECTED:
 		return "tls-connected";
 	case HQ_APP_EVENT_TLS_FAILED:
 		return "tls-failed";
+#endif
+#if HQ_APP_GATE_SYNC_ENABLED
 	case HQ_APP_EVENT_SYNC_COMPLETE:
 		return "sync-complete";
 	case HQ_APP_EVENT_SYNC_FAILED:
 		return "sync-failed";
-	case HQ_APP_EVENT_DISCONNECTED:
-		return "disconnected";
 	case HQ_APP_EVENT_INVALID_STATE:
 		return "invalid-state";
+#endif
+#if HQ_APP_GATE_HEARTBEAT_ENABLED
+	case HQ_APP_EVENT_HEARTBEAT:
+		return "heartbeat";
+	case HQ_APP_EVENT_HEARTBEAT_LOST:
+		return "heartbeat-lost";
+#endif
+	case HQ_APP_EVENT_DISCONNECTED:
+		return "disconnected";
 	case HQ_APP_EVENT_OTA_BEGIN:
 		return "ota-begin";
 	case HQ_APP_EVENT_OTA_END:
@@ -328,8 +455,10 @@ static const char *app_owner_name(hq_app_transition_owner_t owner)
 		return "network";
 	case HQ_APP_OWNER_MQTT:
 		return "mqtt";
-	case HQ_APP_OWNER_THINGSBOARD:
-		return "thingsboard";
+	case HQ_APP_OWNER_INTEGRATION:
+		return "integration";
+	case HQ_APP_OWNER_HEARTBEAT:
+		return "heartbeat";
 	case HQ_APP_OWNER_TIMER:
 		return "timer";
 	case HQ_APP_OWNER_OTA:
@@ -445,7 +574,12 @@ static void app_arm_retry(hq_app_state_t target)
 static void app_enter_safe_off(const hq_app_state_transition_t *entry)
 {
 	if (entry->fcls == HQ_APP_FAILURE_RETRYABLE) {
-		app_arm_retry(entry->retry_target);
+		hq_app_state_t target = entry->retry_target;
+
+		if (target == HQ_APP_STATE_RETRY_FIRST_GATE) {
+			target = app_first_active_gate();
+		}
+		app_arm_retry(target);
 	} else {
 		/* Degraded (non-retryable): park without an automatic retry.
          * retry_attempts is deliberately NOT cleared: a degraded park must
@@ -483,8 +617,11 @@ static const hq_app_state_transition_t *app_lookup(hq_app_state_t state,
  * @brief Owner acceptance rule (lock held).
  *
  * The DISCONNECTED event may be reported by either transport context —
- * the Wi-Fi adapter (HQ_APP_OWNER_NETWORK) or the MQTT/TLS layer
+ * the network adapter (HQ_APP_OWNER_NETWORK) or the MQTT/TLS layer
  * (HQ_APP_OWNER_MQTT) — both are legitimate owners of "transport down".
+ * Heartbeat events are local-liveness reports and are accepted from any
+ * reporting context (the heartbeat producer is a profile concern, not a
+ * transport).
  */
 static bool app_owner_ok(const hq_app_state_transition_t *entry,
 			 hq_app_transition_owner_t owner)
@@ -492,6 +629,12 @@ static bool app_owner_ok(const hq_app_state_transition_t *entry,
 	if (entry->owner == owner) {
 		return true;
 	}
+#if HQ_APP_GATE_HEARTBEAT_ENABLED
+	if ((entry->event == HQ_APP_EVENT_HEARTBEAT) ||
+	    (entry->event == HQ_APP_EVENT_HEARTBEAT_LOST)) {
+		return true;
+	}
+#endif
 	return (entry->event == HQ_APP_EVENT_DISCONNECTED) &&
 	       ((owner == HQ_APP_OWNER_NETWORK) ||
 		(owner == HQ_APP_OWNER_MQTT));
@@ -802,8 +945,10 @@ hq_app_state_deliver_locked(hq_app_state_event_t event,
 	if (entry->to == HQ_APP_STATE_SAFE_OFF) {
 		app_enter_safe_off(entry);
 	} else {
-		app_do_transition(entry->to, entry->event, entry->owner);
-		if (entry->to == HQ_APP_STATE_ONLINE) {
+		hq_app_state_t to = app_resolve_target(entry->to);
+
+		app_do_transition(to, entry->event, entry->owner);
+		if (to == HQ_APP_STATE_ONLINE) {
 			/* Arriving online resets the retry budget: a healed link may
              * consume a full fresh budget for the next outage. */
 			app_clear_retry();

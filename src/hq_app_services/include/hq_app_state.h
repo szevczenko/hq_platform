@@ -5,30 +5,45 @@
  * Normative public API of the product-owned application state owner.
  *
  * This component turns the boot sequence "boot -> safe-off -> filesystem ->
- * configuration -> Wi-Fi -> provisioning (only when no saved station
- * credential exists) -> verified MQTT/TLS -> state sync -> online" and
- * every error path into ONE explicit state machine, and attaches the
- * application watchdog policy to it.  Events cross the Wi-Fi, MQTT,
- * ThingsBoard, timer, OTA and application contexts; this module is the
- * single owner of the state, of the legal-transition table, of the stale-
- * callback (generation/session) rejection and of the bounded retry/backoff
- * schedule.  Exactly one task — the integrator's supervisor loop, the only
- * caller of hq_app_state_poll() — owns watchdog feeding.
+ * configuration -> enabled gates -> online" and every error path into ONE
+ * explicit state machine, and attaches the application watchdog policy to
+ * it.  Events cross the network, MQTT, integration, timer, OTA and
+ * application contexts; this module is the single owner of the state, of
+ * the legal-transition table, of the stale-callback (generation/session)
+ * rejection and of the bounded retry/backoff schedule.  Exactly one task —
+ * the integrator's supervisor loop, the only caller of
+ * hq_app_state_poll() — owns watchdog feeding.
+ *
+ * The network chain is assembled from the profile gates:
+ * HQ_APP_GATE_NETWORK adds NETWORK, HQ_APP_GATE_PROVISIONING adds the
+ * PROVISIONING sub-state, HQ_APP_GATE_TLS adds TLS and HQ_APP_GATE_SYNC
+ * adds SYNC.  Disabled gates remove their state and events from the API
+ * entirely.  A profile with no network gate either reaches ONLINE straight
+ * from CONFIGURATION or, when HQ_APP_GATE_HEARTBEAT is enabled, waits in
+ * HEARTBEAT for a valid local liveness heartbeat; losing that heartbeat
+ * fails off like any other enabled gate.
  *
  * State machine (normative)
  * -------------------------
  *   - #HQ_APP_STATE_BOOT           — entry state after init/start; output off.
  *   - #HQ_APP_STATE_FILESYSTEM     — waiting for the LittleFS bootstrap result.
  *   - #HQ_APP_STATE_CONFIGURATION  — waiting for product config validation.
- *   - #HQ_APP_STATE_NETWORK        — waiting for the Wi-Fi connection gate;
- *                                 may enter #HQ_APP_STATE_PROVISIONING when no
- *                                 saved station credential exists.
- *   - #HQ_APP_STATE_PROVISIONING   — Wi-Fi provisioning active (bounded retry
- *                                 on failure); output off; a device with
- *                                 saved credentials never enters it.
- *   - #HQ_APP_STATE_TLS            — waiting for verified MQTT/TLS.
- *   - #HQ_APP_STATE_SYNC           — waiting for ThingsBoard desired-state sync.
- *   - #HQ_APP_STATE_ONLINE         — all gates passed; output may be active.
+ *   - #HQ_APP_STATE_NETWORK        — only with HQ_APP_GATE_NETWORK; waiting
+ *                                 for the connection gate; may enter
+ *                                 #HQ_APP_STATE_PROVISIONING when no saved
+ *                                 station credential exists.
+ *   - #HQ_APP_STATE_PROVISIONING   — only with HQ_APP_GATE_PROVISIONING;
+ *                                 provisioning active (bounded retry on
+ *                                 failure); output off.
+ *   - #HQ_APP_STATE_TLS            — only with HQ_APP_GATE_TLS; waiting for
+ *                                 a verified MQTT/TLS connection.
+ *   - #HQ_APP_STATE_SYNC           — only with HQ_APP_GATE_SYNC; waiting for
+ *                                 the integration desired-state sync.
+ *   - #HQ_APP_STATE_HEARTBEAT      — only with HQ_APP_GATE_HEARTBEAT on a
+ *                                 profile with no network gate; waiting for
+ *                                 a valid local liveness heartbeat.
+ *   - #HQ_APP_STATE_ONLINE         — all enabled gates passed; output may be
+ *                                 active.
  *   - #HQ_APP_STATE_SAFE_OFF       — degraded; every failure path converges
  *                                 here; output is off; bounded retry only.
  *   - #HQ_APP_STATE_FATAL          — unrecoverable; output off; only an external
@@ -38,13 +53,12 @@
  *                                 progress blink); completion returns to
  *                                 boot; failure returns online.
  *
- * The only legal path into #HQ_APP_STATE_ONLINE requires a successful
- * filesystem, configuration, Wi-Fi (including Wi-Fi provisioning when no
- * saved station credential exists — a device with saved credentials may
- * pass straight through without entering PROVISIONING), verified TLS AND
- * synchronization — nothing shorter can reach online. A configured
- * safe-state callback runs before non-online transitions complete and
- * before safety-class events are dropped.
+ * #HQ_APP_STATE_ONLINE is reachable only after a successful filesystem and
+ * configuration phase AND every gate the profile enables: network (with
+ * provisioning when configured), verified TLS, integration synchronization
+ * or the local liveness heartbeat.  A configured safe-state callback runs
+ * before non-online transitions complete and before safety-class events are
+ * dropped.
  *
  * Legal transitions, events and transition owners
  * -----------------------------------------------
@@ -56,42 +70,53 @@
  *   BOOT        -- start (BOOTSTRAP) -------------> FILESYSTEM
  *   FILESYSTEM  -- FS_OK (FILESYSTEM) ------------> CONFIGURATION
  *   FILESYSTEM  -- FS_FAIL (FILESYSTEM) ----------> SAFE_OFF      (degraded)
- *   FILESYSTEM  -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry NETWORK)
- *   CONFIGURATION-- CONFIG_OK (CONFIGURATION) ----> NETWORK
+ *   FILESYSTEM  -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry first gate)
+ *   CONFIGURATION-- CONFIG_OK (CONFIGURATION) ----> first enabled gate
  *   CONFIGURATION-- CONFIG_FAIL (CONFIGURATION) --> SAFE_OFF      (degraded)
- *   CONFIGURATION-- DISCONNECTED (NETWORK/MQTT) --> SAFE_OFF      (retry NETWORK)
- *   NETWORK     -- NETWORK_CONNECTED (NETWORK) --> TLS
+ *   CONFIGURATION-- DISCONNECTED (NETWORK/MQTT) --> SAFE_OFF      (retry first gate)
+ *   NETWORK     -- NETWORK_CONNECTED (NETWORK) --> TLS|SYNC|ONLINE (next enabled gate)
  *   NETWORK     -- NETWORK_FAILED (NETWORK) ------> SAFE_OFF      (retry NETWORK)
  *   NETWORK     -- PROVISIONING_STARTED (NETWORK) -> PROVISIONING (no saved credential)
  *   PROVISIONING-- PROVISIONING_SUCCEEDED (NETWORK) -> NETWORK    (credential saved)
  *   PROVISIONING-- PROVISIONING_FAILED (NETWORK) ----> SAFE_OFF   (retry NETWORK)
- *   NETWORK     -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry NETWORK)
- *   TLS         -- TLS_CONNECTED (MQTT) ----------> SYNC
+ *   NETWORK     -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry first gate)
+ *   TLS         -- TLS_CONNECTED (MQTT) ----------> SYNC|ONLINE   (next enabled gate)
  *   TLS         -- TLS_FAILED (MQTT) -------------> SAFE_OFF      (retry TLS)
- *   TLS         -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry NETWORK)
- *   SYNC        -- SYNC_COMPLETE (THINGSBOARD) ---> ONLINE
- *   SYNC        -- SYNC_FAILED (THINGSBOARD) -----> SAFE_OFF      (retry SYNC)
- *   SYNC        -- INVALID_STATE (THINGSBOARD) ---> SAFE_OFF      (retry SYNC)
- *   SYNC        -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry NETWORK)
- *   ONLINE      -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry NETWORK)
- *   ONLINE      -- INVALID_STATE (THINGSBOARD) ---> SAFE_OFF      (retry SYNC)
+ *   TLS         -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry first gate)
+ *   SYNC        -- SYNC_COMPLETE (INTEGRATION) ---> ONLINE
+ *   SYNC        -- SYNC_FAILED (INTEGRATION) -----> SAFE_OFF      (retry SYNC)
+ *   SYNC        -- INVALID_STATE (INTEGRATION) ---> SAFE_OFF      (retry SYNC)
+ *   SYNC        -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry first gate)
+ *   HEARTBEAT   -- HEARTBEAT (HEARTBEAT) ---------> ONLINE
+ *   HEARTBEAT   -- HEARTBEAT_LOST (HEARTBEAT) ----> SAFE_OFF      (retry HEARTBEAT)
+ *   ONLINE      -- HEARTBEAT (HEARTBEAT) ---------> ONLINE        (liveness refresh)
+ *   ONLINE      -- HEARTBEAT_LOST (HEARTBEAT) ----> SAFE_OFF      (retry HEARTBEAT)
+ *   ONLINE      -- DISCONNECTED (NETWORK/MQTT) ---> SAFE_OFF      (retry first gate)
+ *   ONLINE      -- INVALID_STATE (INTEGRATION) ---> SAFE_OFF      (retry SYNC)
  *   ONLINE      -- OTA_BEGIN (OTA) ---------------> OTA
  *   SAFE_OFF    -- OTA_BEGIN (OTA) ---------------> OTA
  *   OTA         -- OTA_END (OTA) -----------------> BOOT
  *   OTA         -- OTA_FAILED (OTA) --------------> ONLINE        (desired state re-applied by the owner)
- *   SAFE_OFF    -- RETRY_DUE (TIMER, internal) ---> NETWORK|TLS|SYNC (see Retry)
+ *   SAFE_OFF    -- RETRY_DUE (TIMER, internal) ---> first gate|failed stage (see Retry)
  *   any         -- RESET (EXTERNAL) --------------> BOOT
  *   any         -- FATAL (any owner) -------------> FATAL
  *
+ * "first enabled gate" is NETWORK, TLS, SYNC, HEARTBEAT (in that order) or
+ * ONLINE when the profile enables none.  NETWORK_CONNECTED advances to the
+ * next enabled TLS/SYNC gate or ONLINE; TLS_CONNECTED advances to SYNC when
+ * enabled or ONLINE.  A gate disabled by the profile has neither a state nor
+ * an event in this API.
+ *
  * The DISCONNECTED rows above are ENCODED in the table with owner
  * HQ_APP_OWNER_MQTT, but the runtime app_owner_ok() deliberately widens every
- * DISCONNECT-class row to ALSO accept HQ_APP_OWNER_NETWORK — both the Wi-Fi
+ * DISCONNECT-class row to ALSO accept HQ_APP_OWNER_NETWORK — both the network
  * adapter (HQ_APP_OWNER_NETWORK) and the MQTT/TLS layer (HQ_APP_OWNER_MQTT) are
  * legitimate reporters of "transport down".  The "(NETWORK/MQTT)" owner
  * shown on those rows is that widened set: a row labeled MQTT therefore
  * accepts NETWORK for DISCONNECT-class events (no behavior difference —
  * this just makes the already-widened owner set explicit here and in the
- * encoded table).
+ * encoded table).  Heartbeat events are accepted from any reporting context
+ * (the local safety logic is not tied to a transport).
  *
  * A successful transition back to #HQ_APP_STATE_SAFE_OFF/... is produced by
  * the events above; the module enforces them and drops everything else as
@@ -99,16 +124,17 @@
  *
  * Retry and bounded backoff
  * -------------------------
- * Recoverable failures (PROVISIONING_FAILED, NETWORK_FAILED, TLS_FAILED,
- * SYNC_FAILED, INVALID_STATE, DISCONNECTED) park the machine in
- * #HQ_APP_STATE_SAFE_OFF and schedule ONE retry after a bounded,
+ * Recoverable failures (NETWORK_FAILED, PROVISIONING_FAILED, TLS_FAILED,
+ * SYNC_FAILED, INVALID_STATE, HEARTBEAT_LOST, DISCONNECTED) park the machine
+ * in #HQ_APP_STATE_SAFE_OFF and schedule ONE retry after a bounded,
  * exponentially-growing delay (2 ^ attempt, capped): default 2000 ms
  * first, 30000 ms cap, at most #HQ_APP_STATE_RETRY_MAX_ATTEMPTS_DEFAULT (5)
  * retry transitions per recovery episode.  The retry returns to the exact
  * stage that failed (network — including after a provisioning failure,
- * because the provisioning adapter is owned by the network stage — TLS or
- * sync) so a stage that already passed is never repeated
- * (no filesystem re-mount storms, no Wi-Fi re-scan storms).  Non-retryable
+ * because the provisioning adapter is owned by the network stage — TLS,
+ * sync or heartbeat) so a stage that already passed is never repeated
+ * (no filesystem re-mount storms, no network re-scan storms).  A transport
+ * loss retries the first gate the profile enables.  Non-retryable
  * failures (FS_FAIL, CONFIG_FAIL) park degraded WITHOUT an
  * automatic retry: recovery is an explicit RESET/provisioning/OTA action.
  * When the retry budget is exhausted the machine parks in SAFE_OFF and
@@ -134,17 +160,17 @@
  *     owner).  They are dropped and counted (hq_app_state_invalid_dropped()).
  *
  * Safety-first exception: DISCONNECT-class events (DISCONNECTED,
- * *_FAILED, PROVISIONING_FAILED, INVALID_STATE, FS_FAIL, CONFIG_FAIL,
- * OTA_FAILED) ALWAYS invoke the configured safe-state callback BEFORE the
- * drop. #HQ_APP_EVENT_FATAL is always honored (any session,
+ * *_FAILED, PROVISIONING_FAILED, HEARTBEAT_LOST, INVALID_STATE, FS_FAIL,
+ * CONFIG_FAIL, OTA_FAILED) ALWAYS invoke the configured safe-state callback
+ * BEFORE the drop. #HQ_APP_EVENT_FATAL is always honored (any session,
  * any owner): a fatal failure report is never treated as stale.
  *
  * Watchdog policy (owner, feed, timeout, blocking constraints)
  * -----------------------------------------------------------
  * The application watchdog is owned by EXACTLY ONE task: the integrator's
  * supervisor loop, the only caller of hq_app_state_poll().  All other
- * contexts (Wi-Fi worker, MQTT/TLS connect, ThingsBoard callbacks, timer,
- * OTA) deliver events only and never poll/feed.
+ * contexts (network worker, MQTT/TLS connect, integration callbacks,
+ * heartbeat source, timer, OTA) deliver events only and never poll/feed.
  *
  *   - Feed points: every hq_app_state_poll() call is a feed; every successful
  *     state transition also refreshes the deadline (forward progress).  A
@@ -196,8 +222,66 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "hq_config.h"
+
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+/*
+ * Configuration gates
+ * -------------------
+ * The network stages of the state machine exist only when the corresponding
+ * profile gate is enabled.  A disabled gate removes both its state and its
+ * events from the API, so a core-only image cannot reference a stage it does
+ * not have.  The profile-level Kconfig symbols are HQ_APP_GATE_*.
+ */
+#if defined(CONFIG_HQ_APP_GATE_NETWORK) && CONFIG_HQ_APP_GATE_NETWORK
+#define HQ_APP_GATE_NETWORK_ENABLED 1
+#else
+#define HQ_APP_GATE_NETWORK_ENABLED 0
+#endif
+
+#if defined(CONFIG_HQ_APP_GATE_PROVISIONING) && CONFIG_HQ_APP_GATE_PROVISIONING
+#define HQ_APP_GATE_PROVISIONING_ENABLED 1
+#else
+#define HQ_APP_GATE_PROVISIONING_ENABLED 0
+#endif
+
+#if defined(CONFIG_HQ_APP_GATE_TLS) && CONFIG_HQ_APP_GATE_TLS
+#define HQ_APP_GATE_TLS_ENABLED 1
+#else
+#define HQ_APP_GATE_TLS_ENABLED 0
+#endif
+
+#if defined(CONFIG_HQ_APP_GATE_SYNC) && CONFIG_HQ_APP_GATE_SYNC
+#define HQ_APP_GATE_SYNC_ENABLED 1
+#else
+#define HQ_APP_GATE_SYNC_ENABLED 0
+#endif
+
+#if defined(CONFIG_HQ_APP_GATE_HEARTBEAT) && CONFIG_HQ_APP_GATE_HEARTBEAT
+#define HQ_APP_GATE_HEARTBEAT_ENABLED 1
+#else
+#define HQ_APP_GATE_HEARTBEAT_ENABLED 0
+#endif
+
+#if HQ_APP_GATE_PROVISIONING_ENABLED && !HQ_APP_GATE_NETWORK_ENABLED
+#error "HQ_APP_GATE_PROVISIONING requires HQ_APP_GATE_NETWORK"
+#endif
+
+/*
+ * Heartbeat is the local-liveness alternative to the network chain: it is
+ * used when the profile has no network stage to wait for.  A profile that
+ * enables a network stage keeps the historical network path and therefore
+ * does not insert the heartbeat stage.
+ */
+#if HQ_APP_GATE_HEARTBEAT_ENABLED && !HQ_APP_GATE_NETWORK_ENABLED &&     \
+	!HQ_APP_GATE_PROVISIONING_ENABLED && !HQ_APP_GATE_TLS_ENABLED && \
+	!HQ_APP_GATE_SYNC_ENABLED
+#define HQ_APP_HEARTBEAT_PATH_ACTIVE 1
+#else
+#define HQ_APP_HEARTBEAT_PATH_ACTIVE 0
 #endif
 
 /* --------------------------------------------------------------------- */
@@ -264,11 +348,22 @@ typedef enum hq_app_state {
 	HQ_APP_STATE_BOOT = 0, /**< Entry; not yet started; output off. */
 	HQ_APP_STATE_FILESYSTEM, /**< Waiting for filesystem bootstrap result. */
 	HQ_APP_STATE_CONFIGURATION, /**< Waiting for product configuration validation. */
-	HQ_APP_STATE_NETWORK, /**< Waiting for the Wi-Fi connection gate. */
-	HQ_APP_STATE_PROVISIONING, /**< Wi-Fi provisioning active (no saved
-                                      station credential); output off. */
+#if HQ_APP_GATE_NETWORK_ENABLED
+	HQ_APP_STATE_NETWORK, /**< Waiting for the network connection gate. */
+#endif
+#if HQ_APP_GATE_PROVISIONING_ENABLED
+	HQ_APP_STATE_PROVISIONING, /**< Provisioning active (no saved
+                                      credential); output off. */
+#endif
+#if HQ_APP_GATE_TLS_ENABLED
 	HQ_APP_STATE_TLS, /**< Waiting for verified MQTT/TLS. */
-	HQ_APP_STATE_SYNC, /**< Waiting for ThingsBoard desired-state sync. */
+#endif
+#if HQ_APP_GATE_SYNC_ENABLED
+	HQ_APP_STATE_SYNC, /**< Waiting for integration desired-state sync. */
+#endif
+#if HQ_APP_GATE_HEARTBEAT_ENABLED
+	HQ_APP_STATE_HEARTBEAT, /**< Waiting for the local liveness heartbeat. */
+#endif
 	HQ_APP_STATE_ONLINE, /**< All gates passed; output may be active. */
 	HQ_APP_STATE_SAFE_OFF, /**< Degraded; output off; bounded retry only. */
 	HQ_APP_STATE_FATAL, /**< Unrecoverable; output off; reset required. */
@@ -288,17 +383,29 @@ typedef enum hq_app_state_event {
 	HQ_APP_EVENT_FS_FAIL, /**< Filesystem bootstrap failed (degraded). */
 	HQ_APP_EVENT_CONFIG_OK, /**< Product configuration validated. */
 	HQ_APP_EVENT_CONFIG_FAIL, /**< Product configuration rejected (degraded). */
-	HQ_APP_EVENT_NETWORK_CONNECTED, /**< Wi-Fi connection established. */
-	HQ_APP_EVENT_NETWORK_FAILED, /**< Wi-Fi connect failed or timed out (retryable). */
-	HQ_APP_EVENT_PROVISIONING_STARTED, /**< Wi-Fi provisioning starts (no saved station credential). */
+#if HQ_APP_GATE_NETWORK_ENABLED
+	HQ_APP_EVENT_NETWORK_CONNECTED, /**< Network connection established. */
+	HQ_APP_EVENT_NETWORK_FAILED, /**< Network connect failed or timed out (retryable). */
+#endif
+#if HQ_APP_GATE_PROVISIONING_ENABLED
+	HQ_APP_EVENT_PROVISIONING_STARTED, /**< Provisioning starts (no saved credential). */
 	HQ_APP_EVENT_PROVISIONING_SUCCEEDED, /**< Provisioning credential saved; station may now connect. */
 	HQ_APP_EVENT_PROVISIONING_FAILED, /**< Provisioning failed/timed out (retryable). */
+#endif
+#if HQ_APP_GATE_TLS_ENABLED
 	HQ_APP_EVENT_TLS_CONNECTED, /**< Verified MQTT/TLS connection established. */
 	HQ_APP_EVENT_TLS_FAILED, /**< Verified TLS connect failed (retryable). */
+#endif
+#if HQ_APP_GATE_SYNC_ENABLED
 	HQ_APP_EVENT_SYNC_COMPLETE, /**< Complete valid desired state synchronized. */
 	HQ_APP_EVENT_SYNC_FAILED, /**< Synchronization attempt failed (retryable). */
-	HQ_APP_EVENT_DISCONNECTED, /**< Transport/network lost (retryable). */
 	HQ_APP_EVENT_INVALID_STATE, /**< Invalid/partial desired-state data (retryable). */
+#endif
+#if HQ_APP_GATE_HEARTBEAT_ENABLED
+	HQ_APP_EVENT_HEARTBEAT, /**< A valid local liveness heartbeat was observed. */
+	HQ_APP_EVENT_HEARTBEAT_LOST, /**< The local liveness heartbeat was lost (retryable). */
+#endif
+	HQ_APP_EVENT_DISCONNECTED, /**< Transport/network lost (retryable). */
 	HQ_APP_EVENT_OTA_BEGIN, /**< OTA session starts (online update). */
 	HQ_APP_EVENT_OTA_END, /**< OTA completed; reboot back to boot. */
 	HQ_APP_EVENT_OTA_FAILED, /**< OTA aborted/failed (back online). */
@@ -322,13 +429,14 @@ typedef enum hq_app_transition_owner {
 	HQ_APP_OWNER_BOOTSTRAP = 0, /**< The boot sequence / app entry. */
 	HQ_APP_OWNER_FILESYSTEM, /**< Filesystem bootstrap context. */
 	HQ_APP_OWNER_CONFIGURATION, /**< Configuration loading context. */
-	HQ_APP_OWNER_NETWORK, /**< Wi-Fi adapter / provisioning adapter callbacks. */
+	HQ_APP_OWNER_NETWORK, /**< Network adapter / provisioning adapter callbacks. */
 	HQ_APP_OWNER_MQTT, /**< MQTT/TLS connect/verified-TLS context. */
-	HQ_APP_OWNER_THINGSBOARD, /**< ThingsBoard attribute/sync callbacks. */
+	HQ_APP_OWNER_INTEGRATION, /**< Integration attribute/sync callbacks. */
 	HQ_APP_OWNER_TIMER, /**< The machine's own retry timer. */
 	HQ_APP_OWNER_OTA, /**< OTA supervisor context. */
 	HQ_APP_OWNER_WATCHDOG, /**< The application watchdog. */
-	HQ_APP_OWNER_EXTERNAL /**< External/provisioning/reset context. */
+	HQ_APP_OWNER_EXTERNAL, /**< External/provisioning/reset context. */
+	HQ_APP_OWNER_HEARTBEAT /**< Local safety-logic liveness context. */
 } hq_app_transition_owner_t;
 
 /* --------------------------------------------------------------------- */

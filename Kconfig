@@ -94,9 +94,9 @@ menu "Application lifecycle"
 # cannot be enabled, and a defconfig that requests it anyway is rejected at
 # configure time by scripts/validate_config.py.
 #
-# In this migration stage the gates are configuration only: hq_app_state still
-# evaluates every gate unconditionally and the component code starts honouring
-# the symbols in stage M2.
+# hq_app_state honours the gates: a disabled gate removes its state and
+# events from the component. The provisioning sub-state extends the network
+# stage, so its gate requires the network gate.
 
 config HQ_APP_GATE_NETWORK
   bool "Network gate (IP connectivity)"
@@ -113,12 +113,14 @@ config HQ_APP_GATE_PROVISIONING
   bool "Provisioning gate (Wi-Fi HTTP portal)"
   default y
   depends on HQ_APP_SERVICES
+  depends on HQ_APP_GATE_NETWORK
   depends on HQ_WIFI_PROVISIONING
   help
     Wait for the Wi-Fi provisioning portal while no usable credentials are
     stored. The gate requires the provisioning component: without
     HQ_WIFI_PROVISIONING there is no portal to wait for, so the gate is
-    disabled with it.
+    disabled with it. Provisioning is a sub-state of the network stage, so
+    the gate also requires HQ_APP_GATE_NETWORK.
 
 config HQ_APP_GATE_TLS
   bool "TLS gate (verified broker connection)"
@@ -147,7 +149,9 @@ config HQ_APP_GATE_HEARTBEAT
   help
     Wait for the first heartbeat of the local safety logic. The gate has no
     connectivity dependency: a device with no network still reports liveness,
-    and a fieldbus-only profile reaches ONLINE through this gate.
+    and a fieldbus-only profile reaches ONLINE through this gate. A profile
+    with no network gate waits in HEARTBEAT for a valid beat before ONLINE;
+    losing that beat fails off to SAFE_OFF with a bounded retry.
 
 endmenu
 

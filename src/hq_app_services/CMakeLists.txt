@@ -3,7 +3,10 @@ set(HQ_APP_SERVICES_SOURCES
   "hq_device_info.c"
   "hq_app_state.c"
 )
-set(HQ_APP_SERVICES_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set(HQ_APP_SERVICES_INCLUDE_DIRS
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${HQ_CONFIG_DIR}"
+)
 
 if(ESP_PLATFORM)
   idf_component_register(

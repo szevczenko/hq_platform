@@ -295,7 +295,7 @@ connectivity dependency, so a fieldbus-only or offline profile still reaches
 | Symbol | Meaning | Depends on | Default |
 |--------|---------|------------|---------|
 | `HQ_APP_GATE_NETWORK` | Network link established | `HQ_APP_SERVICES`, `HQ_NET` | `y` |
-| `HQ_APP_GATE_PROVISIONING` | Provisioning finished (when provisioning is enabled) | `HQ_APP_SERVICES`, `HQ_WIFI_PROVISIONING` | `y` |
+| `HQ_APP_GATE_PROVISIONING` | Provisioning finished (when provisioning is enabled) | `HQ_APP_SERVICES`, `HQ_APP_GATE_NETWORK`, `HQ_WIFI_PROVISIONING` | `y` |
 | `HQ_APP_GATE_TLS` | TLS session to the broker verified | `HQ_APP_SERVICES`, `HQ_MQTT` | `y` |
 | `HQ_APP_GATE_SYNC` | Integration published its initial desired state | `HQ_APP_SERVICES`, `HQ_THINGSBOARD` | `y` |
 | `HQ_APP_GATE_HEARTBEAT` | First heartbeat of the local safety logic observed | `HQ_APP_SERVICES` | `y` |
@@ -327,9 +327,12 @@ Application lifecycle
   [*] Heartbeat gate (liveness)
 ```
 
-In this migration stage the gates are configuration only: `hq_app_state` still
-evaluates every gate unconditionally, and the component code starts honouring
-the symbols in stage M2.
+`hq_app_state` honours the gates at compile time: a disabled gate removes its
+state and events from the component. A profile with no network gate reaches
+`ONLINE` directly from `CONFIGURATION`, or through the `HEARTBEAT` gate when
+that gate is enabled; losing a valid heartbeat fails off to `SAFE_OFF`.
+`HQ_APP_GATE_PROVISIONING` is a sub-state of the network stage and therefore
+also depends on `HQ_APP_GATE_NETWORK`.
 
 ## Configuration validation
 
