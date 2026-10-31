@@ -451,6 +451,7 @@ For ESP-IDF settings required by each CMD output mode, see [ESP_UART_Configurati
 
 - [OSAL_SPECIFICATION.md](docs/OSAL_SPECIFICATION.md) - OSAL API specification
 - [HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) - Build system details
+- [DEVICE_INFO.md](docs/DEVICE_INFO.md) - Device-info and manufacturing JSON documents
 - [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md) - ESP CMD output configuration
 - [OSAL_Task_Management.md](docs/OSAL_Task_Management.md) - Task API
 - [OSAL_Semaphore_API.md](docs/OSAL_Semaphore_API.md) - Semaphore API

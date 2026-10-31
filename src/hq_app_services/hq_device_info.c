@@ -51,13 +51,25 @@ static bool hq_device_keys(const cJSON *root, const char *const *keys,
 	return count == expected;
 }
 
+static hq_json_doc_status_t hq_device_schema_status(const cJSON *version,
+						    uint32_t expected)
+{
+	if (!cJSON_IsNumber(version) || version->valuedouble < 0.0 ||
+	    version->valuedouble > 65535.0 ||
+	    version->valuedouble != (double)(int)version->valuedouble) {
+		return HQ_JSON_DOC_ERR_MALFORMED;
+	}
+	return (uint32_t)version->valuedouble == expected ?
+		       HQ_JSON_DOC_OK :
+		       HQ_JSON_DOC_ERR_UNSUPPORTED;
+}
+
 static hq_json_doc_status_t hq_device_validate(const char *json, size_t length,
 					       void *context)
 {
 	static const char *const device_keys[] = { "schema_version", "product",
 						   "hardware_revision",
-						   "serial",
-						   "thingsboard_name" };
+						   "serial", "integration_id" };
 	static const char *const manufacturing_keys[] = { "schema_version",
 							  "manufacturing_state",
 							  "credential_mode" };
@@ -72,10 +84,20 @@ static hq_json_doc_status_t hq_device_validate(const char *json, size_t length,
 				   sizeof(manufacturing_keys) /
 					   sizeof(manufacturing_keys[0]) :
 				   sizeof(device_keys) / sizeof(device_keys[0]);
-	bool valid = hq_device_keys(root, keys, key_count);
-	cJSON *version =
-		cJSON_GetObjectItemCaseSensitive(root, "schema_version");
-	valid = valid && cJSON_IsNumber(version) && version->valuedouble == 1.0;
+	uint32_t expected_version =
+		validation->manufacturing ?
+			HQ_DEVICE_MANUFACTURING_SCHEMA_VERSION :
+			HQ_DEVICE_INFO_SCHEMA_VERSION;
+	/*
+	 * The version is checked before the member set: a file written for an
+	 * older schema must report "unsupported" instead of a generic
+	 * malformed-document error.
+	 */
+	hq_json_doc_status_t status = hq_device_schema_status(
+		cJSON_GetObjectItemCaseSensitive(root, "schema_version"),
+		expected_version);
+	bool valid = status == HQ_JSON_DOC_OK &&
+		     hq_device_keys(root, keys, key_count);
 	if (!validation->manufacturing && valid) {
 		cJSON *product =
 			cJSON_GetObjectItemCaseSensitive(root, "product");
@@ -83,8 +105,8 @@ static hq_json_doc_status_t hq_device_validate(const char *json, size_t length,
 			root, "hardware_revision");
 		cJSON *serial =
 			cJSON_GetObjectItemCaseSensitive(root, "serial");
-		cJSON *name = cJSON_GetObjectItemCaseSensitive(
-			root, "thingsboard_name");
+		cJSON *integration = cJSON_GetObjectItemCaseSensitive(
+			root, "integration_id");
 		valid = cJSON_IsString(product) &&
 			product->valuestring != NULL &&
 			hq_device_ascii(product->valuestring,
@@ -97,9 +119,10 @@ static hq_json_doc_status_t hq_device_validate(const char *json, size_t length,
 			cJSON_IsString(serial) && serial->valuestring != NULL &&
 			hq_device_ascii(serial->valuestring,
 					HQ_DEVICE_INFO_SERIAL_MAX_LEN) &&
-			cJSON_IsString(name) && name->valuestring != NULL &&
-			hq_device_ascii(name->valuestring,
-					HQ_DEVICE_INFO_NAME_MAX_LEN);
+			cJSON_IsString(integration) &&
+			integration->valuestring != NULL &&
+			hq_device_ascii(integration->valuestring,
+					HQ_DEVICE_INFO_INTEGRATION_ID_MAX_LEN);
 	} else if (validation->manufacturing && valid) {
 		cJSON *state = cJSON_GetObjectItemCaseSensitive(
 			root, "manufacturing_state");
@@ -113,7 +136,10 @@ static hq_json_doc_status_t hq_device_validate(const char *json, size_t length,
 			mode->valuedouble == (double)(int)mode->valuedouble;
 	}
 	cJSON_Delete(root);
-	return valid ? HQ_JSON_DOC_OK : HQ_JSON_DOC_ERR_MALFORMED;
+	if (valid) {
+		return HQ_JSON_DOC_OK;
+	}
+	return status == HQ_JSON_DOC_OK ? HQ_JSON_DOC_ERR_MALFORMED : status;
 }
 
 hq_json_doc_status_t hq_device_info_load(const char *path,
@@ -145,9 +171,8 @@ hq_json_doc_status_t hq_device_info_load(const char *path,
 		strcpy(out_info->hardware_revision, item->valuestring);
 		item = cJSON_GetObjectItemCaseSensitive(root, "serial");
 		strcpy(out_info->serial, item->valuestring);
-		item = cJSON_GetObjectItemCaseSensitive(root,
-							"thingsboard_name");
-		strcpy(out_info->thingsboard_name, item->valuestring);
+		item = cJSON_GetObjectItemCaseSensitive(root, "integration_id");
+		strcpy(out_info->integration_id, item->valuestring);
 		cJSON_Delete(root);
 	}
 	return status;

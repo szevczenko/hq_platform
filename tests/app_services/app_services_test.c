@@ -160,22 +160,54 @@ static void test_strict_json_rejects_duplicate_and_nul_escape(void)
                              NULL, NULL));
 }
 
-static void test_device_info_uses_caller_path_and_strict_schema(void)
+static void test_device_info_valid_file_is_loaded(void)
 {
-    const char doc[] = "{\"schema_version\":1,\"product\":\"lamp\","
+    const char doc[] = "{\"schema_version\":2,\"product\":\"lamp\","
         "\"hardware_revision\":\"r2\",\"serial\":\"s-01\","
-        "\"thingsboard_name\":\"device-01\"}";
+        "\"integration_id\":\"device-01\"}";
     hq_device_info_t info;
     TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/device.json", doc));
     TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_OK,
         hq_device_info_load("/custom/device.json", &info));
+    TEST_ASSERT_EQUAL_UINT32(HQ_DEVICE_INFO_SCHEMA_VERSION,
+                             info.schema_version);
     TEST_ASSERT_EQUAL_STRING("lamp", info.product);
+    TEST_ASSERT_EQUAL_STRING("r2", info.hardware_revision);
     TEST_ASSERT_EQUAL_STRING("s-01", info.serial);
+    TEST_ASSERT_EQUAL_STRING("device-01", info.integration_id);
+}
 
-    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/bad.json",
-        "{\"schema_version\":1,\"product\":\"lamp\","
+static void test_device_info_rejects_old_schema(void)
+{
+    /* Version 1 is rejected before the member set is inspected, so the
+     * fixture only needs to carry the old version number. */
+    const char old_doc[] = "{\"schema_version\":1,\"product\":\"lamp\","
         "\"hardware_revision\":\"r2\",\"serial\":\"s-01\","
-        "\"thingsboard_name\":\"device-01\",\"extra\":true}"));
+        "\"integration_id\":\"device-01\"}";
+    hq_device_info_t info;
+    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/old.json", old_doc));
+    TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_ERR_UNSUPPORTED,
+        hq_device_info_load("/custom/old.json", &info));
+}
+
+static void test_device_info_rejects_missing_field(void)
+{
+    const char missing_doc[] = "{\"schema_version\":2,\"product\":\"lamp\","
+        "\"hardware_revision\":\"r2\",\"serial\":\"s-01\"}";
+    hq_device_info_t info;
+    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/missing.json",
+                                             missing_doc));
+    TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_ERR_MALFORMED,
+        hq_device_info_load("/custom/missing.json", &info));
+}
+
+static void test_device_info_rejects_unknown_member(void)
+{
+    const char doc[] = "{\"schema_version\":2,\"product\":\"lamp\","
+        "\"hardware_revision\":\"r2\",\"serial\":\"s-01\","
+        "\"integration_id\":\"device-01\",\"extra\":true}";
+    hq_device_info_t info;
+    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/bad.json", doc));
     TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_ERR_MALFORMED,
         hq_device_info_load("/custom/bad.json", &info));
 }
@@ -224,7 +256,10 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_strict_json_rejects_duplicate_and_nul_escape);
-    RUN_TEST(test_device_info_uses_caller_path_and_strict_schema);
+    RUN_TEST(test_device_info_valid_file_is_loaded);
+    RUN_TEST(test_device_info_rejects_old_schema);
+    RUN_TEST(test_device_info_rejects_missing_field);
+    RUN_TEST(test_device_info_rejects_unknown_member);
     RUN_TEST(test_manufacturing_state_is_reported_without_policy_action);
     RUN_TEST(test_tb_identity_loads_and_zeroizes_on_clear);
     RUN_TEST(test_tb_identity_rejects_duplicate_members);
