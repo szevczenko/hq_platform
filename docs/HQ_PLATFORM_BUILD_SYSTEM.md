@@ -17,31 +17,56 @@
 hq_platform/
 ├─ CMakeLists.txt
 ├─ Kconfig
-├─ defconfig/
-│  ├─ posix.defconfig
-│  └─ esp.defconfig
+├─ defconfig/                  # profiles: posix, posix_minimal, posix_no_net,
+│  └─ *.defconfig              # posix_core_only, posix_provisioning, esp,
+│                              # esp_core_only, esp_provisioning
 ├─ cmake/
+│  ├─ configure.cmake          # Kconfig -> hq_config.h / hq_config.cmake
 │  ├─ posix.cmake
 │  ├─ esp.cmake
+│  ├─ modules.cmake            # vendored third-party paths
 │  └─ hq_components.cmake      # single source of truth for the component list
+├─ tools/
+│  ├─ layers.yml               # layer matrix (checked by check_deps.py)
+│  └─ check_deps.py
 ├─ src/
-│  ├─ CMakeLists.txt
+│  ├─ CMakeLists.txt           # includes cmake/hq_components.cmake only
 │  ├─ core/
-│  │  └─ hq_osal/
-│  │     ├─ CMakeLists.txt
-│  │     ├─ Kconfig
-│  │     ├─ include/
-│  │     ├─ common/
-│  │     ├─ posix/
-│  │     └─ esp/
-│  └─ <layer>/<hq_component>/
-│     ├─ CMakeLists.txt
-│     └─ ...
+│  │  ├─ hq_osal/
+│  │  │  ├─ CMakeLists.txt
+│  │  │  ├─ Kconfig
+│  │  │  ├─ include/
+│  │  │  ├─ common/
+│  │  │  ├─ posix/
+│  │  │  └─ esp/
+│  │  ├─ hq_storage/
+│  │  └─ hq_app_services/
+│  ├─ hal/
+│  │  └─ hq_hal/
+│  ├─ io/
+│  │  └─ hq_input/
+│  ├─ connectivity/
+│  │  ├─ hq_wifi/
+│  │  ├─ hq_mongoose/
+│  │  ├─ hq_net/
+│  │  ├─ hq_mqtt/
+│  │  ├─ hq_ota_http/
+│  │  └─ hq_wifi_provisioning/
+│  ├─ integrations/
+│  │  ├─ hq_integration/
+│  │  └─ hq_thingsboard/
+│  └─ tools/
+│     └─ hq_cmd/
 ├─ tests/
 │  └─ CMakeLists.txt
 └─ examples/
    └─ CMakeLists.txt
 ```
+
+The `domain/` and `fieldbus/` layer directories are reserved for the
+migration stages that introduce them; no component lives there yet. The
+complete layer tree, the dependency matrix and the profile descriptions are in
+`docs/ARCHITECTURE.md`.
 
 ## 3. Platform selection
 
@@ -67,7 +92,7 @@ Top-level responsibilities:
 
 1. Set project + language standard (C99).
 2. Set `cmake_minimum_required(VERSION 3.16)`.
-3. Load configuration from defconfig/Kconfig-generated config.
+3. Load the configuration generated from Kconfig and the selected defconfig.
 4. Select platform and include corresponding file from `cmake/`.
 5. Add subdirectories:
    - always: `src/`
@@ -219,19 +244,35 @@ Rules:
 
 ```bash
 # Configure (using POSIX defconfig)
-cmake -B build -DCMAKE_TOOLCHAIN_FILE= -DHQ_DEFCONFIG=defconfig/posix.defconfig
+cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig
 
 # Build
 cmake --build build
 ```
 
+With tests and/or examples:
+
+```bash
+cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig \
+  -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON
+cmake --build build
+ctest --test-dir build -L unit --output-on-failure
+```
+
 ### ESP-IDF build
 
 ```bash
-# From ESP-IDF project that includes hq_platform as a component
+source $IDF_PATH/export.sh
+cd examples/esp/osal_demo
 idf.py set-target esp32
 idf.py build
 ```
+
+A downstream ESP-IDF application does not build the repository root directly.
+It includes `cmake/configure.cmake`, the generated `hq_config.cmake` and
+`cmake/hq_components.cmake`, and passes the component directories returned by
+`hq_components_esp_dirs()` as `EXTRA_COMPONENT_DIRS`; see `README.md`,
+"Integrating into a downstream ESP-IDF application".
 
 ## 14. Header include guard policy
 
@@ -352,7 +393,7 @@ when the symbol is disabled. Measured behaviour:
   is **broken**, and it breaks the *enabled* case. ESP-IDF collects
   `REQUIRES`/`PRIV_REQUIRES` in an early expansion pass that runs each
   component's `CMakeLists.txt` in a separate CMake script instance
-  (`tools/cmake/scripts/component_get_requirements.cmake`). Project-level
+  (`$IDF_PATH/tools/cmake/scripts/component_get_requirements.cmake`). Project-level
   variables such as the generated `CONFIG_*` values do not exist in that
   instance, so the gate always takes the `else()` branch there: the component
   is recorded with **no** requirements, while the build pass then registers the
@@ -413,9 +454,9 @@ project that requests every enabled component (`hq_components_esp_dirs()` with
 no `COMPONENTS`): the configure log reports
 `-- Components disabled: hq_thingsboard;hq_cmd;hq_wifi_provisioning`, and the
 generated `build.ninja` contains no reference to
-`hq_platform/src/integrations/hq_thingsboard` or
-`hq_platform/src/connectivity/hq_wifi_provisioning` — only the enabled
-component directories.
+`src/integrations/hq_thingsboard` or
+`src/connectivity/hq_wifi_provisioning` — only the enabled component
+directories.
 Because every hq_platform component carries the `hq_` prefix (Section 16), a
 component name never collides with a framework component any more: before the
 rename, `wifi_provisioning` also named a component shipped with ESP-IDF
@@ -438,19 +479,30 @@ everywhere:
 | `tools/layers.yml`, `tools/check_deps.py` | `<name>` |
 | Kconfig symbol (unchanged) | `HQ_<NAME>` |
 
-### 16.1 Rename (migration stage M3)
+### 16.1 Component map after the M3 rename
 
-| Before | After |
-| ------ | ----- |
-| `osal` (`src/osal`) | `hq_osal` (`src/core/hq_osal`) |
-| `wifi` (`src/wifi`) | `hq_wifi` (`src/connectivity/hq_wifi`) |
-| `wifi_provisioning` (`src/wifi_provisioning`) | `hq_wifi_provisioning` (`src/connectivity/hq_wifi_provisioning`) |
-| `thingsboard` (`src/thingsboard`) | `hq_thingsboard` (`src/integrations/hq_thingsboard`) |
-| `mongoose` | already `hq_mongoose` — unchanged |
-| `cmd` | already `hq_cmd` (done in an earlier stage) |
+Migration stage M3 moved every component into its layer directory and applied
+the `hq_` prefix. The current map is:
 
-The directory part of the table is the layer layout of the target
-architecture (`docs/MIGRATION_PLAN.md` section 3) applied in the same stage.
+| Component | Directory | Layer |
+| --------- | --------- | ----- |
+| `hq_osal` | `src/core/hq_osal` | core |
+| `hq_storage` | `src/core/hq_storage` | core |
+| `hq_app_services` | `src/core/hq_app_services` | core |
+| `hq_hal` | `src/hal/hq_hal` | hal |
+| `hq_input` | `src/io/hq_input` | io |
+| `hq_wifi` | `src/connectivity/hq_wifi` | connectivity |
+| `hq_mongoose` | `src/connectivity/hq_mongoose` | connectivity |
+| `hq_net` | `src/connectivity/hq_net` | connectivity |
+| `hq_mqtt` | `src/connectivity/hq_mqtt` | connectivity |
+| `hq_ota_http` | `src/connectivity/hq_ota_http` | connectivity |
+| `hq_wifi_provisioning` | `src/connectivity/hq_wifi_provisioning` | connectivity |
+| `hq_integration` | `src/integrations/hq_integration` | integrations |
+| `hq_thingsboard` | `src/integrations/hq_thingsboard` | integrations |
+| `hq_cmd` | `src/tools/hq_cmd` | tools |
+
+The directories are the layer layout of the target architecture
+(`docs/MIGRATION_PLAN.md` section 3, `docs/ARCHITECTURE.md`).
 
 The Kconfig symbols are **not** renamed: `HQ_OSAL`, `HQ_WIFI`,
 `HQ_WIFI_PROVISIONING` and `HQ_THINGSBOARD` stay as they are (they are
@@ -484,7 +536,6 @@ Each rename was checked against the components shipped with ESP-IDF
 No component kept a prefix-less name, so no exception has to be recorded here.
 Since the project has no products and no releases, no alias, shim or
 deprecation path is provided for the old names: no build description, script,
-test or documentation of the current tree uses them any more. The only file
-that still shows them is `docs/MIGRATION_BASELINE.md`, a snapshot of the
-measurements taken before the migration started, which is kept unchanged as a
-historical record.
+test or path of the current tree uses them any more. `docs/MIGRATION_BASELINE.md`
+keeps the pre-migration component names only inside its historical measurement
+snapshot, which is not a build input.

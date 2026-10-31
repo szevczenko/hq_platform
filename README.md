@@ -25,15 +25,11 @@ cmake --build build
 ```bash
 cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig -DHQ_BUILD_TESTS=ON
 cmake --build build
+ctest --test-dir build -L unit --output-on-failure
 ```
 
-Run tests:
-
-```bash
-./build/tests/osal_tests
-```
-
-Note: POSIX test builds currently produce a single aggregated test binary (`osal_tests`).
+A single test executable can also be run directly, for example
+`./build/tests/osal_tests`.
 
 ## Build with examples
 
@@ -62,34 +58,47 @@ The ESP platform is selected automatically when `ESP_PLATFORM` is defined by the
 ## Integrating into a downstream ESP-IDF application
 
 Downstream ESP-IDF applications consume `hq_platform` as an external
-collection of ESP-IDF components. The components live under `src/<layer>/`:
-one self-contained ESP-IDF component per directory (for example
-`src/core/hq_osal`, `src/connectivity/hq_wifi`, `src/tools/hq_cmd`), each
-registered with `idf_component_register()` from its own `CMakeLists.txt`.
-Every component name carries the `hq_` prefix, so it never collides with a
-component shipped by ESP-IDF (see
+collection of ESP-IDF components. The components live under
+`src/<layer>/<component>/`: one self-contained ESP-IDF component per
+directory (for example `src/core/hq_osal`, `src/connectivity/hq_wifi`,
+`src/tools/hq_cmd`), each registered with `idf_component_register()` from its
+own `CMakeLists.txt`. Every component name carries the `hq_` prefix, so it
+never collides with a component shipped by ESP-IDF (see
 [docs/HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) section
-16). Downstream projects point ESP-IDF at those component
-directories via `EXTRA_COMPONENT_DIRS`; they never copy `hq_platform` source
-files into their own tree.
+16). Downstream projects point ESP-IDF at those component directories via
+`EXTRA_COMPONENT_DIRS`; they never copy `hq_platform` source files into their
+own tree. The layer tree, the allowed dependency directions and the profile
+definitions are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Repository component layout
 
-| Path | Component (IDF name) | Notes |
-|------|----------------------|-------|
-| `src/core/hq_osal` | `hq_osal` | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
-| `src/tools/hq_cmd` | `hq_cmd` | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
-| `src/connectivity/hq_mongoose` | `hq_mongoose` | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
-| `src/connectivity/hq_mqtt` | `hq_mqtt` | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
-| `src/connectivity/hq_ota_http` | `hq_ota_http` | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `hq_osal` and `hq_mongoose`) |
-| `src/connectivity/hq_wifi` | `hq_wifi` | Wi-Fi management |
-| `src/connectivity/hq_wifi_provisioning` | `hq_wifi_provisioning` | Wi-Fi HTTP provisioning (optional) |
-| `src/integrations/hq_thingsboard` | `hq_thingsboard` | ThingsBoard client |
-| `src/hal/hq_hal` | `hq_hal` | Hardware abstraction layer. Public API: `src/hal/include`. The ESP-IDF component entry point is `src/hal/hq_hal/` (its basename supplies the collision-free component name `hq_hal` — registering `src/hal` directly would override the framework `hal` component); on host/POSIX builds the shared `src/hal/CMakeLists.txt` builds the `hq_hal` target |
-| `cmake/configure.cmake` | — | Generates `hq_config.h` / `hq_config.cmake` from Kconfig + defconfig |
-| `cmake/esp.cmake`, `cmake/modules.cmake` | — | ESP platform flags and vendored-library paths |
-| `defconfig/*.defconfig` | — | hq_platform configuration presets |
-| `third_party/` | — | vendored submodules (littlefs, mongoose, embedded-cli, cJSON, mbedtls) |
+The repository is grouped into the layers of the target architecture:
+`core`, `hal`, `io`, `connectivity`, `integrations` and `tools`. The `domain`
+and `fieldbus` layers are reserved for the migration stages that introduce
+them; no component lives there yet.
+
+| Path | Component (IDF name) | Layer | Notes |
+|------|----------------------|-------|-------|
+| `src/core/hq_osal` | `hq_osal` | core | OS Abstraction Layer (tasks, semaphores, queues, timers, filesystem) |
+| `src/core/hq_storage` | `hq_storage` | core | Storage services on top of the OSAL filesystem API |
+| `src/core/hq_app_services` | `hq_app_services` | core | JSON documents, device info, application lifecycle state machine |
+| `src/hal/hq_hal` | `hq_hal` | hal | Hardware abstraction layer; public API in `src/hal/hq_hal/include`. The directory basename is the ESP-IDF component name, so it never shadows the framework `hal` component |
+| `src/io/hq_input` | `hq_input` | io | Buttons / input events on top of the HAL |
+| `src/connectivity/hq_wifi` | `hq_wifi` | connectivity | Wi-Fi management |
+| `src/connectivity/hq_mongoose` | `hq_mongoose` | connectivity | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
+| `src/connectivity/hq_net` | `hq_net` | connectivity | Backend-independent network service; the Wi-Fi or Ethernet backend is selected in Kconfig |
+| `src/connectivity/hq_mqtt` | `hq_mqtt` | connectivity | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
+| `src/connectivity/hq_ota_http` | `hq_ota_http` | connectivity | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `hq_osal` and `hq_mongoose`) |
+| `src/connectivity/hq_wifi_provisioning` | `hq_wifi_provisioning` | connectivity | Wi-Fi HTTP provisioning (optional) |
+| `src/integrations/hq_integration` | `hq_integration` | integrations | Header-only integration contract (`hq_integration.h`); the selected integration implements it |
+| `src/integrations/hq_thingsboard` | `hq_thingsboard` | integrations | ThingsBoard client |
+| `src/tools/hq_cmd` | `hq_cmd` | tools | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
+| `cmake/hq_components.cmake` | — | — | Single registry of components (name -> directory -> Kconfig symbol) and the source of `EXTRA_COMPONENT_DIRS` |
+| `cmake/configure.cmake` | — | — | Generates `hq_config.h` / `hq_config.cmake` from Kconfig + defconfig |
+| `cmake/esp.cmake`, `cmake/modules.cmake` | — | — | ESP platform flags and vendored-library paths |
+| `tools/layers.yml`, `tools/check_deps.py` | — | — | Layer matrix and the dependency checker (`--strict` in CI) |
+| `defconfig/*.defconfig` | — | — | hq_platform configuration presets (profiles) |
+| `third_party/` | — | — | vendored submodules (littlefs, mongoose, embedded-cli, cJSON, mbedtls) |
 
 `main/` and `examples/` are repository-internal demo projects and are not required by downstream consumers.
 
@@ -118,9 +127,15 @@ my_app/
 │     ├─ defconfig/
 │     ├─ src/
 │     │  ├─ core/hq_osal/
+│     │  ├─ hal/hq_hal/
+│     │  ├─ io/hq_input/
 │     │  ├─ connectivity/hq_wifi/
-│     │  ├─ connectivity/hq_wifi_provisioning/
 │     │  ├─ connectivity/hq_mongoose/
+│     │  ├─ connectivity/hq_net/
+│     │  ├─ connectivity/hq_mqtt/
+│     │  ├─ connectivity/hq_ota_http/
+│     │  ├─ connectivity/hq_wifi_provisioning/
+│     │  ├─ integrations/hq_integration/
 │     │  ├─ integrations/hq_thingsboard/
 │     │  └─ tools/hq_cmd/
 │     └─ third_party/        # nested submodules
@@ -199,10 +214,10 @@ Resolution rules:
 The includes must run before `$ENV{IDF_PATH}/tools/cmake/project.cmake`, and
 after `cmake/configure.cmake` + the generated `hq_config.cmake` (the registry
 reads the `CONFIG_*` values). The in-tree examples (`examples/esp/*`) use
-exactly this mechanism; `examples/esp/osal_demo` requests only `hq_osal` and
-`hq_mongoose`. See `docs/HQ_PLATFORM_BUILD_SYSTEM.md` §15 for the full
-specification and for the documented reason why a disabled component is
-skipped instead of being registered as an empty component.
+exactly this mechanism; `examples/esp/osal_demo` requests only `hq_osal`.
+See `docs/HQ_PLATFORM_BUILD_SYSTEM.md` §15 for the full specification and for
+the documented reason why a disabled component is skipped instead of being
+registered as an empty component.
 
 ### ESP-IDF component-manager integration
 
@@ -238,7 +253,8 @@ Uses:
 ```
 
 The `tb_*.h` headers belong to the ThingsBoard integration component and to
-its own examples (`examples/common/thingboard_*`, `examples/esp/thingboard_*`).
+its own examples in `examples/common` and `examples/esp` (the `thingboard_*`
+sources and projects).
 Application code depends on the integration contract (`hq_integration.h`), not
 on a specific integration: the profile selects ThingsBoard, Home Assistant or
 Node-RED and the corresponding component implements the contract. A profile
@@ -459,12 +475,12 @@ For ESP-IDF settings required by each CMD output mode, see [ESP_UART_Configurati
 
 ## Documentation
 
-- [OSAL_SPECIFICATION.md](docs/OSAL_SPECIFICATION.md) - OSAL API specification
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) - Layer tree, dependency matrix and profiles
 - [HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) - Build system details
+- [KCONFIG_GUIDE.md](docs/KCONFIG_GUIDE.md) - Kconfig and defconfig guide
+- [MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) - Migration plan and decisions
+- [MIGRATION_BASELINE.md](docs/MIGRATION_BASELINE.md) - Recorded build and test baselines
 - [DEVICE_INFO.md](docs/DEVICE_INFO.md) - Device-info and manufacturing JSON documents
 - [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md) - ESP CMD output configuration
 - [HQ_CMD.md](docs/HQ_CMD.md) - hq_cmd: configuration-driven diagnostic command line
-- [OSAL_Task_Management.md](docs/OSAL_Task_Management.md) - Task API
-- [OSAL_Semaphore_API.md](docs/OSAL_Semaphore_API.md) - Semaphore API
-- [OSAL_Queue_API.md](docs/OSAL_Queue_API.md) - Queue API
-- [OSAL_Timer_API.md](docs/OSAL_Timer_API.md) - Timer API
+- [WIFI_LOGGING_POLICY.md](docs/WIFI_LOGGING_POLICY.md) - Wi-Fi logging policy

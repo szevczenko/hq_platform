@@ -8,7 +8,9 @@ extend it.
 hq_platform uses [Kconfig](https://www.kernel.org/doc/html/latest/kbuild/kconfig-language.html)
 (via Python [kconfiglib](https://github.com/ulfalber/Kconfiglib)) for
 compile-time configuration. The system is architecture-independent and works
-across all supported targets (POSIX, ESP32, Zephyr, STM32).
+across all supported targets. POSIX and ESP32 profiles are implemented;
+the STM32/NXP platform symbols exist but are marked `BROKEN` until the
+backends land.
 
 ```
 Kconfig (root)
@@ -16,15 +18,16 @@ Kconfig (root)
 ├── integration choice: HQ_INTEGRATION_{NONE,THINGSBOARD,HOMEASSISTANT,NODERED}
 ├── lifecycle gates: HQ_APP_GATE_{NETWORK,PROVISIONING,TLS,SYNC,HEARTBEAT}
 ├── source "src/core/hq_osal/Kconfig"
-├── source "src/hal/Kconfig"
-├── source "src/hq_storage/Kconfig"
-├── source "src/hq_app_services/Kconfig"
-├── source "src/hq_input/Kconfig"
+├── source "src/hal/hq_hal/Kconfig"
+├── source "src/core/hq_storage/Kconfig"
+├── source "src/core/hq_app_services/Kconfig"
+├── source "src/io/hq_input/Kconfig"
 ├── source "src/connectivity/hq_wifi/Kconfig"
 ├── source "src/connectivity/hq_mongoose/Kconfig"
-├── source "src/hq_mqtt/Kconfig"
-├── source "src/hq_ota_http/Kconfig"
-├── source "src/hq_net/Kconfig"
+├── source "src/connectivity/hq_mqtt/Kconfig"
+├── source "src/connectivity/hq_ota_http/Kconfig"
+├── source "src/connectivity/hq_net/Kconfig"
+├── source "src/integrations/hq_integration/Kconfig"
 ├── source "src/integrations/hq_thingsboard/Kconfig"
 ├── source "src/tools/hq_cmd/Kconfig"
 └── source "src/connectivity/hq_wifi_provisioning/Kconfig"
@@ -59,17 +62,18 @@ layer, above every component.
 
 | File | Purpose |
 |------|---------|
-| `Kconfig` | Root — platform selection + `source` statements |
-| `src/<component>/Kconfig` | Component enable symbol + component-specific options |
-| `defconfig/posix.defconfig` | Default values for POSIX builds |
-| `defconfig/esp.defconfig` | Default values for ESP32 builds |
-| `defconfig/zephyr.defconfig` | Placeholder for Zephyr builds |
-| `cmake/configure.cmake` | Runs genconfig during cmake configure |
-| `build_*/hq_config.h` | Generated header (do not edit) |
+| `Kconfig` | Root — platform selection, integration choice, lifecycle gates + `source` statements |
+| `src/<layer>/<component>/Kconfig` | Component enable symbol + component-specific options |
+| `defconfig/posix.defconfig` | Default values for the POSIX profile |
+| `defconfig/esp.defconfig` | Default values for the ESP32 profile |
+| `defconfig/*.defconfig` | The complete set of profiles (`posix_minimal`, `posix_no_net`, `posix_core_only`, `posix_provisioning`, `esp_core_only`, `esp_provisioning`) |
+| `cmake/configure.cmake` | Runs the validator and genconfig during CMake configure |
+| `<build>/hq_config.h` | Generated header (POSIX; do not edit) |
+| `<build>/config/hq_config.h` | Generated header (ESP-IDF; do not edit) |
 
 ## Adding a new option to an existing component
 
-1. Edit `src/<component>/Kconfig`
+1. Edit `src/<layer>/<component>/Kconfig`
 2. Add the config symbol inside the existing `menu ... endmenu` block:
 
 ```kconfig
@@ -100,7 +104,7 @@ CONFIG_OSAL_STACK_OVERFLOW_CHECK=y
 
 ## Creating Kconfig for a new component
 
-1. Create `src/newcomponent/Kconfig`:
+1. Create `src/<layer>/hq_newcomponent/Kconfig`:
 
 ```kconfig
 menu "New Component"
@@ -118,7 +122,7 @@ endmenu
 2. Add `source` in root `Kconfig`:
 
 ```kconfig
-source "src/newcomponent/Kconfig"
+source "src/<layer>/hq_newcomponent/Kconfig"
 ```
 
 3. Add defaults to defconfig files:
@@ -202,18 +206,19 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | Component | Symbol | Depends on | Default |
 |-----------|--------|------------|---------|
 | `src/core/hq_osal` | `HQ_OSAL` | — | `y` |
-| `src/hal` | `HQ_HAL` | — | `y` |
-| `src/hq_storage` | `HQ_STORAGE` | `HQ_OSAL` | `y` |
-| `src/hq_app_services` | `HQ_APP_SERVICES` | `HQ_OSAL` | `y` |
-| `src/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |
+| `src/hal/hq_hal` | `HQ_HAL` | — | `y` |
+| `src/core/hq_storage` | `HQ_STORAGE` | `HQ_OSAL` | `y` |
+| `src/core/hq_app_services` | `HQ_APP_SERVICES` | `HQ_OSAL` | `y` |
+| `src/io/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |
 | `src/connectivity/hq_wifi` | `HQ_WIFI` | `HQ_OSAL` | `y` |
 | `src/connectivity/hq_mongoose` | `HQ_MONGOOSE` | `HQ_OSAL` | `y` |
-| `src/hq_mqtt` | `HQ_MQTT` | `HQ_OSAL`, `HQ_NET`, a backend (`HQ_MQTT_BACKEND_MONGOOSE` today) | `y` |
-| `src/hq_mqtt` (Mongoose backend) | `HQ_MQTT_BACKEND_MONGOOSE` | `HQ_MONGOOSE` | `y` |
-| `src/hq_ota_http` | `HQ_OTA_HTTP` | `HQ_OSAL`, `HQ_MONGOOSE` | `y` |
-| `src/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
-| `src/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
-| `src/hq_net` (Ethernet backend) | `HQ_NET_ETH` | `HQ_PLATFORM_ESP` (stub until `esp_eth` lands) | `n` |
+| `src/connectivity/hq_mqtt` | `HQ_MQTT` | `HQ_OSAL`, `HQ_NET`, a backend (`HQ_MQTT_BACKEND_MONGOOSE` today) | `y` |
+| `src/connectivity/hq_mqtt` (Mongoose backend) | `HQ_MQTT_BACKEND_MONGOOSE` | `HQ_MONGOOSE` | `y` |
+| `src/connectivity/hq_ota_http` | `HQ_OTA_HTTP` | `HQ_OSAL`, `HQ_MONGOOSE` | `y` |
+| `src/connectivity/hq_net` | `HQ_NET` | `HQ_OSAL`; at least one backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
+| `src/connectivity/hq_net` (Wi-Fi backend) | `HQ_NET_WIFI` | `HQ_WIFI` | `y` |
+| `src/connectivity/hq_net` (Ethernet backend) | `HQ_NET_ETH` | `HQ_PLATFORM_ESP` (stub until `esp_eth` lands) | `n` |
+| `src/integrations/hq_integration` | `HQ_INTEGRATION_API` | — (header-only contract, non-prompt) | `y` |
 | `src/integrations/hq_thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
 | `src/tools/hq_cmd` | `HQ_CMD` | `HQ_OSAL` (a module command is added only when the module is enabled) | `n` |
 | `src/connectivity/hq_wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
@@ -429,4 +434,4 @@ Rules for the symbol names:
 - Model a component's dependencies downwards only; a lower layer must never
   depend on a higher one
 - Every component enable symbol must appear in exactly one
-  `src/<component>/Kconfig` file and be sourced from the root `Kconfig`
+  `src/<layer>/<component>/Kconfig` file and be sourced from the root `Kconfig`

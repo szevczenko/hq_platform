@@ -1,9 +1,11 @@
-# Migration baseline (M0 / TASK-004) and post-M2 state (TASK-016)
+# Migration baseline (M0 / TASK-004) and post-M2/M3 state
 
 Reference results of the POSIX profiles, the unit-test suite, the size of the
 `osal_tests` binary and the `tools/check_deps.py` report, recorded **before**
 the structural changes of the migration (M0 exit criterion: *"baseline
-zielony"*, see `docs/MIGRATION_PLAN.md`, section 4).
+zielony"*, see `docs/MIGRATION_PLAN.md`, section 4). The last section records
+the same checks after the M3 move/rename stage (TASK-017, TASK-018), which is
+the layout documented in `docs/ARCHITECTURE.md`.
 
 Every number below was produced on this tree with the commands listed next to
 it; re-running them reproduces the stated results.
@@ -385,3 +387,119 @@ baseline: 30 tests). The six additional tests are the ones M2 introduced
 | `posix` build | success, 81 targets, 0 warnings |
 | `ctest -L unit` (`posix`) | 36/36 passed, 0 failed, ~59 s |
 | `osal_tests` size | 170 952 B (unchanged) |
+
+---
+
+# Post-M3 state (TASK-017 / TASK-018)
+
+Stage M3 moved every component into its layer directory and applied the `hq_`
+prefix:
+
+| Layer | Component directories |
+| ----- | --------------------- |
+| core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
+| hal | `src/hal/hq_hal` |
+| io | `src/io/hq_input` |
+| connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
+| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard` |
+| tools | `src/tools/hq_cmd` |
+
+The move changed no logic. It updated the root `CMakeLists.txt`, the component
+registry `cmake/hq_components.cmake`, the root `Kconfig` `source` statements,
+the tests, the examples and the `REQUIRES`/`target_link_libraries` names. The
+unit-test set, the dependency graph and the profiles are unchanged.
+
+## Environment
+
+| Item | Value |
+| --- | --- |
+| Git commit | `e559c0e` (branch `migration`, TASK-018, the tree this section describes) |
+| Host | `Linux 7.2.10-200.fc44.x86_64` |
+| Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
+| CMake / CTest | 4.3.0 / 4.3.0 |
+| Python | 3.12.14 (`.venv`), `kconfiglib` 14.1.0, `pyyaml` 6.0.3 |
+
+## Dependency graph (`tools/check_deps.py --strict`)
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+.venv/bin/python3 tools/check_deps.py --strict
+```
+
+Result: exit code `0`. Graph: **14** components, **23** dependency edges,
+**0 violations**. Every component name is the prefixed one that the tree uses
+(`hq_osal`, `hq_storage`, `hq_app_services`, `hq_hal`, `hq_input`, `hq_wifi`,
+`hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`,
+`hq_integration`, `hq_thingsboard`, `hq_cmd`).
+
+```text
+hq_platform dependency check
+root: /home/dima/projects/hq_workspace/hq_platform
+components: hq_app_services, hq_cmd, hq_hal, hq_input, hq_integration, hq_mongoose, hq_mqtt, hq_net, hq_osal, hq_ota_http, hq_storage, hq_thingsboard, hq_wifi, hq_wifi_provisioning
+dependency edges: 23
+
+Cycles (0):
+  none
+
+Undeclared includes (0):
+  none
+
+Layer violations (0):
+  none
+
+Warnings (0):
+  none
+
+Strict mode: no violations.
+```
+
+## Profile set
+
+The profile files are unchanged by M3. Their component closures are:
+
+| Profile | Components enabled (besides the core) |
+| --- | --- |
+| `posix` | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` |
+| `posix_minimal` | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` |
+| `posix_provisioning` | same as `posix` |
+| `posix_no_net` | none |
+| `posix_core_only` | `hq_cmd` |
+| `esp` | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` |
+| `esp_provisioning` | same as `posix` |
+| `esp_core_only` | `hq_cmd` |
+
+The core components of every profile are `hq_osal`, `hq_storage`,
+`hq_app_services`, `hq_hal` and `hq_input`; the header-only integration
+contract `hq_integration` is enabled in every profile as well. Full
+descriptions are in `docs/ARCHITECTURE.md`.
+
+## Builds and tests
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig \
+  -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON
+cmake --build build
+ctest --test-dir build -L unit --output-on-failure
+```
+
+Result: configure `0`, build `0`, **36 / 36** unit tests passed, 0 failed,
+total wall time **59.62 s**. The label mix is the same as in the post-M2
+section (`app_services` 4, `hal` 7, `hq_net` 1, `hq_ota_http` 1, `mongoose` 4,
+`mqtt` 2, `osal` 1, `platform` 4, `thingsboard` 2, `wifi` 2,
+`wifi_provisioning` 12 tests).
+
+The `osal_tests` binary remains **170 952 B** (`text` 132 160, `data` 1 456,
+`bss` 36 256), matching the M0/M2 size; the move changed no OSAL code.
+
+## Summary (post-M3)
+
+| Check | Result |
+| --- | --- |
+| `check_deps.py --strict` | exit `0`, 0 violations (14 components, 23 edges) |
+| `scripts/check_profiles.sh` (with `IDF_PATH`) | 19 passed, 0 failed, 0 skipped |
+| `posix` build | success, 0 errors |
+| `ctest -L unit` (`posix`) | 36/36 passed, 0 failed, ~59.6 s |
+| `osal_tests` size | 170 952 B (unchanged) |
+| Component names | all `hq_`-prefixed; no prefix-less component left |
+| Layer layout | `core`, `hal`, `io`, `connectivity`, `integrations`, `tools` |
