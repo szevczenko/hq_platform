@@ -1,0 +1,79 @@
+# Smart-home (Home Assistant) profile — smart_home_ha
+#
+# Reference profile of examples/smart_home_ha: a smart-home device that reports
+# to Home Assistant over MQTT discovery instead of ThingsBoard. It is the same
+# platform stack as the smart_home_wifi profile minus the ThingsBoard
+# integration, and it proves that the integration is a configuration choice:
+# the application source of the example is integration-neutral and the image
+# contains exactly one integration implementation.
+#
+#   CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y   selects hq_homeassistant
+#   (HQ_INTEGRATION is a choice: ThingsBoard and Home Assistant can never be
+#   enabled together; tests/config_negative/two_integrations.defconfig proves
+#   that such a defconfig fails at configuration time.)
+#
+# The application state machine waits for the lifecycle gates this profile
+# enables:
+#
+#   NETWORK      -> the Wi-Fi link is up
+#   PROVISIONING -> the HTTP portal saved a usable credential (no saved
+#                   credential exists, or the saved one failed)
+#   TLS          -> the broker session is ready and the Home Assistant
+#                   discovery documents have been published
+#
+# There is no SYNC gate: it waits for the ThingsBoard desired-state
+# synchronization (HQ_APP_GATE_SYNC depends on HQ_THINGSBOARD), and the Home
+# Assistant integration has no synchronization phase.
+#
+# Components built: the platform core (osal, storage, application services),
+# the Wi-Fi stack (hq_wifi, hq_wifi_provisioning, hq_mongoose), the network
+# service (hq_net with its Wi-Fi backend), the MQTT client (hq_mqtt) and the
+# Home Assistant integration (hq_homeassistant) behind the header-only
+# hq_integration contract.
+#
+# Host (POSIX) build: the same defconfig configures the host tree, where the
+# Wi-Fi link and the provisioning portal are simulated and the example is
+# verified against a local MQTT broker (see the example README). The ESP-IDF
+# project of the example pins defconfig/smart_home_ha_esp.defconfig, which is
+# this profile with the ESP platform and the OTA rollback setting.
+#
+# Built by scripts/check_profiles.sh with the host toolchain.
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_PLATFORM_ESP=n
+
+# --- platform core ---------------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+
+# --- Wi-Fi, network service and provisioning -------------------------------
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_MONGOOSE_LOG_LEVEL=2
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_WIFI_PROVISIONING=y
+CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y
+CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=1
+CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL="http://0.0.0.0:80"
+CONFIG_HQ_WIFI_PROVISIONING_DNS_URL="udp://0.0.0.0:53"
+CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS=30000
+
+# --- MQTT and the broker integration ---------------------------------------
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y
+# CONFIG_HQ_INTEGRATION_THINGSBOARD is not set
+CONFIG_HQ_HOMEASSISTANT=y
+
+# --- application lifecycle gates -------------------------------------------
+CONFIG_HQ_APP_GATE_NETWORK=y
+CONFIG_HQ_APP_GATE_PROVISIONING=y
+CONFIG_HQ_APP_GATE_TLS=y
+# CONFIG_HQ_APP_GATE_SYNC is not set
+CONFIG_HQ_APP_GATE_HEARTBEAT=y
+
+# --- logging and storage backend -------------------------------------------
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y

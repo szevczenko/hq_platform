@@ -29,6 +29,7 @@ Kconfig (root)
 ├── source "src/connectivity/hq_net/Kconfig"
 ├── source "src/integrations/hq_integration/Kconfig"
 ├── source "src/integrations/hq_thingsboard/Kconfig"
+├── source "src/integrations/hq_homeassistant/Kconfig"
 ├── source "src/tools/hq_cmd/Kconfig"
 └── source "src/connectivity/hq_wifi_provisioning/Kconfig"
 ```
@@ -66,7 +67,7 @@ layer, above every component.
 | `src/<layer>/<component>/Kconfig` | Component enable symbol + component-specific options |
 | `defconfig/posix.defconfig` | Default values for the POSIX profile |
 | `defconfig/esp.defconfig` | Default values for the ESP32 profile |
-| `defconfig/*.defconfig` | The complete set of profiles (`posix_minimal`, `posix_no_net`, `posix_core_only`, `posix_provisioning`, `esp_core_only`, `esp_provisioning`) |
+| `defconfig/*.defconfig` | The complete set of profiles (`posix_minimal`, `posix_no_net`, `posix_core_only`, `posix_provisioning`, `esp_core_only`, `esp_provisioning`, `smart_home_wifi`, `smart_home_ha`, `smart_home_ha_esp`) |
 | `cmake/configure.cmake` | Runs the validator and genconfig during CMake configure |
 | `<build>/hq_config.h` | Generated header (POSIX; do not edit) |
 | `<build>/config/hq_config.h` | Generated header (ESP-IDF; do not edit) |
@@ -220,6 +221,7 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/connectivity/hq_net` (Ethernet backend) | `HQ_NET_ETH` | `HQ_PLATFORM_ESP` (stub until `esp_eth` lands) | `n` |
 | `src/integrations/hq_integration` | `HQ_INTEGRATION_API` | — (header-only contract, non-prompt) | `y` |
 | `src/integrations/hq_thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
+| `src/integrations/hq_homeassistant` | `HQ_HOMEASSISTANT` | `HQ_OSAL`, `HQ_MQTT`; derived from `HQ_INTEGRATION_HOMEASSISTANT` | `n` |
 | `src/tools/hq_cmd` | `HQ_CMD` | `HQ_OSAL` (a module command is added only when the module is enabled) | `n` |
 | `src/connectivity/hq_wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
 
@@ -251,11 +253,12 @@ every option requires the MQTT client:
 |--------|---------|---------|
 | `HQ_INTEGRATION_NONE` | No integration | `n` |
 | `HQ_INTEGRATION_THINGSBOARD` | ThingsBoard (`HQ_THINGSBOARD`) | `y` |
-| `HQ_INTEGRATION_HOMEASSISTANT` | Home Assistant MQTT discovery (component follows) | `n` |
+| `HQ_INTEGRATION_HOMEASSISTANT` | Home Assistant MQTT discovery (`HQ_HOMEASSISTANT`) | `n` |
 | `HQ_INTEGRATION_NODERED` | Node-RED bridge (component follows) | `n` |
 
-`HQ_THINGSBOARD` has no prompt: it follows `HQ_INTEGRATION_THINGSBOARD`, so the
-integration and the component it builds can never disagree.
+`HQ_THINGSBOARD` and `HQ_HOMEASSISTANT` have no prompt: each follows its
+`HQ_INTEGRATION_*` option, so the integration and the component it builds can
+never disagree, and the choice keeps the two implementations mutually exclusive.
 
 Network selection is expressed by the network service and its backends. There
 is no "none" backend symbol: with no backend the service itself is not

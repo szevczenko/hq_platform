@@ -68,16 +68,17 @@ config HQ_INTEGRATION_HOMEASSISTANT
   bool "Home Assistant (MQTT discovery)"
   depends on HQ_MQTT
   help
-    Home Assistant MQTT discovery. The hq_homeassistant component is added in
-    a later migration stage; the option is defined now so that the
-    integration choice is complete and validated.
+    Home Assistant MQTT discovery (component src/integrations/hq_homeassistant,
+    symbol HQ_HOMEASSISTANT): discovery documents for the platform entity set,
+    the retained state topic, the availability topic and the command
+    subscription of hq/v1/<site_id>/<device_id>/cmd/+.
 
 config HQ_INTEGRATION_NODERED
   bool "Node-RED bridge"
   depends on HQ_MQTT
   help
-    Node-RED bridge. Like Home Assistant, the component follows in a later
-    migration stage; the option reserves the integration slot.
+    Node-RED bridge. The component follows in a later migration stage; the
+    option reserves the integration slot.
 
 endchoice
 
@@ -169,5 +170,6 @@ source "src/connectivity/hq_ota_http/Kconfig"
 source "src/connectivity/hq_net/Kconfig"
 source "src/integrations/hq_integration/Kconfig"
 source "src/integrations/hq_thingsboard/Kconfig"
+source "src/integrations/hq_homeassistant/Kconfig"
 source "src/tools/hq_cmd/Kconfig"
 source "src/connectivity/hq_wifi_provisioning/Kconfig"

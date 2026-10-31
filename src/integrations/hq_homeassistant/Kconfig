@@ -1,0 +1,24 @@
+menu "Home Assistant"
+
+# Derived symbol: not selectable on its own, it follows the integration choice
+# (menu "Integrations" in the root Kconfig). HQ_INTEGRATION_HOMEASSISTANT
+# already depends on HQ_MQTT, so the dependency below only states the remaining
+# requirement of the component.
+#
+# The component implements the integration contract hq_integration.h, so it is
+# never built together with another integration: the HQ_INTEGRATION choice
+# makes the two options mutually exclusive and a defconfig that requests both
+# is rejected by scripts/validate_config.py before anything is compiled.
+config HQ_HOMEASSISTANT
+  bool
+  default y if HQ_INTEGRATION_HOMEASSISTANT
+  depends on HQ_OSAL
+  depends on HQ_MQTT
+  help
+    Build the Home Assistant integration: MQTT discovery documents for the
+    platform entity set, the retained state topic, the availability topic and
+    the command subscription of hq/v1/<site_id>/<device_id>/cmd/+. Enabled by
+    selecting the Home Assistant integration; the component requires the MQTT
+    client and implements hq_integration.h through ha_integration.c.
+
+endmenu

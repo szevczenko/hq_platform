@@ -1,0 +1,166 @@
+# smart_home_ha — Home Assistant (MQTT discovery) example
+
+Minimal smart-home device that reports to **Home Assistant** through MQTT
+discovery instead of ThingsBoard. The application talks to the integration
+through the integration-neutral contract `hq_integration.h`; the Home Assistant
+protocol (discovery documents, state/availability topics, command
+subscription) belongs to the `hq_homeassistant` component and never reaches the
+application.
+
+The example is the reference image of the `smart_home_ha` profile
+(`defconfig/smart_home_ha.defconfig`). It builds on POSIX and on ESP-IDF; on
+POSIX the Wi-Fi link is simulated and the example is started by a broker-less
+smoke test (see [Test](#test)).
+
+## What the example demonstrates
+
+| Layer | Component | Use in the example |
+| --- | --- | --- |
+| core | `hq_osal` | time base, OTA slot and boot confirmation |
+| core | `hq_storage` | littlefs storage partition (saved Wi-Fi credentials, ESP) |
+| core | `hq_app_services` | `hq_app_state` lifecycle state machine and gates |
+| connectivity | `hq_wifi`, `hq_net` | Wi-Fi management behind the network service |
+| connectivity | `hq_wifi_provisioning` | captive portal + automatic fallback controller |
+| connectivity | `hq_mongoose`, `hq_mqtt` | HTTP/DNS engine and the MQTT client |
+| integrations | `hq_homeassistant` | MQTT discovery, state, availability and commands through `hq_integration.h` |
+
+The boot sequence is the documented one:
+
+```
+BOOT -> FILESYSTEM -> CONFIGURATION -> NETWORK -> (PROVISIONING) -> TLS -> ONLINE
+```
+
+* **FILESYSTEM** — the ESP image mounts the littlefs `storage` partition;
+* **CONFIGURATION** — the product configuration is validated;
+* **NETWORK** — waits for the Wi-Fi link (`hq_net`);
+* **PROVISIONING** — entered while the portal is open (no usable saved
+  credential);
+* **TLS** — waits for a ready broker session; the integration reports READY
+  once its discovery documents are published;
+* **ONLINE** — the state document is published and refreshed periodically.
+
+There is no **SYNC** stage: `HQ_APP_GATE_SYNC` waits for the ThingsBoard
+desired-state synchronization and depends on `HQ_THINGSBOARD`, so it disappears
+with the integration choice. A gate the profile disables is not part of the
+sequence at all.
+
+## Required configuration
+
+The example is built only when its complete stack is enabled. The reference
+configuration is `defconfig/smart_home_ha.defconfig`.
+
+### Profile symbols (`Kconfig` / defconfig)
+
+| Symbol | Value | Why |
+| --- | --- | --- |
+| `CONFIG_HQ_PLATFORM_POSIX` | `y` | host profile (`CONFIG_HQ_PLATFORM_ESP=y` in the ESP profile) |
+| `CONFIG_HQ_OSAL` | `y` | base of every component |
+| `CONFIG_HQ_STORAGE`, `CONFIG_HQ_APP_SERVICES` | `y` | littlefs storage and `hq_app_state` |
+| `CONFIG_HQ_WIFI`, `CONFIG_HQ_NET`, `CONFIG_HQ_NET_WIFI` | `y` | Wi-Fi link behind the network service |
+| `CONFIG_HQ_MONGOOSE` | `y` | MQTT transport backend (and the portal engine) |
+| `CONFIG_HQ_WIFI_PROVISIONING` (+`_AUTO_FALLBACK`) | `y` | captive portal |
+| `CONFIG_HQ_MQTT`, `CONFIG_HQ_MQTT_BACKEND_MONGOOSE` | `y` | MQTT client |
+| `CONFIG_HQ_INTEGRATION_HOMEASSISTANT` | `y` | exactly one integration (Home Assistant) |
+| `CONFIG_HQ_APP_GATE_NETWORK`, `_PROVISIONING`, `_TLS` | `y` | wait for the link, the portal and the broker session |
+| `CONFIG_HQ_APP_GATE_SYNC` | `n` | no ThingsBoard synchronization in this image |
+
+`CONFIG_HQ_HOMEASSISTANT` follows the integration choice; it does not have to be
+set by hand. `HQ_INTEGRATION` is a Kconfig **choice**, so a defconfig that
+requests both ThingsBoard and Home Assistant fails at configuration time
+(`scripts/validate_config.py`, negative test
+`tests/config_negative/two_integrations.defconfig`) instead of producing an
+image with two integrations or with the wrong one.
+
+### ESP-IDF settings (sdkconfig)
+
+`examples/smart_home_ha/esp/sdkconfig.defaults` carries the ESP-IDF settings of
+the ESP profile: the OTA partition table and
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`. The example calls `osal_ota_init()`
+during boot and confirms the running image only after `hq_app_state` reached
+`ONLINE` (all gates passed).
+
+## Build
+
+### POSIX (host)
+
+```bash
+cmake -B build_ha \
+  -DHQ_DEFCONFIG=defconfig/smart_home_ha.defconfig \
+  -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON
+cmake --build build_ha
+HQ_SMART_HOME_HA_BROKER_URL=mqtt://127.0.0.1:1883 \
+  ./build_ha/examples/bin/smart_home_ha
+```
+
+### ESP-IDF
+
+```bash
+. $IDF_PATH/export.sh
+idf.py -C examples/smart_home_ha/esp build
+idf.py -C examples/smart_home_ha/esp -p /dev/ttyUSB0 flash monitor
+```
+
+The ESP project pins `defconfig/smart_home_ha_esp.defconfig` (the profile above
+with the ESP platform and the OTA rollback requirement).
+
+## Runtime knobs (host build)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HQ_SMART_HOME_HA_BROKER_URL` | `mqtt://127.0.0.1:1883` | broker endpoint |
+| `HQ_SMART_HOME_HA_NODE_ID` | `smart_home_ha` | integration id, discovery node id and `<device_id>` topic part |
+| `HQ_SMART_HOME_HA_SITE_ID` | `default` | site namespace of the `hq/v1/<site>/<id>/...` topics |
+| `HQ_SMART_HOME_HA_RUN_MS` | `0` (forever) | exit after N ms (test harness) |
+| `HQ_SMART_HOME_HA_NETWORK_UP_MS` | `250` | simulated Wi-Fi link-up delay |
+| `HQ_SMART_HOME_HA_PUBLISH_MS` | `5000` | state publication period |
+
+## Published topics and payloads
+
+State document (retained state topic, contract `device_state`):
+
+```json
+{
+  "light": { "on": true },
+  "uptime_ms": 1234,
+  "state": "online",
+  "reason": "timer"
+}
+```
+
+Published on `hq/v1/<site_id>/<node_id>/state`; the availability messages
+`online` / `offline` go to `hq/v1/<site_id>/<node_id>/availability`.
+
+Discovery documents (one per entity, published by the integration during init
+and on every reconnect):
+
+```text
+homeassistant/switch/<node_id>/light/config
+homeassistant/sensor/<node_id>/uptime/config
+homeassistant/binary_sensor/<node_id>/online/config
+```
+
+Commands arrive on `hq/v1/<site_id>/<node_id>/cmd/<name>`; the example handles
+
+| Command | Payload | Result topic |
+| --- | --- | --- |
+| `set_light` | `{"payload":"ON"}` (Home Assistant) or `{"on":true}` | `.../cmd/set_light/res` |
+| `get_state` | `{}` | `.../cmd/get_state/res` |
+| `ping` | `{}` | `.../cmd/ping/res` |
+
+## Test
+
+`examples/smart_home_ha/smart_home_ha_smoke_test.py` is registered as the
+`smart_home_ha_smoke_test` CTest test (label `unit`). It starts the example with
+a bounded run time and no broker and requires the banner, a clean shutdown and
+no state publication before `ONLINE`.
+
+The discovery wire format is verified by `tests/hq_homeassistant`
+(`hq_homeassistant_discovery_tests` compares every discovery document with the
+reference document of the Home Assistant format; `hq_homeassistant_tests`
+drives the integration against the MQTT client double). Both run under
+`ctest -L unit`.
+
+To exercise the example against a real broker and a real Home Assistant
+installation, run it with `HQ_SMART_HOME_HA_BROKER_URL` pointing at the broker
+Home Assistant listens to; the device appears under the node id with a light
+switch, an uptime sensor and an online binary sensor.

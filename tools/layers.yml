@@ -58,5 +58,6 @@ components:
   # integrations
   hq_integration: integrations
   hq_thingsboard: integrations
+  hq_homeassistant: integrations
   # tools
   hq_cmd: tools

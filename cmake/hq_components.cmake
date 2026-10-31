@@ -232,6 +232,10 @@ hq_register_component(hq_net              DIR src/connectivity/hq_net           
 # every profile.
 hq_register_component(hq_integration      DIR src/integrations/hq_integration           SYMBOL HQ_INTEGRATION_API)
 hq_register_component(hq_thingsboard      DIR src/integrations/hq_thingsboard           SYMBOL HQ_THINGSBOARD)
+# Second integration implementing the same contract (Home Assistant MQTT
+# discovery). The HQ_INTEGRATION choice makes the two mutually exclusive, so a
+# configuration enables at most one of them.
+hq_register_component(hq_homeassistant    DIR src/integrations/hq_homeassistant         SYMBOL HQ_HOMEASSISTANT)
 hq_register_component(hq_cmd              DIR src/tools/hq_cmd                          SYMBOL HQ_CMD)
 hq_register_component(hq_wifi_provisioning DIR src/connectivity/hq_wifi_provisioning     SYMBOL HQ_WIFI_PROVISIONING)
 

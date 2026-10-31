@@ -23,7 +23,8 @@ hq_platform/
 ├─ domain/          hq_safety, hq_puzzle
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
-├─ integrations/    hq_integration (contract), hq_thingsboard
+├─ integrations/    hq_integration (contract), hq_thingsboard,
+│                   hq_homeassistant
 └─ tools/           hq_cmd
 ```
 
@@ -36,7 +37,7 @@ The paths below `src/` are the ones that exist in this tree:
 | io | `src/io/hq_input` |
 | domain | `src/domain/hq_safety`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
-| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard` |
+| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant` |
 | tools | `src/tools/hq_cmd` |
 
 The domain layer is populated by `hq_safety` (heartbeat watchdog, manual mode,
@@ -80,8 +81,10 @@ Consequences visible in the current tree:
 * `hq_mqtt` depends on the network service (`hq_net`) and on its selected
   transport backend (`hq_mongoose` today); the integration depends on the
   MQTT client, never the other way round.
-* `hq_thingsboard` is the only integration implementation; the contract
-  (`hq_integration`) is header-only and carries no dependency.
+* `hq_thingsboard` and `hq_homeassistant` are the two integration
+  implementations of the same contract (`hq_integration`, header-only and
+  dependency-free). The `HQ_INTEGRATION` choice makes them mutually exclusive,
+  so an image contains exactly one implementation.
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph
@@ -117,9 +120,10 @@ builds exactly that closure.
 
 `HQ_INTEGRATION_API` (the header-only integration contract) is enabled in
 every profile. The full profiles select the ThingsBoard implementation through
-`HQ_INTEGRATION_THINGSBOARD`; the no-network/core-only profiles select
-`HQ_INTEGRATION_NONE`, so neither the integration component nor its `tb_*.h`
-headers are built.
+`HQ_INTEGRATION_THINGSBOARD`; the `smart_home_ha` profiles select the Home
+Assistant implementation through `HQ_INTEGRATION_HOMEASSISTANT`; the
+no-network/core-only profiles select `HQ_INTEGRATION_NONE`, so no integration
+component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
@@ -131,6 +135,9 @@ headers are built.
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
 | `esp_core_only` | ESP32 | `hq_cmd` | ESP32 counterpart of `posix_core_only` |
+| `smart_home_wifi` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_wifi_provisioning`, `hq_input`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
+| `smart_home_ha` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
+| `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` (including `hq_cmd`) | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
 `hq_app_services`, `hq_hal` and `hq_input`.

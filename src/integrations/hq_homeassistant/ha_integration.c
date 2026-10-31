@@ -1,0 +1,744 @@
+/**
+ *******************************************************************************
+ * @file    ha_integration.c
+ * @brief   Home Assistant (MQTT discovery) implementation of hq_integration.h
+ *
+ * The adapter owns the single broker session of the image and exposes it
+ * through the integration-neutral API:
+ *
+ *   - init            -> mqtt_config/mqtt_app start, discovery publication
+ *                        (one document per entity of the platform entity set)
+ *                        and the `online` availability message,
+ *   - publish_state   -> the state document on hq/v1/<site>/<id>/state,
+ *   - on_command      -> subscription of hq/v1/<site>/<id>/cmd/+,
+ *   - status          -> READY once the transport is up and the discovery
+ *                        documents have been published.
+ *
+ * The entity set
+ * --------------
+ * The state document the platform publishes (`hq_integration_publish_state()`)
+ * is described once, in s_entities: the light switch, the uptime sensor and the
+ * online binary sensor. Those are the entities Home Assistant is told about
+ * during init(); the value templates read the members of the state document, so
+ * a product that publishes the documented state document is fully described
+ * without a line of discovery code.
+ *
+ * Nothing outside this component includes a ha_* header: the discovery wire
+ * format lives in ha_discovery.h and is used here and by the unit tests only.
+ *******************************************************************************
+ */
+
+#include "hq_integration.h"
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "ha_discovery.h"
+#include "mqtt_app.h"
+#include "mqtt_config.h"
+#include "osal_log.h"
+#include "osal_task.h"
+
+/* ------------------------------------------------------------------------- */
+/* Bounds and defaults                                                       */
+/* ------------------------------------------------------------------------- */
+
+/** Longest command payload accepted from the broker (with NUL). */
+#define HA_COMMAND_PAYLOAD_MAX_BYTES 512u
+
+/** QoS of the discovery, state, availability and result publications. */
+#define HA_PUBLISH_QOS 1
+
+/** QoS of the command subscription. */
+#define HA_SUBSCRIBE_QOS 1
+
+/**
+ * Timeout of the SUBSCRIBE/UNSUBSCRIBE handshake.
+ *
+ * The subscription is only ever established from the application context (see
+ * update_command_subscription()): the MQTT event loop must not block waiting
+ * for its own SUBACK, so the transport callback never subscribes.
+ */
+#define HA_SUBSCRIBE_TIMEOUT_MS 5000u
+
+/** Availability messages of the device availability topic. */
+#define HA_AVAILABILITY_ONLINE "online"
+#define HA_AVAILABILITY_OFFLINE "offline"
+
+/**
+ * Time the transport gets to flush the `offline` availability message before
+ * the session is stopped.
+ *
+ * The MQTT client has no broker last will (yet), so a clean shutdown is the
+ * only chance to report that the device is gone: the message is queued and the
+ * transport is given this bounded window to put it on the wire. A hard power
+ * loss cannot be reported at all, which is why the availability topic is
+ * best-effort until the client configures a last will.
+ */
+#define HA_OFFLINE_FLUSH_MS 100u
+
+#define HA_DEFAULT_KEEPALIVE_SEC 60u
+#define HA_DEFAULT_RECONNECT_INITIAL_DELAY_MS 30000u
+#define HA_DEFAULT_RECONNECT_MAX_DELAY_MS 300000u
+
+#define HA_TOPIC_STATE_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
+#define HA_TOPIC_COMMAND_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
+
+/* ------------------------------------------------------------------------- */
+/* The platform entity set                                                   */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The entities below describe the state document of the platform
+ * (hq_integration.h, "publish_state"):
+ *
+ *   {
+ *     "light": { "on": true },
+ *     "uptime_ms": 1234,
+ *     "state": "online"
+ *   }
+ *
+ * Every value template reads one member of that document, so Home Assistant
+ * receives the value without a second topic. `light` is writable: its command
+ * topic is hq/v1/<site>/<id>/cmd/set_light, and Home Assistant sends the
+ * canonical "ON"/"OFF" payload of the switch, which the integration delivers to
+ * the handler as the JSON object {"payload": "ON"|"OFF"}.
+ */
+static const ha_discovery_entity_t s_entities[] = {
+	{
+		.object_id = "light",
+		.name = "Light",
+		.component = HA_DISCOVERY_COMPONENT_SWITCH,
+		.value_template =
+			"{{ 'ON' if value_json.light.on else 'OFF' }}",
+		.command = "set_light",
+	},
+	{
+		.object_id = "uptime",
+		.name = "Uptime",
+		.component = HA_DISCOVERY_COMPONENT_SENSOR,
+		.value_template = "{{ value_json.uptime_ms }}",
+		.unit_of_measurement = "ms",
+		.state_class = "measurement",
+	},
+	{
+		.object_id = "online",
+		.name = "Online",
+		.component = HA_DISCOVERY_COMPONENT_BINARY_SENSOR,
+		.value_template =
+			"{{ 'ON' if value_json.state == 'online' else "
+			"'OFF' }}",
+		.device_class = "connectivity",
+	},
+};
+
+#define HA_ENTITY_COUNT (sizeof(s_entities) / sizeof(s_entities[0]))
+
+/* ------------------------------------------------------------------------- */
+/* State                                                                     */
+/* ------------------------------------------------------------------------- */
+
+typedef struct ha_integration_state {
+	bool initialized;
+	bool mqtt_started;
+	bool connected;
+	bool command_subscribed;
+	bool discovery_published;
+	hq_integration_command_fn_t command_handler;
+	void *command_user_data;
+	int32_t last_error;
+	uint32_t published_states;
+	uint32_t received_commands;
+	char endpoint[HQ_INTEGRATION_ENDPOINT_MAX_LEN + 1u];
+	char integration_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
+	char credential[HQ_INTEGRATION_CREDENTIAL_MAX_LEN + 1u];
+	char device_name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
+	char site_id[HQ_INTEGRATION_SITE_MAX_LEN + 1u];
+	char state_topic[HA_TOPIC_STATE_MAX_LEN];
+	char availability_topic[HA_TOPIC_STATE_MAX_LEN];
+	char command_filter[HA_TOPIC_COMMAND_MAX_LEN];
+	/* Borrowed string pointers: they point into the buffers above. */
+	ha_discovery_device_t discovery;
+} ha_integration_state_t;
+
+static ha_integration_state_t s_integration;
+
+/* Transport callback of the command subscription. */
+static void ha_integration_on_message(const char *topic, const char *message,
+				      size_t message_len);
+
+/* ------------------------------------------------------------------------- */
+/* Helpers                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static bool copy_string(char *destination, size_t capacity, const char *source)
+{
+	size_t length;
+
+	if (source == NULL) {
+		destination[0] = '\0';
+		return true;
+	}
+
+	length = strlen(source);
+	if (length >= capacity) {
+		return false;
+	}
+	memcpy(destination, source, length + 1u);
+	return true;
+}
+
+static bool is_blank(const char *value)
+{
+	return value == NULL || value[0] == '\0';
+}
+
+static void reset_state(void)
+{
+	memset(&s_integration, 0, sizeof(s_integration));
+}
+
+/**
+ * Rebind the borrowed pointers of the discovery description to the buffers of
+ * the state structure. Called after every reset, so the description never
+ * points at memory that has been overwritten.
+ */
+static void bind_discovery_description(void)
+{
+	s_integration.discovery.node_id = s_integration.integration_id;
+	s_integration.discovery.device_name = s_integration.device_name;
+	s_integration.discovery.site_id = s_integration.site_id;
+}
+
+/**
+ * Is the endpoint a URI this integration can use?
+ *
+ * Home Assistant and Node-RED speak plain MQTT or MQTT over TLS; anything else
+ * (an HTTPS ThingsBoard URL, a bare host name) is rejected during init instead
+ * of failing silently in the transport.
+ */
+static bool endpoint_is_supported(const char *endpoint)
+{
+	return strncmp(endpoint, "mqtt://", strlen("mqtt://")) == 0 ||
+	       strncmp(endpoint, "mqtts://", strlen("mqtts://")) == 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Discovery and availability                                                */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Publish the discovery document of every entity of the platform entity set.
+ *
+ * A document Home Assistant cannot consume (an entity whose description does
+ * not fit the MQTT message limit, for example) is logged and skipped: one
+ * broken entity must not prevent the device from reporting its state.
+ *
+ * @return true when every document was handed to the transport.
+ */
+static bool publish_discovery(void)
+{
+	char topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+	bool all_published = true;
+
+	for (size_t index = 0; index < HA_ENTITY_COUNT; index++) {
+		const ha_discovery_entity_t *entity = &s_entities[index];
+
+		if (ha_discovery_config_topic(&s_integration.discovery, entity,
+					      topic, sizeof(topic)) !=
+			    HA_DISCOVERY_OK ||
+		    ha_discovery_payload(&s_integration.discovery, entity,
+					 payload,
+					 sizeof(payload)) != HA_DISCOVERY_OK) {
+			osal_log_warning(
+				"[ha] discovery document of '%s' not built",
+				entity->object_id);
+			all_published = false;
+			continue;
+		}
+
+		if (!mqtt_app_post_data(topic, payload, HA_PUBLISH_QOS)) {
+			osal_log_warning(
+				"[ha] discovery publication of '%s' failed",
+				entity->object_id);
+			all_published = false;
+			continue;
+		}
+
+		osal_log_info("[ha] discovery %s -> %s", topic, payload);
+	}
+
+	return all_published;
+}
+
+/**
+ * Publish the availability message of the device (contract
+ * `device_availability`: "online" / "offline").
+ */
+static void publish_availability(const char *message)
+{
+	if (!s_integration.connected ||
+	    s_integration.availability_topic[0] == '\0') {
+		return;
+	}
+
+	if (!mqtt_app_post_data(s_integration.availability_topic, message,
+				HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+}
+
+/* ------------------------------------------------------------------------- */
+/* Command subscription                                                      */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Subscribe to the command filter when a handler is registered and the
+ * transport is usable. Called from init(), on_command() and publish_state(),
+ * so a handler registered before the transport came up is picked up as soon as
+ * the application touches the integration again.
+ *
+ * The MQTT transport hands its connect event over on the event loop, and
+ * mqtt_app_subscribe() waits for the SUBACK of that same loop, so this function
+ * is never called from the transport callback: a reconnected session marks the
+ * subscription as dropped and the next application call re-establishes it.
+ */
+static void update_command_subscription(void)
+{
+	if (!s_integration.initialized || !s_integration.connected) {
+		return;
+	}
+
+	if (s_integration.command_handler == NULL) {
+		if (s_integration.command_subscribed) {
+			(void)mqtt_app_unsubscribe(s_integration.command_filter,
+						   HA_SUBSCRIBE_TIMEOUT_MS);
+			s_integration.command_subscribed = false;
+		}
+		return;
+	}
+
+	if (s_integration.command_subscribed ||
+	    s_integration.command_filter[0] == '\0') {
+		return;
+	}
+
+	if (mqtt_app_subscribe(s_integration.command_filter, HA_SUBSCRIBE_QOS,
+			       ha_integration_on_message,
+			       HA_SUBSCRIBE_TIMEOUT_MS)) {
+		s_integration.command_subscribed = true;
+	} else {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		osal_log_warning("[ha] command subscription failed");
+	}
+}
+
+/**
+ * Copy the command payload into a NUL-terminated buffer.
+ *
+ * The transport hands over a length-delimited payload that is not NUL
+ * terminated, so it is copied (and bounded) before it is parsed.
+ *
+ * @return false when the payload does not fit @p buffer.
+ */
+static bool copy_payload(const char *message, size_t message_len, char *buffer,
+			 size_t buffer_size)
+{
+	if (message == NULL) {
+		(void)snprintf(buffer, buffer_size, "{}");
+		return true;
+	}
+	if (message_len >= buffer_size) {
+		return false;
+	}
+
+	memcpy(buffer, message, message_len);
+	buffer[message_len] = '\0';
+	return true;
+}
+
+/**
+ * Normalize the payload of a command into a JSON object.
+ *
+ * The contract of hq_integration_command_t promises a JSON object. Home
+ * Assistant publishes whatever the entity command template produced, which is
+ * a JSON object for the platform entity set; a product that maps a raw payload
+ * ("ON", "42") still gets an object: {"payload": <raw string>}.
+ *
+ * @return The JSON document to hand to the handler; @p owned is set to true
+ *         when the caller must release it with cJSON_free().
+ */
+static const char *normalize_payload(const char *raw, char **owned)
+{
+	cJSON *parsed;
+	const char *cursor;
+
+	*owned = NULL;
+
+	/* An empty command carries the empty JSON object of the contract. */
+	for (cursor = raw; *cursor == ' ' || *cursor == '\t' ||
+			   *cursor == '\r' || *cursor == '\n';
+	     cursor++) {
+	}
+	if (*cursor == '\0') {
+		return "{}";
+	}
+
+	parsed = cJSON_Parse(raw);
+	if (cJSON_IsObject(parsed)) {
+		cJSON_Delete(parsed);
+		return raw;
+	}
+	cJSON_Delete(parsed);
+
+	cJSON *wrapper = cJSON_CreateObject();
+	if (wrapper == NULL) {
+		return "{}";
+	}
+	if (cJSON_AddStringToObject(wrapper, "payload", raw) == NULL) {
+		cJSON_Delete(wrapper);
+		return "{}";
+	}
+
+	*owned = cJSON_PrintUnformatted(wrapper);
+	cJSON_Delete(wrapper);
+	return *owned != NULL ? *owned : "{}";
+}
+
+/**
+ * Transport message callback of the command subscription.
+ *
+ * Runs in the MQTT event loop: it extracts the command name from
+ * `hq/v1/<site>/<id>/cmd/<name>`, hands the command to the registered handler
+ * and publishes the response on `hq/v1/<site>/<id>/cmd/<name>/res`.
+ */
+static void ha_integration_on_message(const char *topic, const char *message,
+				      size_t message_len)
+{
+	char payload[HA_COMMAND_PAYLOAD_MAX_BYTES];
+	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
+	char result_topic[HA_TOPIC_COMMAND_MAX_LEN];
+	hq_integration_command_t command;
+	hq_integration_command_result_t result;
+	const char *command_name;
+	const char *command_payload;
+	const char *response_payload;
+	char *owned = NULL;
+	size_t prefix_length;
+	size_t name_length;
+
+	if (s_integration.command_handler == NULL || topic == NULL) {
+		return;
+	}
+
+	/* The subscription filter already restricts the topic to
+	 * hq/v1/<site>/<id>/cmd/+, but the callback is the only place that
+	 * knows the exact prefix, so the name is derived from it. */
+	prefix_length = strlen(s_integration.command_filter);
+	if (prefix_length < 2u || strlen(topic) < prefix_length ||
+	    strncmp(topic, s_integration.command_filter, prefix_length - 1u) !=
+		    0) {
+		return;
+	}
+
+	/* The filter ends with the single-level wildcard the topic replaced. */
+	command_name = topic + (prefix_length - 1u);
+	name_length = strlen(command_name);
+	if (name_length == 0u ||
+	    name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) {
+		osal_log_warning("[ha] command name rejected (len=%u)",
+				 (unsigned)name_length);
+		return;
+	}
+
+	if (!copy_payload(message, message_len, payload, sizeof(payload))) {
+		osal_log_warning("[ha] command payload of '%s' too large",
+				 command_name);
+		return;
+	}
+
+	command_payload = normalize_payload(payload, &owned);
+	memset(response, 0, sizeof(response));
+	command.name = command_name;
+	command.payload_json = command_payload;
+	command.request_id = 0;
+
+	s_integration.received_commands++;
+	result = s_integration.command_handler(&command, response,
+					       sizeof(response),
+					       s_integration.command_user_data);
+	cJSON_free(owned);
+
+	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED) {
+		return;
+	}
+
+	if (response[0] != '\0') {
+		response_payload = response;
+	} else if (result == HQ_INTEGRATION_COMMAND_ACCEPTED) {
+		response_payload = "{\"ok\":true}";
+	} else {
+		response_payload = "{\"ok\":false}";
+	}
+
+	if (ha_discovery_command_topic(&s_integration.discovery, command_name,
+				       result_topic, sizeof(result_topic)) !=
+	    HA_DISCOVERY_OK) {
+		return;
+	}
+	if (strlen(result_topic) + strlen("/res") >= sizeof(result_topic)) {
+		return;
+	}
+	strcat(result_topic, "/res");
+
+	if (!mqtt_app_post_data(result_topic, response_payload,
+				HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+}
+
+/* ------------------------------------------------------------------------- */
+/* Transport lifecycle                                                       */
+/* ------------------------------------------------------------------------- */
+
+static void ha_integration_on_connect(void)
+{
+	s_integration.connected = true;
+	s_integration.command_subscribed = false;
+	s_integration.last_error = 0;
+
+	osal_log_info("[ha] connected to %s", s_integration.endpoint);
+
+	s_integration.discovery_published = publish_discovery();
+	if (!s_integration.discovery_published) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+	publish_availability(HA_AVAILABILITY_ONLINE);
+	/* The command subscription is (re)established from the application
+	 * context; see update_command_subscription(). */
+}
+
+static void ha_integration_on_disconnect(mqtt_disconnect_reason_t reason)
+{
+	(void)reason;
+
+	s_integration.connected = false;
+	s_integration.command_subscribed = false;
+	s_integration.discovery_published = false;
+	osal_log_info("[ha] disconnected from %s", s_integration.endpoint);
+}
+
+static void
+ha_integration_on_connect_failure(mqtt_connect_failure_reason_t reason)
+{
+	osal_log_warning("[ha] connection attempt failed (reason=%d)",
+			 (int)reason);
+	s_integration.connected = false;
+	s_integration.discovery_published = false;
+	s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+}
+
+/* ------------------------------------------------------------------------- */
+/* hq_integration.h implementation                                           */
+/* ------------------------------------------------------------------------- */
+
+hq_integration_result_t
+hq_integration_init(const hq_integration_config_t *config)
+{
+	mqtt_connection_policy_t policy;
+
+	if (config == NULL || is_blank(config->endpoint) ||
+	    is_blank(config->integration_id)) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_ALREADY_INITIALIZED;
+	}
+
+	if (!endpoint_is_supported(config->endpoint)) {
+		osal_log_error("[ha] unsupported endpoint '%s'",
+			       config->endpoint);
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	reset_state();
+	bind_discovery_description();
+
+	if (!copy_string(s_integration.endpoint, sizeof(s_integration.endpoint),
+			 config->endpoint) ||
+	    !copy_string(s_integration.integration_id,
+			 sizeof(s_integration.integration_id),
+			 config->integration_id) ||
+	    !copy_string(s_integration.credential,
+			 sizeof(s_integration.credential),
+			 config->credential) ||
+	    !copy_string(s_integration.device_name,
+			 sizeof(s_integration.device_name),
+			 is_blank(config->device_name) ?
+				 config->integration_id :
+				 config->device_name) ||
+	    !copy_string(s_integration.site_id, sizeof(s_integration.site_id),
+			 config->site_id)) {
+		reset_state();
+		bind_discovery_description();
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (ha_discovery_state_topic(
+		    &s_integration.discovery, s_integration.state_topic,
+		    sizeof(s_integration.state_topic)) != HA_DISCOVERY_OK ||
+	    ha_discovery_availability_topic(
+		    &s_integration.discovery, s_integration.availability_topic,
+		    sizeof(s_integration.availability_topic)) !=
+		    HA_DISCOVERY_OK ||
+	    ha_discovery_command_filter(
+		    &s_integration.discovery, s_integration.command_filter,
+		    sizeof(s_integration.command_filter)) != HA_DISCOVERY_OK) {
+		osal_log_error("[ha] topic namespace of '%s' is not usable",
+			       s_integration.integration_id);
+		reset_state();
+		bind_discovery_description();
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	/* Broker session: the integration id is both the MQTT client id and the
+	 * user name (hq_integration.h), the credential is the password. */
+	mqtt_config_init();
+	mqtt_config_set_string(s_integration.endpoint,
+			       MQTT_CONFIG_VALUE_ADDRESS);
+	mqtt_config_set_string(s_integration.integration_id,
+			       MQTT_CONFIG_VALUE_CLIENT_ID);
+	mqtt_config_set_string(s_integration.integration_id,
+			       MQTT_CONFIG_VALUE_USERNAME);
+	mqtt_config_set_string(s_integration.credential,
+			       MQTT_CONFIG_VALUE_PASSWORD);
+	mqtt_config_set_bool(strncmp(s_integration.endpoint, "mqtts://",
+				     strlen("mqtts://")) == 0,
+			     MQTT_CONFIG_VALUE_SSL);
+
+	memset(&policy, 0, sizeof(policy));
+	policy.keepalive_sec = config->keepalive_sec != 0u ?
+				       config->keepalive_sec :
+				       HA_DEFAULT_KEEPALIVE_SEC;
+	policy.reconnect_initial_delay_ms =
+		HA_DEFAULT_RECONNECT_INITIAL_DELAY_MS;
+	policy.reconnect_max_delay_ms = HA_DEFAULT_RECONNECT_MAX_DELAY_MS;
+	policy.reconnect_exponential_backoff = false;
+	mqtt_app_set_connection_policy(&policy);
+
+	mqtt_app_set_connect_callback(ha_integration_on_connect);
+	mqtt_app_set_disconnect_callback(ha_integration_on_disconnect);
+	mqtt_app_set_connect_failure_callback(
+		ha_integration_on_connect_failure);
+
+	s_integration.initialized = true;
+	s_integration.last_error = 0;
+
+	/* The transport may report the connection synchronously (a mock or an
+	 * already open session), so the state is initialized before the start. */
+	mqtt_app_init();
+	s_integration.mqtt_started = true;
+	s_integration.connected = mqtt_app_is_connected();
+
+	update_command_subscription();
+
+	osal_log_info("[ha] initialized (id=%s, site=%s, endpoint=%s)",
+		      s_integration.integration_id, s_integration.site_id,
+		      s_integration.endpoint);
+	return HQ_INTEGRATION_OK;
+}
+
+void hq_integration_deinit(void)
+{
+	if (s_integration.initialized && s_integration.mqtt_started) {
+		publish_availability(HA_AVAILABILITY_OFFLINE);
+		/* Give the transport its bounded flush window; see
+		 * HA_OFFLINE_FLUSH_MS. */
+		if (s_integration.connected) {
+			(void)osal_task_delay_ms(HA_OFFLINE_FLUSH_MS);
+		}
+		mqtt_app_deinit();
+	}
+
+	reset_state();
+	bind_discovery_description();
+}
+
+hq_integration_result_t hq_integration_publish_state(const char *state_json)
+{
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	if (state_json == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	update_command_subscription();
+
+	if (!s_integration.connected || !mqtt_app_is_connected()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+
+	if (!mqtt_app_post_data(s_integration.state_topic, state_json,
+				HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	s_integration.published_states++;
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
+{
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	s_integration.command_handler = handler;
+	s_integration.command_user_data = handler != NULL ? user_data : NULL;
+	update_command_subscription();
+
+	if (handler != NULL && !s_integration.command_subscribed &&
+	    s_integration.connected) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_status(hq_integration_status_t *out_status)
+{
+	if (out_status == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	memset(out_status, 0, sizeof(*out_status));
+	out_status->initialized = s_integration.initialized;
+	out_status->command_handler_set = s_integration.command_handler != NULL;
+	out_status->last_error = s_integration.last_error;
+	out_status->published_states = s_integration.published_states;
+	out_status->received_commands = s_integration.received_commands;
+
+	if (!s_integration.initialized || !s_integration.connected) {
+		out_status->connection =
+			s_integration.initialized ?
+				HQ_INTEGRATION_CONNECTION_CONNECTING :
+				HQ_INTEGRATION_CONNECTION_OFFLINE;
+	} else if (s_integration.discovery_published) {
+		out_status->connection = HQ_INTEGRATION_CONNECTION_READY;
+	} else {
+		out_status->connection = HQ_INTEGRATION_CONNECTION_CONNECTING;
+	}
+
+	return HQ_INTEGRATION_OK;
+}

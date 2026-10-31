@@ -1334,6 +1334,92 @@ if(NOT ESP_PLATFORM)
   message(STATUS "Tests: Building ThingsBoard TLS integration test (tb_tls_integration_tests)")
   endif() # CONFIG_HQ_THINGSBOARD
 
+  # ---- Home Assistant discovery document tests ----
+  # ha_discovery.c is the pure-logic builder of the Home Assistant integration
+  # (cJSON only: no OSAL, no transport, no configuration), so the suite compiles
+  # it directly and compares the generated documents with the reference
+  # documents of the Home Assistant MQTT discovery format. It is registered in
+  # every profile, whatever integration the profile selects, so the wire format
+  # of the second integration stays verified even in a ThingsBoard image.
+  add_executable(hq_homeassistant_discovery_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant/ha_discovery_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant/ha_discovery.c
+    ${HQ_CJSON_SOURCES}
+  )
+
+  target_include_directories(hq_homeassistant_discovery_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant/include
+    PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unity/src
+  )
+
+  target_compile_options(hq_homeassistant_discovery_tests PRIVATE
+    -Wall -Wextra -Werror -Wpedantic)
+  set_source_files_properties(${HQ_CJSON_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-w")
+
+  target_link_libraries(hq_homeassistant_discovery_tests
+    unity
+  )
+
+  add_test(NAME hq_homeassistant_discovery_tests
+    COMMAND hq_homeassistant_discovery_tests)
+  set_tests_properties(hq_homeassistant_discovery_tests PROPERTIES
+    LABELS "unit;integrations;homeassistant")
+
+  message(STATUS "Tests: Building Home Assistant discovery test application (hq_homeassistant_discovery_tests)")
+
+  # ---- Home Assistant integration tests (uses the mqtt_app mock) ----
+  # The integration component is optional (CONFIG_HQ_HOMEASSISTANT): its test
+  # target compiles the component sources directly and follows the same Kconfig
+  # gate, so a configuration that selects another integration builds no Home
+  # Assistant test binary at all. The mock is the mqtt_app.h double of the
+  # ThingsBoard suite (it implements the MQTT client API, not ThingsBoard).
+  if(CONFIG_HQ_HOMEASSISTANT)
+    set(HA_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant)
+    set(HA_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant)
+
+    add_executable(hq_homeassistant_tests
+      ${HA_TEST_DIR}/ha_integration_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard/mqtt_app_mock.c
+      ${HA_SRC_DIR}/ha_discovery.c
+      ${HA_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_tests
+      PRIVATE ${HA_SRC_DIR}/include
+      PRIVATE ${HA_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_tests
+      hq_osal
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_homeassistant_tests COMMAND hq_homeassistant_tests)
+    set_tests_properties(hq_homeassistant_tests PROPERTIES
+      LABELS "unit;integrations;homeassistant")
+
+    message(STATUS "Tests: Building Home Assistant integration test application (hq_homeassistant_tests)")
+  endif() # CONFIG_HQ_HOMEASSISTANT
+
   # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
   # The tooling needs the standard library, PyYAML and jsonschema (all declared
   # in pyproject.toml) plus pytest for the suites themselves. The interpreter is

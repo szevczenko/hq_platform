@@ -91,7 +91,8 @@ them; no component lives there yet.
 | `src/connectivity/hq_ota_http` | `hq_ota_http` | connectivity | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `hq_osal` and `hq_mongoose`) |
 | `src/connectivity/hq_wifi_provisioning` | `hq_wifi_provisioning` | connectivity | Wi-Fi HTTP provisioning (optional) |
 | `src/integrations/hq_integration` | `hq_integration` | integrations | Header-only integration contract (`hq_integration.h`); the selected integration implements it |
-| `src/integrations/hq_thingsboard` | `hq_thingsboard` | integrations | ThingsBoard client |
+| `src/integrations/hq_thingsboard` | `hq_thingsboard` | integrations | ThingsBoard client (the `HQ_INTEGRATION_THINGSBOARD` choice) |
+| `src/integrations/hq_homeassistant` | `hq_homeassistant` | integrations | Home Assistant MQTT discovery: discovery documents, state/availability topics and the command subscription (the `HQ_INTEGRATION_HOMEASSISTANT` choice; see [src/integrations/hq_homeassistant/README.md](src/integrations/hq_homeassistant/README.md)) |
 | `src/tools/hq_cmd` | `hq_cmd` | tools | Command-line interface (diagnostic/developer tool, optional: `CONFIG_HQ_CMD`, disabled by default). The commands of a module are compiled in only when that module is enabled in the configuration (see [docs/HQ_CMD.md](docs/HQ_CMD.md)) |
 | `cmake/hq_components.cmake` | — | — | Single registry of components (name -> directory -> Kconfig symbol) and the source of `EXTRA_COMPONENT_DIRS` |
 | `cmake/configure.cmake` | — | — | Generates `hq_config.h` / `hq_config.cmake` from Kconfig + defconfig |
@@ -140,6 +141,7 @@ my_app/
 │     │  ├─ connectivity/hq_wifi_provisioning/
 │     │  ├─ integrations/hq_integration/
 │     │  ├─ integrations/hq_thingsboard/
+│     │  ├─ integrations/hq_homeassistant/
 │     │  └─ tools/hq_cmd/
 │     └─ third_party/        # nested submodules
 └─ main/
