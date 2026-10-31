@@ -156,6 +156,7 @@ config HQ_APP_GATE_HEARTBEAT
 endmenu
 
 source "src/core/hq_osal/Kconfig"
+source "src/domain/hq_safety/Kconfig"
 source "src/hal/hq_hal/Kconfig"
 source "src/core/hq_storage/Kconfig"
 source "src/core/hq_app_services/Kconfig"

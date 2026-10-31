@@ -1,0 +1,13 @@
+menu "Domain logic"
+
+config HQ_SAFETY
+  bool "Safety logic (heartbeat watchdog, manual mode)"
+  default y
+  help
+    Build the pure safety domain logic: heartbeat watchdog with a
+    configurable timeout (default 60 s), manual mode with a persistent flag
+    restored through an injected store, timeout callback and fail-safe /
+    fail-secure policy. The component has no I/O and no network dependency;
+    time is supplied through the injected clock abstraction.
+
+endmenu

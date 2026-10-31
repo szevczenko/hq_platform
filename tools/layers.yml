@@ -46,8 +46,7 @@ components:
   # io
   hq_input: io
   # domain
-  # (no domain component in the tree yet: hq_safety/hq_puzzle/hq_hvac_ctrl
-  #  are introduced in M4)
+  hq_safety: domain
   # connectivity
   hq_net: connectivity
   hq_mqtt: connectivity

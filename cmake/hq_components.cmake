@@ -215,6 +215,9 @@ hq_register_component(hq_hal              DIR src/hal/hq_hal                    
 hq_register_component(hq_storage          DIR src/core/hq_storage                       SYMBOL HQ_STORAGE)
 hq_register_component(hq_app_services     DIR src/core/hq_app_services                  SYMBOL HQ_APP_SERVICES)
 hq_register_component(hq_input            DIR src/io/hq_input                           SYMBOL HQ_INPUT)
+# Pure domain logic: no I/O, no component dependency. The clock and the
+# persistent manual-mode flag are injected through the public header.
+hq_register_component(hq_safety           DIR src/domain/hq_safety                      SYMBOL HQ_SAFETY)
 hq_register_component(hq_wifi             DIR src/connectivity/hq_wifi                  SYMBOL HQ_WIFI)
 hq_register_component(hq_mongoose         DIR src/connectivity/hq_mongoose              SYMBOL HQ_MONGOOSE)
 hq_register_component(hq_mqtt             DIR src/connectivity/hq_mqtt                  SYMBOL HQ_MQTT)
