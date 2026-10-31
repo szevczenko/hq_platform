@@ -1,6 +1,7 @@
 if(BUILD_EXAMPLES OR HQ_BUILD_EXAMPLES)
   add_subdirectory(posix)
   add_subdirectory(core_cli)
+  add_subdirectory(smart_home_button)
   message(STATUS "Examples: POSIX demo applications will be built")
 else()
   message(STATUS "Examples: Skipped (enable with -DHQ_BUILD_EXAMPLES=ON)")

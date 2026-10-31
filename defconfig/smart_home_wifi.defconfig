@@ -1,0 +1,96 @@
+# Smart-home (Wi-Fi) profile — smart_home_wifi
+#
+# Reference ESP profile of examples/smart_home_button: a Wi-Fi product that
+# provisions itself through the HTTP captive portal, connects to an MQTT
+# broker, reports through the ThingsBoard integration and publishes the state
+# of a physical button. The application state machine waits for the lifecycle
+# gates this profile enables:
+#
+#   NETWORK      -> the Wi-Fi link is up
+#   PROVISIONING -> the HTTP portal saved a usable credential (no saved
+#                   credential exists, or the saved one failed)
+#   TLS          -> the broker session is ready
+#   SYNC         -> the integration is ready for state publication
+#
+# Components built: the platform core (osal, storage, application services,
+# hal, input), the pure domain logic (safety, puzzle), the Wi-Fi stack
+# (hq_wifi, hq_wifi_provisioning, hq_mongoose), the network service (hq_net
+# with its Wi-Fi backend), the MQTT client (hq_mqtt) and the ThingsBoard
+# integration (hq_thingsboard) behind the header-only hq_integration contract.
+# The diagnostic CLI (hq_cmd) is enabled because the root ESP-IDF project
+# builds the CLI demo from this profile.
+#
+# The provisioning listeners use the well-known captive-portal ports:
+#   - HTTP portal on port 80  (http://0.0.0.0:80)
+#   - captive DNS on port 53  (udp://0.0.0.0:53)
+# A 30 s success grace period keeps the portal reachable after the smartphone
+# completes the flow, while the temporary access point is retired.
+#
+# OTA rollback: CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is an ESP-IDF symbol, not
+# an hq_platform one; it is carried here as the profile-level record of the
+# requirement and is applied to the ESP-IDF build through the example's
+# sdkconfig.defaults (examples/smart_home_button/esp/sdkconfig.defaults), which
+# also selects the OTA partition table. The example confirms the running image
+# only once hq_app_state reaches ONLINE.
+#
+# Built by scripts/check_profiles.sh (ESP branch) when ESP-IDF is available.
+
+CONFIG_HQ_PLATFORM_POSIX=n
+CONFIG_HQ_PLATFORM_ESP=y
+
+# --- platform core ---------------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_INPUT=y
+CONFIG_HQ_SAFETY=y
+CONFIG_HQ_PUZZLE=y
+
+# --- diagnostic CLI --------------------------------------------------------
+CONFIG_HQ_CMD=y
+CONFIG_CMD_ESP_OUTPUT_CONSOLE=y
+# CONFIG_CMD_ESP_OUTPUT_UART is not set
+CONFIG_CMD_INPUT_TASK_STACK_SIZE=8192
+CONFIG_CMD_INPUT_TASK_PRIORITY=5
+CONFIG_CMD_RX_BUFFER_SIZE=256
+CONFIG_CMD_BUFFER_SIZE=256
+CONFIG_CMD_HISTORY_BUFFER_SIZE=512
+CONFIG_CMD_MAX_BINDING_COUNT=32
+CONFIG_CMD_ENABLE_AUTOCOMPLETE=y
+CONFIG_CMD_INVITATION="hq> "
+
+# --- Wi-Fi, network service and provisioning -------------------------------
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_MONGOOSE_LOG_LEVEL=2
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_WIFI_PROVISIONING=y
+CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y
+# 1 consecutive CONNECT_FAILED opens the portal (first-failure fallback); 0
+# would disable the failure-driven fallback entirely.
+CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=1
+CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL="http://0.0.0.0:80"
+CONFIG_HQ_WIFI_PROVISIONING_DNS_URL="udp://0.0.0.0:53"
+CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS=30000
+
+# --- MQTT and the broker integration ---------------------------------------
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+CONFIG_HQ_INTEGRATION_THINGSBOARD=y
+CONFIG_HQ_THINGSBOARD=y
+
+# --- application lifecycle gates -------------------------------------------
+CONFIG_HQ_APP_GATE_NETWORK=y
+CONFIG_HQ_APP_GATE_PROVISIONING=y
+CONFIG_HQ_APP_GATE_TLS=y
+CONFIG_HQ_APP_GATE_SYNC=y
+CONFIG_HQ_APP_GATE_HEARTBEAT=y
+
+# --- logging and storage backend -------------------------------------------
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
+
+# --- ESP-IDF bootloader: OTA rollback (see the header comment) -------------
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
