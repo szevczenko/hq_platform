@@ -21,6 +21,11 @@
 #          the profile does not build, so the selection is exactly the core
 #          test set.
 #
+# Before the negative group, the reference example examples/core_cli is
+# checked on both targets: its POSIX binary must come out of the
+# posix_core_only profile (and its smoke test runs with the core tests), and
+# its standalone ESP-IDF project must build when ESP-IDF is available.
+#
 #   2. Negative: every defconfig in tests/config_negative/ must FAIL the
 #      configuration step, and the error output must contain every token
 #      declared on its `# expect:` lines — normally the offending symbol and
@@ -282,6 +287,54 @@ check_profiles() {
   done
 }
 
+# --- example projects ------------------------------------------------------
+
+# examples/core_cli is the reference core-only example: OSAL, storage and
+# hq_cmd, no network. It has two targets that must both stay green:
+#
+#   * POSIX - built by the posix_core_only profile (the profile builds with
+#     HQ_BUILD_EXAMPLES=ON) and covered by its `core_cli_smoke_test`, which
+#     feeds commands through stdin and checks the output;
+#   * ESP   - a standalone ESP-IDF project (examples/core_cli/esp) that pins
+#     defconfig/esp_core_only.defconfig, built here when ESP-IDF is available.
+check_core_cli_example() {
+  local defconfig="${DEFCONFIG_DIR}/posix_core_only.defconfig"
+  local build_dir log esp_build
+  build_dir="$(build_dir_for "$defconfig")"
+
+  printf 'Example examples/core_cli:\n'
+
+  if [ -x "${build_dir}/examples/bin/core_cli" ]; then
+    ok "core_cli POSIX binary (posix_core_only)"
+  else
+    failed "core_cli POSIX binary was not built by posix_core_only"
+  fi
+
+  if [ -z "${IDF_PATH:-}" ]; then
+    skip "core_cli ESP (IDF_PATH is not set)"
+    return
+  fi
+  if ! prepare_idf; then
+    failed "core_cli ESP (idf.py is not available; source \$IDF_PATH/export.sh)"
+    return
+  fi
+
+  esp_build="${BUILD_ROOT}/example_core_cli_esp"
+  log="${esp_build}.log"
+  rm -rf "$esp_build"
+  mkdir -p "$BUILD_ROOT"
+
+  if IDF_TARGET="$ESP_TARGET" \
+      idf.py -C "${PROJECT_DIR}/examples/core_cli/esp" -B "$esp_build" \
+        -D SDKCONFIG="$esp_build/sdkconfig" \
+        build >"$log" 2>&1; then
+    ok "core_cli ESP project (esp_core_only)"
+  else
+    failed "core_cli ESP project"
+    show_log "$log"
+  fi
+}
+
 # --- negative checks -------------------------------------------------------
 
 negative_expectations() {
@@ -342,6 +395,7 @@ printf '  esp-idf:    %s\n' "${IDF_PATH:-<not set - ESP profiles skipped>}"
 
 check_dependency_graph
 check_profiles
+check_core_cli_example
 check_negative_configs
 
 printf '\n%d passed, %d failed, %d skipped\n' "$PASSED" "$FAILED" "$SKIPPED"

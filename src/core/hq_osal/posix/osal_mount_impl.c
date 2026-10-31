@@ -51,6 +51,12 @@ int32_t osal_lfs_map_error(int err)
 		return OSAL_SUCCESS;
 	case LFS_ERR_NOENT:
 		return OSAL_FS_ERR_PATH_INVALID;
+	case LFS_ERR_EXIST:
+		/* A create on an existing name is reported like the ESP backend
+		 * (and like the POSIX errno mapping in osal_dir/file): the
+		 * caller can then treat "directory already exists" as success
+		 * (hq_storage_ensure_dir does exactly that). */
+		return OSAL_ERR_NAME_TAKEN;
 	case LFS_ERR_NAMETOOLONG:
 		return OSAL_FS_ERR_NAME_TOO_LONG;
 	case LFS_ERR_NOSPC:

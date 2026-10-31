@@ -6,7 +6,8 @@
  * 2. Open/read/close on non-empty directory
  * 3. Rewind directory behavior
  * 4. mkdir/rmdir and nested traversal
- * 5. Invalid path handling
+ * 5. Duplicate mkdir reports OSAL_ERR_NAME_TAKEN (used by hq_storage_ensure_dir)
+ * 6. Invalid path handling
  */
 
 #include <stdbool.h>
@@ -170,6 +171,18 @@ static void test_mkdir_rmdir_nested(void)
     TEST_ASSERT_EQUAL_INT32(OSAL_SUCCESS, osal_rmdir(TEST_DIR_A));
 }
 
+static void test_duplicate_mkdir(void)
+{
+    int32_t rc = osal_mkdir(TEST_DIR_A);
+    TEST_ASSERT_EQUAL_INT32(OSAL_SUCCESS, rc);
+
+    /* Creating an existing directory must be distinguishable from a real
+     * failure: hq_storage_ensure_dir() treats OSAL_ERR_NAME_TAKEN as
+     * "already there" and OSAL_SUCCESS. Both backends report it this way. */
+    rc = osal_mkdir(TEST_DIR_A);
+    TEST_ASSERT_EQUAL_INT32(OSAL_ERR_NAME_TAKEN, rc);
+}
+
 static void test_invalid_path_handling(void)
 {
     char too_long[OSAL_MAX_PATH_LEN + 8];
@@ -216,6 +229,9 @@ void osal_dir_tests_run(void)
 
     setup_test_fs();
     RUN_TEST(test_mkdir_rmdir_nested);
+
+    setup_test_fs();
+    RUN_TEST(test_duplicate_mkdir);
 
     setup_test_fs();
     RUN_TEST(test_invalid_path_handling);
