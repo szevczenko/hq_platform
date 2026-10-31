@@ -1,7 +1,8 @@
 # HQ Platform Architecture
 
-Status: implementation of the target layout after migration stage M3.
-Sources of truth: `c4_model/documentation/04-hq-platform-repo-layout.md`,
+Status: implementation of the target layout, final state of the migration
+(M6 / TASK-026). Sources of truth:
+`c4_model/documentation/04-hq-platform-repo-layout.md`,
 `c4_model/decisions/0004-hq-platform-repo-layout.md` and
 `docs/MIGRATION_PLAN.md` (sections 2, 3 and 6).
 
@@ -127,20 +128,26 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
-| `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
+| `posix` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix_minimal` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
 | `posix_provisioning` | POSIX | same as `posix` | Provisioning-focused host image and demo |
-| `posix_no_net` | POSIX | none | Production-like core image without a shell or any connectivity component |
-| `posix_core_only` | POSIX | `hq_cmd` | Reference core-only image and core unit-test profile |
-| `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
+| `posix_no_net` | POSIX | `hq_safety`, `hq_puzzle` | Production-like core image without a shell or any connectivity component |
+| `posix_core_only` | POSIX | `hq_safety`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
+| `esp` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
-| `esp_core_only` | ESP32 | `hq_cmd` | ESP32 counterpart of `posix_core_only` |
-| `smart_home_wifi` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_wifi_provisioning`, `hq_input`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
-| `smart_home_ha` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
-| `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` (including `hq_cmd`) | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
+| `esp_core_only` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_cmd` | ESP32 counterpart of `posix_core_only` |
+| `smart_home_wifi` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
+| `smart_home_ha` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
+| `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` plus `hq_cmd` | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
-`hq_app_services`, `hq_hal` and `hq_input`.
+`hq_app_services`, `hq_hal` and `hq_input`. The two domain components
+`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and
+default to `y`, so they are part of every image as well; the profile table
+lists them explicitly. `hq_cmd` remains optional: the core-only profile ships
+it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,
+and the ESP profiles enable it because the root ESP-IDF project builds the
+CLI demo.
 
 The lifecycle gates are profile-level symbols, not components: `posix` and
 the full ESP profiles enable the network, provisioning, TLS, sync and
@@ -155,5 +162,24 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 `scripts/check_profiles.sh` builds every defconfig in `defconfig/` (POSIX
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
-`tests/config_negative/` to be rejected with the expected message. The
-recorded results are in `docs/MIGRATION_BASELINE.md`.
+`tests/config_negative/` to be rejected with the expected message. The final
+gate result is **24 passed, 0 failed, 0 skipped** with ESP-IDF
+(`18 passed, 0 failed, 6 skipped` without it); the recorded results are in
+`docs/MIGRATION_BASELINE.md`.
+
+### Image sizes
+
+The ESP-IDF application images built by the gate on `esp32` (ESP-IDF v5.5.4):
+
+| Profile | `hq_platform.bin` | Purpose |
+| ------- | ----------------- | ------- |
+| `esp_core_only` | **229 984 B** (224.6 KiB) | core-only reference image |
+| `esp` | 995 968 B (972.6 KiB) | full ESP image without provisioning |
+| `esp_provisioning` | 995 968 B (972.6 KiB) | full ESP image with provisioning |
+| `smart_home_wifi` | **995 968 B** (972.6 KiB) | smart-home product image (ThingsBoard) |
+| `smart_home_ha_esp` | 982 400 B (959.4 KiB) | smart-home product image (Home Assistant) |
+
+The size report required by the M6 quality gate compares the core-only image
+with the smart-home Wi-Fi image: `smart_home_wifi - esp_core_only =
+765 984 B` (748.0 KiB, 4.33x). `scripts/image_size_report.sh` prints the
+table and the delta from the build directories left by the gate.

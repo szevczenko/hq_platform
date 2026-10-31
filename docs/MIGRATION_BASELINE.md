@@ -3,9 +3,11 @@
 Reference results of the POSIX profiles, the unit-test suite, the size of the
 `osal_tests` binary and the `tools/check_deps.py` report, recorded **before**
 the structural changes of the migration (M0 exit criterion: *"baseline
-zielony"*, see `docs/MIGRATION_PLAN.md`, section 4). The last section records
-the same checks after the M3 move/rename stage (TASK-017, TASK-018), which is
-the layout documented in `docs/ARCHITECTURE.md`.
+zielony"*, see `docs/MIGRATION_PLAN.md`, section 4). The later sections record
+the same checks after the M2 decoupling stage, the M3 move/rename stage
+(TASK-017, TASK-018) and, in the **Final state (M6 / TASK-026)** section, the
+completed layering, the example projects and the image size report of the
+layout documented in `docs/ARCHITECTURE.md`.
 
 Every number below was produced on this tree with the commands listed next to
 it; re-running them reproduces the stated results.
@@ -503,3 +505,285 @@ The `osal_tests` binary remains **170 952 B** (`text` 132 160, `data` 1 456,
 | `osal_tests` size | 170 952 B (unchanged) |
 | Component names | all `hq_`-prefixed; no prefix-less component left |
 | Layer layout | `core`, `hal`, `io`, `connectivity`, `integrations`, `tools` |
+
+---
+
+# Final state (M6 / TASK-026)
+
+The final state of the migration: the layer layout of M3, the domain and
+integration components of M4/M5, the example projects and their profiles, and
+the CI quality gate of M6. Everything below was produced on the tree of
+TASK-025 (`1b7e060`), which is the code state TASK-026 documents.
+
+Compared with the post-M3 section, M4/M5 added `hq_safety`, `hq_puzzle`,
+`hq_homeassistant` and the three example projects with their profiles
+(`posix_core_only`, `esp_core_only`, `smart_home_wifi`, `smart_home_ha`,
+`smart_home_ha_esp`). The test set grew from 36 to 42 tests in the full
+`posix` profile and from 12 to 17 tests in the core-only profile.
+
+## Environment
+
+| Item | Value |
+| --- | --- |
+| Git commit | `1b7e060` (branch `migration`, TASK-025; TASK-026 documents this tree) |
+| Host | `Linux 7.2.10-200.fc44.x86_64` |
+| Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
+| CMake / CTest | 4.3.0 / 4.3.0 |
+| Python | 3.12.14 (`.venv`), `kconfiglib` 14.1.0, `pyyaml` 6.0.3 |
+| ESP-IDF | v5.5.4 (`/home/dima/projects/esp-idf`), target `esp32` |
+
+## Dependency graph (`tools/check_deps.py --strict`)
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+.venv/bin/python3 tools/check_deps.py --strict
+```
+
+Result: exit code `0`. Graph: **17** components, **26** dependency edges,
+**0 violations**.
+
+```text
+hq_platform dependency check
+root: /home/dima/projects/hq_workspace/hq_platform
+components: hq_app_services, hq_cmd, hq_hal, hq_homeassistant, hq_input, hq_integration, hq_mongoose, hq_mqtt, hq_net, hq_osal, hq_ota_http, hq_puzzle, hq_safety, hq_storage, hq_thingsboard, hq_wifi, hq_wifi_provisioning
+dependency edges: 26
+
+Cycles (0):
+  none
+
+Undeclared includes (0):
+  none
+
+Layer violations (0):
+  none
+
+Warnings (0):
+  none
+
+Strict mode: no violations.
+```
+
+The three components added after M3 (`hq_safety`, `hq_puzzle`,
+`hq_homeassistant`) enter the graph inside their layer: the domain components
+depend only on core, and `hq_homeassistant` depends only on the MQTT client
+and the integration contract. No edge points upwards.
+
+## Configuration gate (`scripts/check_profiles.sh`)
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+bash scripts/check_profiles.sh                    # POSIX profiles + negative tests
+IDF_PATH=/home/dima/projects/esp-idf bash scripts/check_profiles.sh   # + ESP profiles
+```
+
+Result: **18 passed, 0 failed, 6 skipped** without `IDF_PATH` (the five ESP
+profiles and the ESP build of `examples/core_cli` are skipped, never reported
+as passed); with `IDF_PATH` exported the same run reports **24 passed,
+0 failed, 0 skipped**.
+
+```text
+hq_platform configuration gate
+  project:    /home/dima/projects/hq_workspace/hq_platform
+  build root: /home/dima/projects/hq_workspace/hq_platform/build_profiles
+  python:     /home/dima/.espressif/python_env/idf5.5_py3.12_env/bin/python3
+  esp-idf:    /home/dima/projects/esp-idf
+Dependency graph (tools/check_deps.py --strict):
+  [ OK ] no cycles, no undeclared includes, no layer violations
+Profiles (defconfig):
+  [ OK ] esp profile esp_core_only.defconfig
+  [ OK ] esp profile esp.defconfig
+  [ OK ] esp profile esp_provisioning.defconfig
+  [ OK ] posix profile posix_core_only.defconfig
+  [ OK ] core tests posix_core_only.defconfig
+  [ OK ] posix profile posix.defconfig
+  [ OK ] posix profile posix_minimal.defconfig
+  [ OK ] posix profile posix_no_net.defconfig
+  [ OK ] posix profile posix_provisioning.defconfig
+  [ OK ] posix profile smart_home_ha.defconfig
+  [ OK ] esp profile smart_home_ha_esp.defconfig
+  [ OK ] esp profile smart_home_wifi.defconfig
+Example examples/core_cli:
+  [ OK ] core_cli POSIX binary (posix_core_only)
+  [ OK ] core_cli ESP project (esp_core_only)
+Negative configuration tests (tests/config_negative):
+  [ OK ] negative test eth_backend_without_wifi rejected with the expected message
+  [ OK ] negative test gate_sync_without_integration rejected with the expected message
+  [ OK ] negative test gate_tls_without_mqtt rejected with the expected message
+  [ OK ] negative test integration_without_mqtt rejected with the expected message
+  [ OK ] negative test mqtt_without_net rejected with the expected message
+  [ OK ] negative test network_without_wifi rejected with the expected message
+  [ OK ] negative test provisioning_without_net_wifi rejected with the expected message
+  [ OK ] negative test two_integrations rejected with the expected message
+  [ OK ] negative test two_integrations_non_thingsboard rejected with the expected message
+
+24 passed, 0 failed, 0 skipped
+```
+
+Per-profile builds (POSIX, `-DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON`,
+same flags as the gate). The count is the number of CMake `Built target`
+lines; POSIX builds emit no compiler warnings.
+
+| Profile | Targets built | Compiler warnings |
+| --- | --- | --- |
+| `posix` | 89 | 0 |
+| `posix_minimal` | 70 | 0 |
+| `posix_provisioning` | 89 | 0 |
+| `posix_no_net` | 26 | 0 |
+| `posix_core_only` | 29 | 0 |
+| `smart_home_ha` | 75 | 0 |
+
+## Image size report (`core_only` vs `smart_home_wifi`)
+
+The two reference ESP images are built by the full profile gate. The report is
+printed by `scripts/image_size_report.sh` from the gate's build directories:
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+bash scripts/image_size_report.sh
+```
+
+```text
+hq_platform image size report
+  build root: /home/dima/projects/hq_workspace/hq_platform/build_profiles
+  baseline:   esp_core_only
+  feature:    smart_home_wifi
+
+Profile                Image file                 Size (bytes)     Size (KiB)
+---------------------- ------------------------ -------------- --------------
+esp_core_only          build_profiles/esp_core_only/hq_platform.bin         229984          224.6
+smart_home_wifi        build_profiles/smart_home_wifi/hq_platform.bin         995968          972.6
+
+Delta (smart_home_wifi - esp_core_only): 765984 B (748.0 KiB, 4.33x)
+```
+
+| Profile | `hq_platform.bin` | Contents |
+| --- | --- | --- |
+| `esp_core_only` | **229 984 B** (224.6 KiB) | core + domain + CLI, no connectivity |
+| `smart_home_wifi` | **995 968 B** (972.6 KiB) | core + domain + Wi-Fi/MQTT/provisioning + ThingsBoard + CLI |
+| Delta | **765 984 B** (748.0 KiB, 4.33x) | the connectivity, provisioning and integration stack |
+
+The other ESP profiles of the gate: `esp` and `esp_provisioning` are
+995 968 B each, `smart_home_ha_esp` is 982 400 B (959.4 KiB). The core-only
+image is the smallest complete platform image; the smart-home image is the
+reference product image.
+
+## Unit tests
+
+### Full `posix` profile
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+ctest --test-dir build_profiles/posix -L unit --output-on-failure
+```
+
+Result: **42 / 42 tests passed, 0 failed**, total wall time **59.98 s**.
+
+```text
+app_services         =   0.00 sec*proc (4 tests)
+core_cli             =   0.01 sec*proc (1 test)
+domain               =   0.00 sec*proc (2 tests)
+hal                  =   0.01 sec*proc (7 tests)
+homeassistant        =   0.00 sec*proc (1 test)
+hq_net               =   0.00 sec*proc (1 test)
+hq_ota_http          =   0.11 sec*proc (1 test)
+integrations         =   0.00 sec*proc (1 test)
+mongoose             =   3.26 sec*proc (4 tests)
+mqtt                 =   4.49 sec*proc (2 tests)
+osal                 =   2.31 sec*proc (1 test)
+platform             =   0.00 sec*proc (4 tests)
+puzzle               =   0.00 sec*proc (1 test)
+safety               =   0.00 sec*proc (1 test)
+smart_home_button    =   0.02 sec*proc (1 test)
+thingsboard          =   1.55 sec*proc (2 tests)
+tools                =   1.14 sec*proc (1 test)
+unit                 =  59.97 sec*proc (42 tests)
+wifi                 =  33.02 sec*proc (2 tests)
+wifi_provisioning    =  14.06 sec*proc (12 tests)
+```
+
+The `smart_home_button` entry is the example broker test registered by
+`examples/smart_home_button/CMakeLists.txt`; the `homeassistant` entry is the
+pure-logic discovery-document test, which is registered in every profile so
+the second integration's wire format stays verified. The `posix` profile also
+builds `examples/smart_home_button`. `examples/smart_home_ha` is built by the
+`smart_home_ha` profile instead; that profile registers its
+`smart_home_ha_smoke_test` under the same `unit` label.
+
+### Core-only profile
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+ctest --test-dir build_profiles/posix_core_only -L unit --output-on-failure
+```
+
+Result: **17 / 17 tests passed, 0 failed**, total wall time **3.53 s**.
+
+```text
+app_services     =   0.00 sec*proc (4 tests)
+core_cli         =   0.01 sec*proc (1 test)
+domain           =   0.00 sec*proc (2 tests)
+hal              =   0.01 sec*proc (7 tests)
+homeassistant    =   0.00 sec*proc (1 test)
+integrations     =   0.00 sec*proc (1 test)
+osal             =   2.36 sec*proc (1 test)
+platform         =   0.00 sec*proc (4 tests)
+puzzle           =   0.00 sec*proc (1 test)
+safety           =   0.00 sec*proc (1 test)
+tools            =   1.15 sec*proc (1 test)
+unit             =   3.53 sec*proc (17 tests)
+```
+
+The profile enables no connectivity component, so this is its complete test
+set: the platform core, the two domain components, the `core_cli` smoke test,
+the pure-logic Home Assistant discovery test and the `hq_cmd` self-test.
+
+### Python tool tests
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+.venv/bin/python3 -m pytest tests/tools -q
+```
+
+Result: **130 passed** (dependency checker, profile/Kconfig tooling and the
+contract code generators).
+
+## `osal_tests` binary size
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_platform
+stat -c%s build_profiles/posix/tests/osal_tests
+size build_profiles/posix/tests/osal_tests
+```
+
+| Metric | Value |
+| --- | --- |
+| File size | **171 000 B** (167.0 KiB) |
+| `text` | 132 344 B |
+| `data` | 1 456 B |
+| `bss` | 36 256 B |
+| `dec` | 170 056 B |
+
+The OSAL test binary is identical in size in every POSIX profile
+(`posix`, `posix_minimal`, `posix_provisioning`, `posix_no_net`,
+`posix_core_only`, `smart_home_ha`), which confirms that the OSAL test target
+does not depend on the network stack.
+
+## Summary (final M6)
+
+| Check | Result |
+| --- | --- |
+| `check_deps.py --strict` | exit `0`, 0 violations (17 components, 26 edges) |
+| `scripts/check_profiles.sh` | 18 passed, 0 failed, 6 skipped (no `IDF_PATH`); 24 passed, 0 failed, 0 skipped with `IDF_PATH` |
+| `posix` build | success, 89 targets, 0 warnings |
+| `posix_minimal` build | success, 70 targets, 0 warnings |
+| `posix_provisioning` build | success, 89 targets, 0 warnings |
+| `posix_no_net` build | success, 26 targets, 0 warnings |
+| `posix_core_only` build | success, 29 targets, 0 warnings |
+| `smart_home_ha` build | success, 75 targets, 0 warnings |
+| `ctest -L unit` (`posix`) | 42/42 passed, 0 failed, ~60 s |
+| `ctest -L unit` (`posix_core_only`) | 17/17 passed, 0 failed, ~3.5 s |
+| `pytest tests/tools` | 130 passed |
+| `esp_core_only` image | `hq_platform.bin` 229 984 B |
+| `smart_home_wifi` image | `hq_platform.bin` 995 968 B (delta 765 984 B, 4.33x) |
+| `osal_tests` size | 171 000 B |
+| Layer layout | `core`, `hal`, `io`, `domain`, `connectivity`, `integrations`, `tools` (fieldbus deferred) |

@@ -24,8 +24,9 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
   they are reported as skipped, never as passed).
 - Runs the unit tests (`ctest -L unit`) of the `*_core_only` profiles after
   their build — the core platform with no connectivity stack is the reference
-  image of the M2 exit criterion, and its test tree is exactly the core test
-  set.
+  image of the M2 exit criterion, and the profile's test tree is its complete
+  test set (platform core, domain logic, `core_cli` smoke test, the pure-logic
+  Home Assistant discovery test and the `hq_cmd` self-test).
 - Runs every defconfig in `tests/config_negative/` through the CMake configure
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).
@@ -33,6 +34,26 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
 - Environment: `IDF_PATH`, `IDF_TARGET` (default `esp32`),
   `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON` (the interpreter needs
   `kconfiglib` and `pyyaml`, both declared in `pyproject.toml`).
+
+### image_size_report.sh
+
+**Purpose:** Image size report for the M6 quality gate — the core-only image
+versus the smart-home (Wi-Fi) image, plus the delta.
+
+```bash
+# Requires a full ESP profile gate first (IDF_PATH must be set):
+IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh
+bash scripts/image_size_report.sh
+```
+
+- Reads the `hq_platform.bin` of `esp_core_only` (baseline) and
+  `smart_home_wifi` (feature) from `build_profiles/` and prints the byte/KiB
+  sizes and the delta.
+- `HQ_PROFILE_BUILD_DIR` points the report at a different build root;
+  `HQ_SIZE_BASELINE` / `HQ_SIZE_FEATURE` override the two profiles, and
+  positional arguments select arbitrary profiles.
+- Exits non-zero when an image is missing (the profiles were not built).
+- The recorded result is in `docs/MIGRATION_BASELINE.md` (final M6 section).
 
 ### validate_config.py
 

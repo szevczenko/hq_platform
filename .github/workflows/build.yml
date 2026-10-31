@@ -31,6 +31,39 @@ jobs:
       - name: Check component dependencies
         run: python3 tools/check_deps.py --strict
 
+  configuration-gate:
+    name: Configuration gate (scripts/check_profiles.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup build environment
+        uses: ./.github/actions/setup-hq
+
+      - name: Install test tooling
+        run: pip install pytest
+
+      # The M1-M6 configuration contract: every defconfig builds, the
+      # core-only profile passes its tests, every forbidden combination is
+      # rejected and the dependency graph is clean. This job has no ESP-IDF,
+      # so the ESP profiles are reported as skipped; the
+      # esp-profile-gate-and-image-size job covers them.
+      - name: Run configuration gate
+        run: bash scripts/check_profiles.sh
+
+      # The gate runs both checks internally; keeping them as named steps of
+      # their own makes a failure point at the exact quality gate.
+      - name: Check component dependencies (check_deps.py --strict)
+        run: python3 tools/check_deps.py --strict
+
+      - name: Python tool tests (pytest tests/tools)
+        run: python3 -m pytest tests/tools -q
+
   contracts:
     name: Contracts (schema validation + codegen)
     runs-on: ubuntu-latest
@@ -122,6 +155,32 @@ jobs:
       - name: Run unit tests (CTest)
         run: ctest --test-dir build -L unit --output-on-failure
 
+  esp-profile-gate-and-image-size:
+    name: ESP profile gate + image size report
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # Full profile gate with ESP-IDF: the five ESP defconfigs and the ESP
+      # build of examples/core_cli are built in addition to the POSIX checks.
+      # The image size report then compares the two reference ESP images
+      # required by the M6 quality gate: esp_core_only vs smart_home_wifi.
+      - name: Build every profile and report image sizes
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.4
+          target: esp32
+          path: .
+          command: |
+            pip install kconfiglib pyyaml pytest --quiet
+            bash scripts/check_profiles.sh
+            bash scripts/image_size_report.sh
+
   esp-idf-builds:
     name: ${{ matrix.project }} / ${{ matrix.idf_target }}
     runs-on: ubuntu-latest
@@ -131,6 +190,9 @@ jobs:
       matrix:
         idf_target: [esp32]
         project:
+          - examples/core_cli/esp
+          - examples/smart_home_button/esp
+          - examples/smart_home_ha/esp
           - examples/esp/cmd_demo
           - examples/esp/external_consumer_demo
           - examples/esp/hal_demo

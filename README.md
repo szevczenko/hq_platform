@@ -73,9 +73,9 @@ definitions are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ### Repository component layout
 
 The repository is grouped into the layers of the target architecture:
-`core`, `hal`, `io`, `connectivity`, `integrations` and `tools`. The `domain`
-and `fieldbus` layers are reserved for the migration stages that introduce
-them; no component lives there yet.
+`core`, `hal`, `io`, `domain`, `connectivity`, `integrations` and `tools`.
+The `fieldbus` layer is reserved for the deferred CAN task plan (CAN,
+CANopen, J1939/ISOBUS, CAN FOTA); no component lives there yet.
 
 | Path | Component (IDF name) | Layer | Notes |
 |------|----------------------|-------|-------|
@@ -84,6 +84,8 @@ them; no component lives there yet.
 | `src/core/hq_app_services` | `hq_app_services` | core | JSON documents, device info, application lifecycle state machine |
 | `src/hal/hq_hal` | `hq_hal` | hal | Hardware abstraction layer; public API in `src/hal/hq_hal/include`. The directory basename is the ESP-IDF component name, so it never shadows the framework `hal` component |
 | `src/io/hq_input` | `hq_input` | io | Buttons / input events on top of the HAL |
+| `src/domain/hq_safety` | `hq_safety` | domain | Pure heartbeat/watchdog and fail-safe logic (injected clock, no I/O) |
+| `src/domain/hq_puzzle` | `hq_puzzle` | domain | Escape-room puzzle API: C vtable, state machine, static puzzle list |
 | `src/connectivity/hq_wifi` | `hq_wifi` | connectivity | Wi-Fi management |
 | `src/connectivity/hq_mongoose` | `hq_mongoose` | connectivity | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
 | `src/connectivity/hq_net` | `hq_net` | connectivity | Backend-independent network service; the Wi-Fi or Ethernet backend is selected in Kconfig |
@@ -133,6 +135,8 @@ my_app/
 │     │  ├─ core/hq_osal/
 │     │  ├─ hal/hq_hal/
 │     │  ├─ io/hq_input/
+│     │  ├─ domain/hq_safety/
+│     │  ├─ domain/hq_puzzle/
 │     │  ├─ connectivity/hq_wifi/
 │     │  ├─ connectivity/hq_mongoose/
 │     │  ├─ connectivity/hq_net/
@@ -455,12 +459,27 @@ To use more components, add their names to the `COMPONENTS` list passed to
 
 ## Configuration
 
-Platform configuration is provided via defconfig files:
+Platform configuration is provided via defconfig files; a profile is a
+defconfig and the defconfig is the only place where an image is defined.
+The component closure (and every optional feature) follows from the Kconfig
+graph, so the same profile source is used on POSIX and ESP-IDF.
 
-| File | Platform |
-|------|----------|
-| `defconfig/posix.defconfig` | Linux / macOS |
-| `defconfig/esp.defconfig` | ESP32 (FreeRTOS) |
+| File | Platform | Purpose |
+|------|----------|---------|
+| `defconfig/posix.defconfig` | Linux / macOS | Full host image: Wi-Fi stack, MQTT, ThingsBoard, provisioning, CLI |
+| `defconfig/posix_minimal.defconfig` | Linux / macOS | Same host image with Wi-Fi provisioning disabled |
+| `defconfig/posix_provisioning.defconfig` | Linux / macOS | Provisioning-focused host image |
+| `defconfig/posix_no_net.defconfig` | Linux / macOS | Production-like core image: no shell, no connectivity |
+| `defconfig/posix_core_only.defconfig` | Linux / macOS | Core-only reference image and core unit-test profile |
+| `defconfig/esp.defconfig` | ESP32 | Full ESP32 image, provisioning disabled |
+| `defconfig/esp_provisioning.defconfig` | ESP32 | ESP32 image with the provisioning portal |
+| `defconfig/esp_core_only.defconfig` | ESP32 | ESP32 counterpart of `posix_core_only` |
+| `defconfig/smart_home_wifi.defconfig` | ESP32 | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
+| `defconfig/smart_home_ha.defconfig` | POSIX | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
+| `defconfig/smart_home_ha_esp.defconfig` | ESP32 | ESP-IDF twin of `smart_home_ha` |
+
+The complete profile/component matrix is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Available config options:
 
@@ -478,14 +497,63 @@ Available config options:
 
 For ESP-IDF settings required by each CMD output mode, see [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md).
 
+## Verification and CI
+
+The quality gate of the migration is `.github/workflows/build.yml`. It runs
+the same commands a developer runs locally:
+
+```bash
+# Configuration gate: dependency graph, every profile, core-only tests,
+# negative configurations, the core_cli ESP example.
+bash scripts/check_profiles.sh
+
+# Dependency architecture only (blocking mode).
+.venv/bin/python3 tools/check_deps.py --strict
+
+# Full POSIX unit-test set of the `posix` profile.
+cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig \
+  -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON
+cmake --build build
+ctest --test-dir build -L unit --output-on-failure
+
+# Python tool tests (dependency checker and contract codegen).
+.venv/bin/python3 -m pytest tests/tools -q
+```
+
+`scripts/check_profiles.sh` builds the ESP profiles only when `IDF_PATH` is
+exported and reports them as skipped otherwise. The gate is green in both
+modes: `18 passed, 0 failed, 6 skipped` without ESP-IDF, and
+`24 passed, 0 failed, 0 skipped` with ESP-IDF v5.5 (`esp32`).
+
+### Image size report (`core_only` vs `smart_home_wifi`)
+
+`scripts/image_size_report.sh` compares the two reference ESP images produced
+by the profile gate: the smallest complete image (`esp_core_only`) and the
+smart-home product image (`smart_home_wifi`). The current result on ESP-IDF
+v5.5.4, `esp32`:
+
+| Profile | Image | Size |
+| ------- | ----- | ---- |
+| `esp_core_only` | `hq_platform.bin` | **229 984 B** (224.6 KiB) |
+| `smart_home_wifi` | `hq_platform.bin` | **995 968 B** (972.6 KiB) |
+| Delta | `smart_home_wifi` - `esp_core_only` | **765 984 B** (748.0 KiB, 4.33x) |
+
+The smart-home image carries the connectivity stack, the MQTT client, the
+provisioning portal and the ThingsBoard integration; the core-only image
+carries the platform core and the diagnostic CLI. The recorded numbers and the
+per-profile build/test counts are in
+[docs/MIGRATION_BASELINE.md](docs/MIGRATION_BASELINE.md).
+
 ## Documentation
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) - Layer tree, dependency matrix and profiles
 - [HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) - Build system details
 - [KCONFIG_GUIDE.md](docs/KCONFIG_GUIDE.md) - Kconfig and defconfig guide
 - [MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) - Migration plan and decisions
-- [MIGRATION_BASELINE.md](docs/MIGRATION_BASELINE.md) - Recorded build and test baselines
+- [MIGRATION_BASELINE.md](docs/MIGRATION_BASELINE.md) - Recorded build and test baselines (final M6 numbers)
+- [CONTRACTS.md](docs/CONTRACTS.md) - Device contracts, MQTT AsyncAPI schema and code generation
 - [DEVICE_INFO.md](docs/DEVICE_INFO.md) - Device-info and manufacturing JSON documents
+- [SECURE_BOOT_AND_OTA_ARCHITECTURE.md](docs/SECURE_BOOT_AND_OTA_ARCHITECTURE.md) - Secure boot, OTA slots and rollback
 - [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md) - ESP CMD output configuration
 - [HQ_CMD.md](docs/HQ_CMD.md) - hq_cmd: configuration-driven diagnostic command line
 - [WIFI_LOGGING_POLICY.md](docs/WIFI_LOGGING_POLICY.md) - Wi-Fi logging policy
