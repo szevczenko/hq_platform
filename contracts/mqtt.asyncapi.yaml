@@ -1,0 +1,685 @@
+# hq_platform MQTT topic and payload contract, version 1.
+#
+# Source of truth for the broker-facing interface of every hq_platform device.
+# Reference: c4_model/documentation/03-protokoly-i-kontrakty.md, section 5
+# ("Kontrakt tematów MQTT (v1)"). Format documentation: docs/CONTRACTS.md.
+#
+# Conventions of this document
+# ----------------------------
+# * Every channel has an `address` (the topic template), the `parameters` it
+#   uses, and two hq extensions that the firmware needs and AsyncAPI does not
+#   define:
+#     x-hq-qos       - quality of service of the channel (0, 1 or 2)
+#     x-hq-retained  - whether the broker keeps the last message of the channel
+# * `publish_*` operations are messages the platform sends, `subscribe_*`
+#   operations are messages the platform consumes. The screen topics are
+#   produced by screen-ctrl (a separate project) and consumed by the gateway,
+#   so they are `subscribe_*` here.
+# * Every payload carries the schema version in the `v` member and a
+#   millisecond timestamp in `ts`. Commands are idempotent (QoS1 may deliver a
+#   duplicate) and carry `command_id` plus `expires_at`; results carry the
+#   `corr_id` of the command they answer.
+# * tools/codegen generates the C topic identifiers and the topic table from
+#   this file; tools/codegen/validate.py checks its structure in CI.
+
+asyncapi: 3.0.0
+
+id: 'urn:hq:platform:mqtt'
+
+info:
+  title: hq_platform MQTT contract
+  version: 1.0.0
+  description: |
+    Topic contract v1 of hq_platform. Devices, the escape-room gateway and the
+    screen controller exchange JSON documents over a single MQTT broker; the
+    topic namespace is `hq/v1/<site_id>/...` and is namespaced per room for the
+    escape-room topics. Payloads are versioned with `v` and never carry a
+    schema version other than 1 in this document.
+
+defaultContentType: application/json
+
+servers:
+  broker:
+    host: '{broker_host}:1883'
+    protocol: mqtt
+    protocolVersion: '3.1.1'
+    description: |
+      MQTT 3.1.1 broker. TLS (8883) is used on untrusted networks; the broker
+      ACL restricts every device to its own site/room subtree.
+    variables:
+      broker_host:
+        default: localhost
+
+channels:
+
+  device_availability:
+    address: 'hq/v1/{site_id}/{device_id}/availability'
+    title: Device availability
+    description: |
+      Last-will and birth message of a device: `online` after a successful
+      start, `offline` from the broker when the session drops.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      availability:
+        $ref: '#/components/messages/availability'
+
+  device_meta:
+    address: 'hq/v1/{site_id}/{device_id}/meta'
+    title: Device capabilities
+    description: |
+      Descriptor of the device capabilities: contract identifiers, entities,
+      commands and parameters, generated from the device contract.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      meta:
+        $ref: '#/components/messages/meta'
+
+  device_state:
+    address: 'hq/v1/{site_id}/{device_id}/state'
+    title: Device state
+    description: Current state document of the device, retained by the broker.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      state:
+        $ref: '#/components/messages/state'
+
+  device_event:
+    address: 'hq/v1/{site_id}/{device_id}/event'
+    title: Device event
+    description: |
+      Discrete event (puzzle solved, alarm, attempt). Never retained; the
+      payload carries `seq` and `event_id` so a consumer can de-duplicate.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      event:
+        $ref: '#/components/messages/event'
+
+  device_command:
+    address: 'hq/v1/{site_id}/{device_id}/cmd/{name}'
+    title: Device command
+    description: |
+      Command addressed to one command of the device contract (`name` is a
+      command identifier). Commands are idempotent and carry `command_id`,
+      `corr_id` and `expires_at`.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+      name:
+        $ref: '#/components/parameters/command_name'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      command:
+        $ref: '#/components/messages/command'
+
+  device_command_result:
+    address: 'hq/v1/{site_id}/{device_id}/cmd/{name}/res'
+    title: Device command result
+    description: Result of a command, always echoing the `corr_id` of the request.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+      name:
+        $ref: '#/components/parameters/command_name'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      command_result:
+        $ref: '#/components/messages/command_result'
+
+  device_health:
+    address: 'hq/v1/{site_id}/{device_id}/health'
+    title: Device health
+    description: Periodic liveness and diagnostics of a device (QoS0, not retained).
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+    x-hq-qos: 0
+    x-hq-retained: false
+    messages:
+      health:
+        $ref: '#/components/messages/health'
+
+  game_heartbeat:
+    address: 'hq/v1/{site_id}/{room_id}/gm/heartbeat'
+    title: Game controller heartbeat
+    description: |
+      Active heartbeat of the game controller (Node-RED) for one room. The
+      gateway and the nodes count it locally; losing it starts the fail-safe
+      timeout of the locks.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+    x-hq-qos: 0
+    x-hq-retained: false
+    messages:
+      heartbeat:
+        $ref: '#/components/messages/heartbeat'
+
+  puzzle_state:
+    address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/state'
+    title: Puzzle state
+    description: Retained state of one puzzle instance of a gateway or node.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+      puzzle_id:
+        $ref: '#/components/parameters/puzzle_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      state:
+        $ref: '#/components/messages/state'
+
+  puzzle_event:
+    address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/event'
+    title: Puzzle event
+    description: Event of one puzzle instance (solved, attempt, fault).
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+      puzzle_id:
+        $ref: '#/components/parameters/puzzle_id'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      event:
+        $ref: '#/components/messages/event'
+
+  puzzle_command:
+    address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/cmd/{name}'
+    title: Puzzle command
+    description: |
+      Command of one puzzle instance. `name` is one of the puzzle commands of
+      the device contract (start, stop, reset, solve, write).
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      device_id:
+        $ref: '#/components/parameters/device_id'
+      puzzle_id:
+        $ref: '#/components/parameters/puzzle_id'
+      name:
+        $ref: '#/components/parameters/command_name'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      command:
+        $ref: '#/components/messages/command'
+
+  screen_command:
+    address: 'hq/v1/{site_id}/{room_id}/screen/{screen_id}/cmd/{name}'
+    title: Screen command
+    description: Command addressed to one screen controller (play, stop, scene).
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      screen_id:
+        $ref: '#/components/parameters/screen_id'
+      name:
+        $ref: '#/components/parameters/command_name'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      command:
+        $ref: '#/components/messages/command'
+
+  screen_state:
+    address: 'hq/v1/{site_id}/{room_id}/screen/{screen_id}/state'
+    title: Screen state
+    description: Retained state of one screen controller.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      screen_id:
+        $ref: '#/components/parameters/screen_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      state:
+        $ref: '#/components/messages/state'
+
+  screen_event:
+    address: 'hq/v1/{site_id}/{room_id}/screen/{screen_id}/event'
+    title: Screen event
+    description: Event of one screen controller (playback finished, error).
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      screen_id:
+        $ref: '#/components/parameters/screen_id'
+    x-hq-qos: 1
+    x-hq-retained: false
+    messages:
+      event:
+        $ref: '#/components/messages/event'
+
+  screen_availability:
+    address: 'hq/v1/{site_id}/{room_id}/screen/{screen_id}/availability'
+    title: Screen availability
+    description: Availability (LWT and birth) of one screen controller.
+    parameters:
+      site_id:
+        $ref: '#/components/parameters/site_id'
+      room_id:
+        $ref: '#/components/parameters/room_id'
+      screen_id:
+        $ref: '#/components/parameters/screen_id'
+    x-hq-qos: 1
+    x-hq-retained: true
+    messages:
+      availability:
+        $ref: '#/components/messages/availability'
+
+operations:
+
+  publish_device_availability:
+    action: send
+    channel:
+      $ref: '#/channels/device_availability'
+    messages:
+      - $ref: '#/channels/device_availability/messages/availability'
+    summary: The device publishes its availability and registers the last will.
+
+  publish_device_meta:
+    action: send
+    channel:
+      $ref: '#/channels/device_meta'
+    messages:
+      - $ref: '#/channels/device_meta/messages/meta'
+    summary: The device publishes its capability descriptor.
+
+  publish_device_state:
+    action: send
+    channel:
+      $ref: '#/channels/device_state'
+    messages:
+      - $ref: '#/channels/device_state/messages/state'
+    summary: The device publishes its current state.
+
+  publish_device_event:
+    action: send
+    channel:
+      $ref: '#/channels/device_event'
+    messages:
+      - $ref: '#/channels/device_event/messages/event'
+    summary: The device publishes a discrete event.
+
+  subscribe_device_command:
+    action: receive
+    channel:
+      $ref: '#/channels/device_command'
+    messages:
+      - $ref: '#/channels/device_command/messages/command'
+    summary: The device receives a command addressed to one of its commands.
+
+  publish_device_command_result:
+    action: send
+    channel:
+      $ref: '#/channels/device_command_result'
+    messages:
+      - $ref: '#/channels/device_command_result/messages/command_result'
+    summary: The device publishes the result of a command.
+
+  publish_device_health:
+    action: send
+    channel:
+      $ref: '#/channels/device_health'
+    messages:
+      - $ref: '#/channels/device_health/messages/health'
+    summary: The device publishes liveness and diagnostics.
+
+  subscribe_game_heartbeat:
+    action: receive
+    channel:
+      $ref: '#/channels/game_heartbeat'
+    messages:
+      - $ref: '#/channels/game_heartbeat/messages/heartbeat'
+    summary: The gateway and the nodes receive the heartbeat of the game controller.
+
+  publish_puzzle_state:
+    action: send
+    channel:
+      $ref: '#/channels/puzzle_state'
+    messages:
+      - $ref: '#/channels/puzzle_state/messages/state'
+    summary: The gateway publishes the state of one puzzle instance.
+
+  publish_puzzle_event:
+    action: send
+    channel:
+      $ref: '#/channels/puzzle_event'
+    messages:
+      - $ref: '#/channels/puzzle_event/messages/event'
+    summary: The gateway publishes an event of one puzzle instance.
+
+  subscribe_puzzle_command:
+    action: receive
+    channel:
+      $ref: '#/channels/puzzle_command'
+    messages:
+      - $ref: '#/channels/puzzle_command/messages/command'
+    summary: The gateway receives a command for one puzzle instance.
+
+  publish_screen_command:
+    action: send
+    channel:
+      $ref: '#/channels/screen_command'
+    messages:
+      - $ref: '#/channels/screen_command/messages/command'
+    summary: The gateway publishes a command for one screen controller.
+
+  subscribe_screen_state:
+    action: receive
+    channel:
+      $ref: '#/channels/screen_state'
+    messages:
+      - $ref: '#/channels/screen_state/messages/state'
+    summary: The gateway receives the state of one screen controller.
+
+  subscribe_screen_event:
+    action: receive
+    channel:
+      $ref: '#/channels/screen_event'
+    messages:
+      - $ref: '#/channels/screen_event/messages/event'
+    summary: The gateway receives an event of one screen controller.
+
+  subscribe_screen_availability:
+    action: receive
+    channel:
+      $ref: '#/channels/screen_availability'
+    messages:
+      - $ref: '#/channels/screen_availability/messages/availability'
+    summary: The gateway receives the availability of one screen controller.
+
+components:
+
+  parameters:
+    site_id:
+      description: Installation identifier (one broker may serve many sites).
+      examples: [site_a]
+    room_id:
+      description: Room identifier inside a site.
+      examples: [room_1]
+    device_id:
+      description: Stable device identifier, independent of any fieldbus address.
+      examples: [puzzle_rfid_1]
+    puzzle_id:
+      description: Puzzle instance identifier inside the device contract.
+      examples: [rfid_1]
+    screen_id:
+      description: Screen controller identifier inside a room.
+      examples: [screen_1]
+    command_name:
+      description: Command identifier of the device contract (cmd/<name>).
+      examples: [start]
+
+  messages:
+    availability:
+      name: availability
+      title: Availability
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/availability_payload'
+    meta:
+      name: meta
+      title: Capability descriptor
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/meta_payload'
+    state:
+      name: state
+      title: State document
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/state_payload'
+    event:
+      name: event
+      title: Event document
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/event_payload'
+    command:
+      name: command
+      title: Command document
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/command_payload'
+    command_result:
+      name: command_result
+      title: Command result document
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/command_result_payload'
+    health:
+      name: health
+      title: Health document
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/health_payload'
+    heartbeat:
+      name: heartbeat
+      title: Game controller heartbeat
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/heartbeat_payload'
+
+  schemas:
+
+    availability_payload:
+      type: object
+      additionalProperties: false
+      required: [v, state, ts]
+      properties:
+        v:
+          type: integer
+          const: 1
+        state:
+          type: string
+          enum: [online, offline]
+        ts:
+          type: integer
+          description: Milliseconds since the Unix epoch.
+
+    meta_payload:
+      type: object
+      additionalProperties: false
+      required: [v, schema_version, device_type, entities, commands, parameters]
+      properties:
+        v:
+          type: integer
+          const: 1
+        schema_version:
+          type: integer
+        device_type:
+          type: string
+          description: Device contract identifier (contracts/devices/<id>.yaml).
+        entities:
+          type: array
+          items:
+            type: object
+            required: [id, kind]
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+                enum: [puzzle, lock, sensor, actuator, screen, controller]
+        commands:
+          type: array
+          items:
+            type: string
+        parameters:
+          type: array
+          items:
+            type: object
+            required: [id, type]
+            properties:
+              id:
+                type: string
+              type:
+                type: string
+                enum: [bool, uint, int, float, string, enum]
+
+    state_payload:
+      type: object
+      additionalProperties: false
+      required: [v, ts, entity, values]
+      properties:
+        v:
+          type: integer
+          const: 1
+        ts:
+          type: integer
+        entity:
+          type: string
+          description: Entity identifier of the device contract.
+        values:
+          type: object
+          additionalProperties: true
+          description: Named state fields of the entity.
+
+    event_payload:
+      type: object
+      additionalProperties: false
+      required: [v, ts, seq, event_id, entity, name]
+      properties:
+        v:
+          type: integer
+          const: 1
+        ts:
+          type: integer
+        seq:
+          type: integer
+          description: Monotonic per-device sequence number for de-duplication.
+        event_id:
+          type: string
+        entity:
+          type: string
+        name:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+
+    command_payload:
+      type: object
+      additionalProperties: false
+      required: [v, ts, command_id, corr_id, expires_at]
+      properties:
+        v:
+          type: integer
+          const: 1
+        ts:
+          type: integer
+        command_id:
+          type: string
+          description: Idempotency key; a duplicate delivery is ignored.
+        corr_id:
+          type: string
+        expires_at:
+          type: integer
+          description: Milliseconds since the Unix epoch; a late command is rejected.
+        params:
+          type: object
+          additionalProperties: true
+
+    command_result_payload:
+      type: object
+      additionalProperties: false
+      required: [v, ts, corr_id, ok]
+      properties:
+        v:
+          type: integer
+          const: 1
+        ts:
+          type: integer
+        corr_id:
+          type: string
+        ok:
+          type: boolean
+        code:
+          type: string
+        error:
+          type: string
+
+    health_payload:
+      type: object
+      additionalProperties: false
+      required: [v, ts, uptime_ms]
+      properties:
+        v:
+          type: integer
+          const: 1
+        ts:
+          type: integer
+        uptime_ms:
+          type: integer
+        fw_version:
+          type: string
+        rssi_dbm:
+          type: integer
+
+    heartbeat_payload:
+      type: object
+      additionalProperties: false
+      required: [v, ts, seq]
+      properties:
+        v:
+          type: integer
+          const: 1
+        ts:
+          type: integer
+        seq:
+          type: integer
+        gm_id:
+          type: string

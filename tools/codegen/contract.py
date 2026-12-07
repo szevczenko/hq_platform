@@ -1,0 +1,318 @@
+"""Device contracts: loading, schema validation and the in-memory model.
+
+A device contract is one YAML document in ``contracts/devices/``. It describes
+the externally visible model of a device - its entities (with their state
+fields and events), its commands and its configuration parameters - and it is
+the source of truth for the generated C header.
+
+Validation happens in two steps:
+
+1. the document is checked against ``contracts/devices/schema.json``
+   (JSON Schema 2020-12), which covers the shape and the value domains;
+2. the semantic rules the schema cannot express are checked on the parsed
+   model: identifiers are unique, a default value matches the declared type and
+   lies inside ``min``/``max``, ``required`` is only used on command
+   parameters, and the device identifier matches the file name.
+
+Every problem is reported as a :class:`ContractError` whose message lists all
+findings of the document, so one run of the generator reports everything that
+is wrong instead of only the first error.
+
+The format is documented in ``docs/CONTRACTS.md``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field as dataclass_field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import jsonschema
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTRACTS_DIR = REPO_ROOT / "contracts"
+DEVICES_DIR = CONTRACTS_DIR / "devices"
+DEVICE_SCHEMA_PATH = DEVICES_DIR / "schema.json"
+MQTT_CONTRACT_PATH = CONTRACTS_DIR / "mqtt.asyncapi.yaml"
+
+
+class ContractError(Exception):
+    """A contract document is unreadable, invalid or internally inconsistent."""
+
+
+@dataclass(frozen=True)
+class ValueField:
+    """One named scalar: a state field, a command parameter or a parameter."""
+
+    id: str
+    type: str
+    description: str = ""
+    unit: str = ""
+    values: tuple[str, ...] = ()
+    default: Any = None
+    has_default: bool = False
+    minimum: float | None = None
+    maximum: float | None = None
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class Entity:
+    """One entity of the device model."""
+
+    id: str
+    name: str
+    kind: str
+    description: str = ""
+    state: tuple[ValueField, ...] = ()
+    events: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Command:
+    """One command of the device model."""
+
+    id: str
+    description: str
+    params: tuple[ValueField, ...] = ()
+
+
+@dataclass(frozen=True)
+class DeviceContract:
+    """A validated device contract."""
+
+    schema_version: int
+    id: str
+    name: str
+    description: str
+    profile: str
+    entities: tuple[Entity, ...]
+    commands: tuple[Command, ...]
+    parameters: tuple[ValueField, ...]
+    source: Path | None = dataclass_field(default=None, compare=False)
+
+
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
+
+
+def load_yaml(path: Path) -> Any:
+    """Read one YAML document; raise :class:`ContractError` when it is unusable."""
+
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ContractError(f"{path}: cannot read file: {exc}") from exc
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ContractError(f"{path}: invalid YAML: {exc}") from exc
+    if document is None:
+        raise ContractError(f"{path}: the document is empty")
+    return document
+
+
+def load_device(path: Path) -> DeviceContract:
+    """Load and validate one device contract."""
+
+    path = Path(path)
+    return parse_device(load_yaml(path), source=path)
+
+
+def load_schema(path: Path | None = None) -> dict:
+    """Load the device contract JSON Schema."""
+
+    schema_path = Path(path) if path is not None else DEVICE_SCHEMA_PATH
+    try:
+        return json.loads(schema_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ContractError(f"{schema_path}: cannot read the device schema: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ContractError(f"{schema_path}: invalid JSON: {exc}") from exc
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+
+def schema_errors(document: Any, source: Path | str, schema: Mapping[str, Any] | None = None) -> list[str]:
+    """Return the JSON Schema violations of ``document`` as readable messages."""
+
+    validator = jsonschema.Draft202012Validator(schema if schema is not None else load_schema())
+    errors = []
+    for error in sorted(validator.iter_errors(document), key=lambda item: list(item.absolute_path)):
+        where = "/".join(str(part) for part in error.absolute_path)
+        location = f"{source}: {where}" if where else f"{source}"
+        errors.append(f"{location}: {error.message}")
+    return errors
+
+
+def validate_device_document(
+    document: Any, source: Path | str, schema: Mapping[str, Any] | None = None
+) -> list[str]:
+    """Return every problem of a device contract document (empty when valid)."""
+
+    errors = schema_errors(document, source, schema)
+    if errors:
+        # The document does not have the declared shape; the semantic checks
+        # below would only repeat the same finding with a worse message.
+        return errors
+    return _semantic_errors(document, Path(source))
+
+
+def parse_device(document: Any, source: Path | str) -> DeviceContract:
+    """Validate ``document`` and build the :class:`DeviceContract` model."""
+
+    errors = validate_device_document(document, source)
+    if errors:
+        raise ContractError("\n".join(errors))
+    return _build_device(document, Path(source))
+
+
+def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
+    errors: list[str] = []
+
+    device = document["device"]
+    if device["id"] != source.stem:
+        errors.append(
+            f"{source}: device.id is '{device['id']}' but the file name is "
+            f"'{source.stem}.yaml'; the identifier must match the file name"
+        )
+
+    errors.extend(_unique_ids([entity["id"] for entity in document["entities"]], source, "entity"))
+    errors.extend(_unique_ids([command["id"] for command in document["commands"]], source, "command"))
+    errors.extend(_unique_ids([param["id"] for param in document["parameters"]], source, "parameter"))
+
+    for entity in document["entities"]:
+        where = f"{source}: entity '{entity['id']}'"
+        errors.extend(_unique_ids([item["id"] for item in entity.get("state", [])], where, "state field"))
+        errors.extend(_unique_ids(list(entity.get("events", [])), where, "event"))
+        for item in entity.get("state", []):
+            errors.extend(_field_errors(item, f"{where} state '{item['id']}'", allow_required=False))
+
+    for command in document["commands"]:
+        where = f"{source}: command '{command['id']}'"
+        errors.extend(_unique_ids([item["id"] for item in command.get("params", [])], where, "parameter"))
+        for item in command.get("params", []):
+            errors.extend(_field_errors(item, f"{where} param '{item['id']}'", allow_required=True))
+
+    for param in document["parameters"]:
+        errors.extend(_field_errors(param, f"{source}: parameter '{param['id']}'", allow_required=False))
+
+    return errors
+
+
+def _unique_ids(ids: Sequence[str], where: Path | str, what: str) -> list[str]:
+    errors = []
+    seen: set[str] = set()
+    for identifier in ids:
+        if identifier in seen:
+            errors.append(f"{where}: duplicate {what} identifier '{identifier}'")
+        seen.add(identifier)
+    return errors
+
+
+def _field_errors(raw: Mapping[str, Any], where: str, allow_required: bool) -> list[str]:
+    errors: list[str] = []
+    values = list(raw.get("values", []))
+    if len(set(values)) != len(values):
+        errors.append(f"{where}: duplicate enum value in 'values'")
+    if raw.get("required") is not None and not allow_required:
+        errors.append(f"{where}: 'required' is only meaningful on command parameters")
+    if "min" in raw and "max" in raw and raw["min"] > raw["max"]:
+        errors.append(f"{where}: 'min' ({raw['min']}) is greater than 'max' ({raw['max']})")
+    field = _build_field(raw)
+    errors.extend(_default_errors(field, where))
+    return errors
+
+
+def _default_errors(field: ValueField, where: str) -> list[str]:
+    if not field.has_default:
+        return []
+
+    value = field.default
+    errors: list[str] = []
+    if field.type == "bool":
+        if not isinstance(value, bool):
+            errors.append(f"{where}: default {value!r} is not a bool")
+    elif field.type == "uint":
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            errors.append(f"{where}: default {value!r} is not an unsigned integer")
+    elif field.type == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            errors.append(f"{where}: default {value!r} is not an integer")
+    elif field.type == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(f"{where}: default {value!r} is not a number")
+    elif field.type == "string":
+        if not isinstance(value, str):
+            errors.append(f"{where}: default {value!r} is not a string")
+    elif field.type == "enum":
+        if not isinstance(value, str) or value not in field.values:
+            errors.append(
+                f"{where}: default {value!r} is not one of {list(field.values)}"
+            )
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if field.minimum is not None and value < field.minimum:
+            errors.append(f"{where}: default {value!r} is below min {field.minimum!r}")
+        if field.maximum is not None and value > field.maximum:
+            errors.append(f"{where}: default {value!r} is above max {field.maximum!r}")
+    return errors
+
+
+# --------------------------------------------------------------------------
+# Model construction (only called on a validated document)
+# --------------------------------------------------------------------------
+
+
+def _build_field(raw: Mapping[str, Any]) -> ValueField:
+    return ValueField(
+        id=raw["id"],
+        type=raw["type"],
+        description=raw.get("description", ""),
+        unit=raw.get("unit", ""),
+        values=tuple(raw.get("values", ())),
+        default=raw.get("default"),
+        has_default="default" in raw,
+        minimum=raw.get("min"),
+        maximum=raw.get("max"),
+        required=bool(raw.get("required", False)),
+    )
+
+
+def _build_device(document: Mapping[str, Any], source: Path) -> DeviceContract:
+    device = document["device"]
+    return DeviceContract(
+        schema_version=document["schema_version"],
+        id=device["id"],
+        name=device["name"],
+        description=device.get("description", ""),
+        profile=device.get("profile", ""),
+        entities=tuple(
+            Entity(
+                id=entity["id"],
+                name=entity["name"],
+                kind=entity["kind"],
+                description=entity.get("description", ""),
+                state=tuple(_build_field(item) for item in entity.get("state", [])),
+                events=tuple(entity.get("events", ())),
+            )
+            for entity in document["entities"]
+        ),
+        commands=tuple(
+            Command(
+                id=command["id"],
+                description=command["description"],
+                params=tuple(_build_field(item) for item in command.get("params", [])),
+            )
+            for command in document["commands"]
+        ),
+        parameters=tuple(_build_field(item) for item in document["parameters"]),
+        source=source,
+    )

@@ -1,5 +1,5 @@
 /*
- * TASK-141 - Wi-Fi provisioning automatic fallback end-to-end test (POSIX).
+ * Wi-Fi provisioning automatic fallback end-to-end test (POSIX).
  *
  * Drives the complete provisioning flow with the real Mongoose process, the
  * real Wi-Fi management layer (against the mock Wi-Fi HAL) and the real
@@ -20,8 +20,8 @@
  * examples/esp/wifi_provisioning_demo example, only with non-privileged
  * loopback high ports instead of ports 80/53. No physical radio is needed.
  *
- * TASK-141 makes the scenario event-driven instead of boolean-poll driven
- * (builds on the TASK-138 controller grace synchronization and the TASK-139
+ * The scenario is event-driven instead of boolean-poll driven
+ * (builds on the controller grace synchronization and the
  * HAL snapshot conversion):
  *  - each scenario runs through RUN_TEST() so Unity installs its setjmp frame
  *    and a failing assertion reports a test failure instead of a SEGFAULT,
@@ -100,7 +100,7 @@
 static osal_bin_sem_id_t s_connected_sem    = NULL;
 static osal_bin_sem_id_t s_mode_changed_sem = NULL;
 
-/* Deferred-apply witness records (TASK-012): the controller's test-apply hook
+/* Deferred-apply witness records: the controller's test-apply hook
  * is invoked by the deferred worker immediately before applying each item, so
  * the recorded sequence proves the worker applies a burst in arrival order and
  * never witnesses (or applies) an item superseded by a later session. */
@@ -689,7 +689,7 @@ static void test_stale_grace_expiry_cannot_retire_next_session( void )
   TEST_ASSERT_EQUAL_INT( WIFI_PROVISIONING_CONTROLLER_DISABLED,
                          wifi_provisioning_controller_get_state() );
 
-  /* The connected session persisted its credential (TASK-136); erase it so
+  /* The connected session persisted its credential; erase it so
    * the next session is a fresh, uncredentialed one. */
   TEST_ASSERT_TRUE( wifi_mgmt_is_read_data() );
   TEST_ASSERT_TRUE( wifi_mgmt_erase_credentials() );
@@ -721,7 +721,7 @@ static void test_stale_grace_expiry_cannot_retire_next_session( void )
 }
 
 /* ------------------------------------------------------------------ */
-/*  TASK-012 - controller policy actions run on the deferred worker,  */
+/*  Controller policy actions run on the deferred worker,  */
 /*  never on the Wi-Fi event thread.                                  */
 /* ------------------------------------------------------------------ */
 
@@ -856,7 +856,7 @@ static void test_controller_defers_policy_off_wifi_worker( void )
   TEST_ASSERT_EQUAL_INT( WIFI_PROVISIONING_CONTROLLER_DISABLED,
                          wifi_provisioning_controller_get_state() );
 
-  /* Phase 1 persisted a credential (TASK-136); start the next session fresh. */
+  /* Phase 1 persisted a credential; start the next session fresh. */
   TEST_ASSERT_TRUE( wifi_mgmt_erase_credentials() );
 
   TEST_ASSERT_TRUE( wifi_provisioning_controller_init() );

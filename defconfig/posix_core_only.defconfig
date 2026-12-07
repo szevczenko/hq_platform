@@ -1,0 +1,52 @@
+# POSIX core-only profile: the platform core plus the diagnostic CLI.
+#
+# The smallest complete image of the platform and the reference for the
+# downward-only dependency direction (docs/MIGRATION_PLAN.md, M2 exit
+# criterion): exactly the six core components are built -
+#
+#   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
+#
+# and nothing else. No connectivity stack at all: no Wi-Fi component, no
+# Mongoose, no network service, no MQTT client and no broker integration
+# (HQ_INTEGRATION_NONE). The only other components the configuration enables
+# are the pure domain logic components (hq_safety, hq_puzzle: default y, no
+# I/O and no connectivity dependency) and the header-only hq_integration
+# contract (HQ_INTEGRATION_API, a non-prompt symbol): it publishes
+# hq_integration.h and adds neither code nor a dependency to the image.
+#
+# Because no module is enabled, the CLI carries the core commands (hello, fs)
+# and nothing else — the hq_wifi/hq_mqtt/hq_thingsboard commands are neither
+# compiled nor registered. defconfig/posix_no_net.defconfig is the same core
+# platform without the diagnostic tool (a production-like image).
+#
+# Built and tested by scripts/check_profiles.sh, which also runs the core unit
+# tests (hq_osal, hq_hal, hq_app_services, platform) for this profile.
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_PLATFORM_ESP=n
+
+# --- the platform core -----------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_INPUT=y
+
+# --- the diagnostic CLI ----------------------------------------------------
+CONFIG_HQ_CMD=y
+CONFIG_CMD_INPUT_TASK_STACK_SIZE=65536
+CONFIG_CMD_INPUT_TASK_PRIORITY=5
+CONFIG_CMD_RX_BUFFER_SIZE=256
+CONFIG_CMD_BUFFER_SIZE=256
+CONFIG_CMD_HISTORY_BUFFER_SIZE=512
+CONFIG_CMD_MAX_BINDING_COUNT=32
+CONFIG_CMD_ENABLE_AUTOCOMPLETE=y
+CONFIG_CMD_INVITATION="hq> "
+CONFIG_OSAL_LOG_LEVEL=0
+# CONFIG_HQ_WIFI is not set
+# CONFIG_HQ_MONGOOSE is not set
+# CONFIG_HQ_NET is not set
+# CONFIG_HQ_MQTT is not set
+# CONFIG_HQ_OTA_HTTP is not set
+# CONFIG_HQ_WIFI_PROVISIONING is not set
+CONFIG_HQ_INTEGRATION_NONE=y

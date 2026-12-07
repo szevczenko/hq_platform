@@ -1,5 +1,5 @@
 /*
- * LEDC driver test double - inspection API (TASK-009)
+ * LEDC driver test double - inspection API
  *
  * Host-side mock of the ESP-IDF legacy LEDC driver used to exercise the ESP
  * PWM backend (src/hal/esp/hal_pwm_esp.c) without ESP hardware.  The mock

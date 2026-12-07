@@ -1,0 +1,53 @@
+# ESP32 core-only profile: the platform core plus the diagnostic CLI.
+#
+# ESP counterpart of defconfig/posix_core_only.defconfig and the reference for
+# the downward-only dependency direction (docs/MIGRATION_PLAN.md, M2 exit
+# criterion): exactly the six core components are built -
+#
+#   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
+#
+# and nothing else. No Wi-Fi component, no Mongoose, no network service, no
+# MQTT client and no broker integration (HQ_INTEGRATION_NONE). The only other
+# components the configuration enables are the pure domain logic components
+# (hq_safety, hq_puzzle: default y, no I/O and no connectivity dependency) and
+# the header-only hq_integration contract (HQ_INTEGRATION_API, a non-prompt
+# symbol): it publishes hq_integration.h and adds neither code nor a dependency
+# to the image.
+#
+# Because no module is enabled, hq_cmd carries the core commands (hello, fs)
+# only - the hq_wifi/hq_mqtt/hq_thingsboard commands are neither compiled nor
+# registered.
+#
+# Built by scripts/check_profiles.sh when ESP-IDF is available (IDF_PATH).
+
+CONFIG_HQ_PLATFORM_POSIX=n
+CONFIG_HQ_PLATFORM_ESP=y
+
+# --- the platform core -----------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_INPUT=y
+
+# --- the diagnostic CLI ----------------------------------------------------
+CONFIG_HQ_CMD=y
+CONFIG_CMD_ESP_OUTPUT_CONSOLE=y
+# CONFIG_CMD_ESP_OUTPUT_UART is not set
+CONFIG_CMD_INPUT_TASK_STACK_SIZE=8192
+CONFIG_CMD_INPUT_TASK_PRIORITY=5
+CONFIG_CMD_RX_BUFFER_SIZE=256
+CONFIG_CMD_BUFFER_SIZE=256
+CONFIG_CMD_HISTORY_BUFFER_SIZE=512
+CONFIG_CMD_MAX_BINDING_COUNT=32
+CONFIG_CMD_ENABLE_AUTOCOMPLETE=y
+CONFIG_CMD_INVITATION="hq> "
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
+# CONFIG_HQ_WIFI is not set
+# CONFIG_HQ_MONGOOSE is not set
+# CONFIG_HQ_NET is not set
+# CONFIG_HQ_MQTT is not set
+# CONFIG_HQ_OTA_HTTP is not set
+# CONFIG_HQ_WIFI_PROVISIONING is not set
+CONFIG_HQ_INTEGRATION_NONE=y

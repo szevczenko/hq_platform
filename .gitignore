@@ -26,3 +26,7 @@ cert/*.ext
 
 logs/
 Testing/Temporary/
+
+# Python tooling caches (tools/*.py, tests/tools)
+__pycache__/
+.pytest_cache/

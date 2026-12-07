@@ -1,6 +1,6 @@
 /**
  * @file osal_test_support.h
- * @brief Test-only OSAL doubles for app_state host tests (TASK-115)
+ * @brief Test-only OSAL doubles for app_state host tests
  *
  * Provides the small OSAL surface the application state machine uses on
  * the host:

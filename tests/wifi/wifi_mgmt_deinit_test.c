@@ -1,5 +1,5 @@
 /*
- * Wi-Fi Management Final Deinitialization Unit Tests (TASK-135B)
+ * Wi-Fi Management Final Deinitialization Unit Tests
  *
  * Exercises the owner-driven, bounded, retryable teardown that joins the Wi-Fi
  * worker and releases every management synchronization object.  The tests run

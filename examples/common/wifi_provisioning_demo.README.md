@@ -1,7 +1,7 @@
 # Wi-Fi Provisioning Demo (POSIX, simulated Wi-Fi)
 
 Runs the Wi-Fi HTTP provisioning application end-to-end against the POSIX
-Wi-Fi simulator (`src/wifi/platforms/posix/wifi_hal_driver.c`). No real radio,
+Wi-Fi simulator (`src/connectivity/hq_wifi/platforms/posix/wifi_hal_driver.c`). No real radio,
 router or internet is needed: the simulator exposes a fixed set of virtual
 access points with distinct connection behaviours.
 
@@ -123,7 +123,7 @@ them back on loopback.
 
 ## Simulated networks
 
-The POSIX Wi-Fi simulator (see `src/wifi/platforms/posix/wifi_hal_driver.c`)
+The POSIX Wi-Fi simulator (see `src/connectivity/hq_wifi/platforms/posix/wifi_hal_driver.c`)
 exposes these networks for scan and connection:
 
 | SSID               | Password     | Behaviour                                            |

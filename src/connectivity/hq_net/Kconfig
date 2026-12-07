@@ -1,0 +1,46 @@
+menu "Network"
+
+# The network service owns the IP connectivity; a backend provides the link.
+# HQ_NET is not selectable without a backend, so "no backend" really means "no
+# network": the service and every consumer of IP connectivity (HQ_MQTT,
+# HQ_WIFI_PROVISIONING and the HQ_APP_GATE_NETWORK lifecycle gate) disappear
+# together, and no consumer has to be disabled by hand.
+#
+# The service has no hard dependency on the Wi-Fi component: each backend
+# declares the components it needs, and the backend sources are compiled only
+# when the corresponding symbol is enabled.
+
+config HQ_NET
+  bool "Network service"
+  default y
+  depends on HQ_OSAL
+  depends on HQ_NET_WIFI || HQ_NET_ETH
+  help
+    Build the network service: the IP connectivity abstraction the MQTT
+    client, the provisioning portal and the network lifecycle gate use. The
+    service requires a backend (see the backend options below); with no
+    backend there is no network, and every consumer of IP connectivity is
+    disabled with it.
+
+config HQ_NET_WIFI
+  bool "Wi-Fi network backend"
+  default y
+  depends on HQ_WIFI
+  help
+    Provide the network service in front of the Wi-Fi management component.
+    Every consumer of IP connectivity that runs over Wi-Fi (HQ_MQTT,
+    HQ_WIFI_PROVISIONING) requires this backend. The backend configuration
+    (startup mode and provisioning access-point credentials) is declared in
+    hq_net_wifi.h, never in the generic hq_net.h API.
+
+config HQ_NET_ETH
+  bool "Ethernet network backend"
+  depends on HQ_PLATFORM_ESP
+  help
+    Provide the network service on top of an Ethernet interface, for devices
+    that carry no Wi-Fi component at all. The ESP-IDF esp_eth backend is
+    introduced when Ethernet hardware is part of a product; until then the
+    backend implements the interface and reports that the link cannot be
+    brought up, so an Ethernet-only configuration still compiles and links.
+
+endmenu

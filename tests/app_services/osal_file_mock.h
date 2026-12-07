@@ -1,6 +1,6 @@
 /**
  * @file osal_file_mock.h
- * @brief Test-only OSAL file API double for app-config host tests (TASK-108)
+ * @brief Test-only OSAL file API double for app-config host tests
  *
  * In-memory POSIX-style file store used to exercise components/app_config
  * on the host.  It implements the subset of the OSAL file API the component

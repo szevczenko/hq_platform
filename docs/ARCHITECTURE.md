@@ -1,0 +1,185 @@
+# HQ Platform Architecture
+
+Status: implementation of the target layout, final state of the migration
+(M6 / TASK-026). Sources of truth:
+`c4_model/documentation/04-hq-platform-repo-layout.md`,
+`c4_model/decisions/0004-hq-platform-repo-layout.md` and
+`docs/MIGRATION_PLAN.md` (sections 2, 3 and 6).
+
+This document describes the layer tree that the repository implements today,
+the dependency matrix that is enforced by `tools/check_deps.py --strict`, and
+the profiles that compose an image out of the layers.
+
+## 1. Layer tree
+
+Components are grouped by architectural layer. A component is always a build
+unit (`hq_<name>` in both the POSIX and the ESP-IDF build); the layer
+directories only organise the tree.
+
+```text
+hq_platform/
+├─ core/            hq_osal, hq_storage, hq_app_services
+├─ hal/             hq_hal
+├─ io/              hq_input
+├─ domain/          hq_safety, hq_puzzle
+├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
+│                   hq_wifi_provisioning
+├─ integrations/    hq_integration (contract), hq_thingsboard,
+│                   hq_homeassistant
+└─ tools/           hq_cmd
+```
+
+The paths below `src/` are the ones that exist in this tree:
+
+| Layer | Component directories |
+| ----- | --------------------- |
+| core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
+| hal | `src/hal/hq_hal` |
+| io | `src/io/hq_input` |
+| domain | `src/domain/hq_safety`, `src/domain/hq_puzzle` |
+| connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
+| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant` |
+| tools | `src/tools/hq_cmd` |
+
+The domain layer is populated by `hq_safety` (heartbeat watchdog, manual mode,
+timeout policy) and `hq_puzzle` (escape-room puzzle API: C vtable, state
+machine, static puzzle list and startup configuration loading). A domain
+component may use only the core and io interfaces; channels, storage, clock and
+transport are injected by the profile (see
+`c4_model/documentation/02-escape-room.md`).
+
+One layer of the C4 target model is not populated yet:
+
+* **fieldbus** — `hq_can`, `hq_canopen`, `hq_j1939`, `hq_isobus`,
+  `hq_update_can`, deferred to the CAN task plan. The layer already has a row
+  in the matrix so the direction is fixed before the components land.
+
+No layer directory is created for a layer without components.
+
+## 2. Dependency matrix
+
+Dependencies point downwards only. The matrix below is the normative one and
+mirrors section 4 of
+`c4_model/documentation/04-hq-platform-repo-layout.md`:
+
+| from \ to | core | hal | io | domain | connectivity | fieldbus | integrations |
+| --------- | ---- | --- | -- | ------ | ------------ | -------- | ------------ |
+| core | – | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| hal | ✓ | – | ✗ | ✗ | ✗ | ✗ | ✗ |
+| io | ✓ | ✓ | – | ✗ | ✗ | ✗ | ✗ |
+| domain | ✓ | ✗ | ✓ | – | ✗ | ✗ | ✗ |
+| connectivity | ✓ | ✓ | ✗ | ✗ | – | ✗ | ✗ |
+| fieldbus | ✓ | ✓ | ✗ | ✗ | ✗ | – | ✗ |
+| integrations | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | – |
+
+`✓` means "may depend on"; `✗` means "must not depend on". A component may
+always depend on a component of its own layer.
+
+Consequences visible in the current tree:
+
+* `hq_osal` has no dependency on connectivity: HTTP OTA lives in
+  `hq_ota_http`, not in the OSAL.
+* `hq_mqtt` depends on the network service (`hq_net`) and on its selected
+  transport backend (`hq_mongoose` today); the integration depends on the
+  MQTT client, never the other way round.
+* `hq_thingsboard` and `hq_homeassistant` are the two integration
+  implementations of the same contract (`hq_integration`, header-only and
+  dependency-free). The `HQ_INTEGRATION` choice makes them mutually exclusive,
+  so an image contains exactly one implementation.
+* `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
+  access to every layer below it (the CLI exposes the commands of the modules
+  the configuration enables), and no layer may depend on tools, so the graph
+  stays acyclic. The C4 model has no tools row; this is the implementation
+  rule that keeps `hq_cmd` at the top of the stack.
+
+### Enforcement
+
+1. **Kconfig** expresses the same direction with `depends on`/`select`. A
+   configuration that enables a component without its dependencies is
+   rejected by `scripts/validate_config.py` during `cmake/configure.cmake`,
+   before anything is built (for example `HQ_MQTT=y` without `HQ_NET`, or an
+   integration without MQTT).
+2. **`tools/layers.yml`** maps every component to a layer and lists the
+   allowed target layers. `tools/check_deps.py --strict` parses the component
+   build descriptions and `#include` directives and fails on cycles, on
+   undeclared includes and on a dependency that crosses the matrix the wrong
+   way. It runs in CI and in `scripts/check_profiles.sh`.
+3. **`cmake/hq_components.cmake`** is the single component registry. It
+   registers only components enabled by the configuration, so a disabled
+   component is absent from both build branches rather than linked empty.
+
+Adding a component means adding it to `tools/layers.yml`, to the Kconfig tree
+and to the component registry, in that order; a missing layer entry is a
+checker warning, a missing registry entry is a configure-time error.
+
+## 3. Profiles
+
+A profile is a `defconfig/<name>.defconfig` file. It is the only place where
+an image is defined: the Kconfig graph derives the component closure from the
+selected platform, integration, backend and lifecycle gates, and the registry
+builds exactly that closure.
+
+`HQ_INTEGRATION_API` (the header-only integration contract) is enabled in
+every profile. The full profiles select the ThingsBoard implementation through
+`HQ_INTEGRATION_THINGSBOARD`; the `smart_home_ha` profiles select the Home
+Assistant implementation through `HQ_INTEGRATION_HOMEASSISTANT`; the
+no-network/core-only profiles select `HQ_INTEGRATION_NONE`, so no integration
+component and none of its integration-specific headers are built.
+
+| Profile | Platform | Components enabled (besides the core) | Purpose |
+| ------- | -------- | ------------------------------------ | ------- |
+| `posix` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix_minimal` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
+| `posix_provisioning` | POSIX | same as `posix` | Provisioning-focused host image and demo |
+| `posix_no_net` | POSIX | `hq_safety`, `hq_puzzle` | Production-like core image without a shell or any connectivity component |
+| `posix_core_only` | POSIX | `hq_safety`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
+| `esp` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
+| `esp_provisioning` | ESP32 | same as `posix` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
+| `esp_core_only` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_cmd` | ESP32 counterpart of `posix_core_only` |
+| `smart_home_wifi` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
+| `smart_home_ha` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
+| `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` plus `hq_cmd` | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
+
+The core components enabled by every profile are `hq_osal`, `hq_storage`,
+`hq_app_services`, `hq_hal` and `hq_input`. The two domain components
+`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and
+default to `y`, so they are part of every image as well; the profile table
+lists them explicitly. `hq_cmd` remains optional: the core-only profile ships
+it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,
+and the ESP profiles enable it because the root ESP-IDF project builds the
+CLI demo.
+
+The lifecycle gates are profile-level symbols, not components: `posix` and
+the full ESP profiles enable the network, provisioning, TLS, sync and
+heartbeat gates where their dependencies exist; `posix_no_net` and the
+core-only profiles reach `ONLINE` through the heartbeat gate only (or
+directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
+`HQ_THINGSBOARD`; it cannot be enabled in a profile with
+`HQ_INTEGRATION_NONE`.
+
+### Profile gate
+
+`scripts/check_profiles.sh` builds every defconfig in `defconfig/` (POSIX
+always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
+tests for the core-only profiles, and requires every configuration in
+`tests/config_negative/` to be rejected with the expected message. The final
+gate result is **24 passed, 0 failed, 0 skipped** with ESP-IDF
+(`18 passed, 0 failed, 6 skipped` without it); the recorded results are in
+`docs/MIGRATION_BASELINE.md`.
+
+### Image sizes
+
+The ESP-IDF application images built by the gate on `esp32` (ESP-IDF v5.5.4):
+
+| Profile | `hq_platform.bin` | Purpose |
+| ------- | ----------------- | ------- |
+| `esp_core_only` | **229 984 B** (224.6 KiB) | core-only reference image |
+| `esp` | 995 968 B (972.6 KiB) | full ESP image without provisioning |
+| `esp_provisioning` | 995 968 B (972.6 KiB) | full ESP image with provisioning |
+| `smart_home_wifi` | **995 968 B** (972.6 KiB) | smart-home product image (ThingsBoard) |
+| `smart_home_ha_esp` | 982 400 B (959.4 KiB) | smart-home product image (Home Assistant) |
+
+The size report required by the M6 quality gate compares the core-only image
+with the smart-home Wi-Fi image: `smart_home_wifi - esp_core_only =
+765 984 B` (748.0 KiB, 4.33x). `scripts/image_size_report.sh` prints the
+table and the delta from the build directories left by the gate.

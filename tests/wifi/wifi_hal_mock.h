@@ -142,7 +142,7 @@ bool wifi_hal_mock_wait_deinit_completed_level( uint32_t level, uint32_t timeout
 
 /* Focused lifecycle snapshot.
  *
- * This is the race-free lifecycle observation surface consumed by the TASK-135
+ * This is the race-free lifecycle observation surface consumed by the
  * stop tests.  It deliberately exposes only booleans and counters needed to
  * synchronize a worker with an init/start/stop/deinit outcome: no callback
  * pointer values are copied out, and the helper never returns the mutable
@@ -183,7 +183,7 @@ bool wifi_hal_mock_get_lifecycle( wifi_hal_mock_lifecycle_t* out );
  *
  * The counter is incremented synchronously by wifi_hal_mock_inject_event() on
  * the caller's thread whenever a callback is present, so it is observable
- * immediately after inject_event returns.  The TASK-135C lifecycle tests use it
+ * immediately after inject_event returns.  The lifecycle tests use it
  * to prove that an event injected after a successful deinit cannot reach the
  * management layer (the HAL callback is dropped during deinit). */
 uint32_t wifi_hal_mock_get_delivered_event_count( void );

@@ -1,0 +1,10 @@
+# The network service needs a backend: with no Wi-Fi component and the
+# Ethernet backend disabled there is no transport to provide IP connectivity,
+# so HQ_NET depends on HQ_NET_WIFI || HQ_NET_ETH.
+#
+# expect: CONFIG_HQ_NET=y
+# expect: CONFIG_HQ_NET_WIFI=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_WIFI is not set
+CONFIG_HQ_NET=y

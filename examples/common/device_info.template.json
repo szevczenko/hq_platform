@@ -1,0 +1,7 @@
+{
+  "schema_version": 2,
+  "product": "example-product",
+  "hardware_revision": "r1",
+  "serial": "00000000000000000000000000000001",
+  "integration_id": "example-device-01"
+}

@@ -1,5 +1,5 @@
 /*
- * Test double for ESP-IDF esp_idf_version.h (TASK-009)
+ * Test double for ESP-IDF esp_idf_version.h
  *
  * Host-side mock of the ESP-IDF version header used to compile the ESP PWM
  * backend (src/hal/esp/hal_pwm_esp.c) against a LEDC driver test double.

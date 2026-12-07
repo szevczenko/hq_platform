@@ -1,6 +1,6 @@
 /**
  * @file osal_file_mock.c
- * @brief Test-only OSAL file API double implementation (TASK-108)
+ * @brief Test-only OSAL file API double implementation
  *
  * See osal_file_mock.h for the contract.  State model:
  *

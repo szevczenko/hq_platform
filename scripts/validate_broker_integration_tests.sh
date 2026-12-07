@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# TASK-529 — Validate broker-dependent integration test executables
+# Validate broker-dependent integration test executables
 #
 # Builds the POSIX test tree and runs the three broker integration tests with
 # their documented harnesses:

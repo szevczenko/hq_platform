@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# TASK-143 — Wi-Fi HTTP provisioning race / stress verification matrix
+# Wi-Fi HTTP provisioning race / stress verification matrix
 #
-# Automatically reproduces the pre-fix ordering bugs (TASK-140/141) and
+# Automatically reproduces the pre-fix ordering bugs and
 # demonstrates deterministic behaviour after the lifecycle fixes.  It builds
 # and runs:
 #
@@ -14,7 +14,7 @@
 #
 #   2. The complete POSIX unit label suite, both sequentially and in parallel.
 #      Every unit executable installs its own isolated littlefs fixture
-#      (TASK-142), so parallel runs never contaminate each other's state.
+#      (guarded fixture), so parallel runs never contaminate each other's state.
 #
 #   3. An optional focused sanitizer pass over wifi_provisioning_race_tests:
 #        - AddressSanitizer + UndefinedBehaviorSanitizer (default toolchain),
@@ -351,7 +351,7 @@ fi
 # ---------------------------------------------------------------------------
 printf '\n========================================================\n'
 cat <<'EOF'
-=== Pre-fix failure signatures (TASK-140/141, reproduced by the barrier tests) ===
+=== Pre-fix failure signatures (reproduced by the barrier tests) ===
   1. delayed HAL init        GOT_IP injected before the WiFi worker installs the
                               HAL callback => readiness never entered; the
                               station could not connect (flaky GOT_IP-before-
@@ -369,7 +369,7 @@ cat <<'EOF'
                               / leaked listener because the operation was not
                               confirmed closed before the shared process was gone.
 
-=== Post-fix verification commands (TASK-143) ===
+=== Post-fix verification commands ===
   ctest --test-dir build -R 'wifi_http_provisioning_disconnect_tests|wifi_provisioning_fallback_flow_tests' --repeat until-fail:200
   ctest --test-dir build -L unit --output-on-failure
   ctest --test-dir build -j 4 -L unit --output-on-failure

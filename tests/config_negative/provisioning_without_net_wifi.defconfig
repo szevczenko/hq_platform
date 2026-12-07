@@ -1,0 +1,9 @@
+# The provisioning portal is served over the Wi-Fi network backend: without
+# HQ_NET_WIFI it has no access point and no listener to serve.
+#
+# expect: CONFIG_HQ_WIFI_PROVISIONING=y
+# expect: CONFIG_HQ_NET_WIFI=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_NET_WIFI is not set
+CONFIG_HQ_WIFI_PROVISIONING=y

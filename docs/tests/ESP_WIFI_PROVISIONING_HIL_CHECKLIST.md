@@ -95,9 +95,9 @@ If the actual result differs from the **Expected result**:
 |-----------|-----------------|
 | AP SSID | `DEMO_AP_NAME` — `Bimbrownik` (set at runtime by the demo example via `wifi_mgmt_set_ap_credentials()` before start; a product MUST set its own identity — see `wifi_managment.h`) |
 | AP / gateway IP | `10.10.0.1` |
-| HTTP portal | `http://0.0.0.0:80` (`CONFIG_WIFI_HTTP_PROVISIONING_HTTP_URL`) |
-| Captive DNS | `udp://0.0.0.0:53` (`CONFIG_WIFI_HTTP_PROVISIONING_DNS_URL`) |
-| Success grace period | `CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS` = `30000` ms (30 s) |
+| HTTP portal | `http://0.0.0.0:80` (`CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`) |
+| Captive DNS | `udp://0.0.0.0:53` (`CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`) |
+| Success grace period | `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS` = `30000` ms (30 s) |
 | Wildcard DNS answer | any `A` query answered with `10.10.0.1`, TTL 60 s |
 | REST API | `GET /api/v1/wifi/status`, `POST /api/v1/wifi/scans`, `GET /api/v1/wifi/networks`, `POST /api/v1/wifi/credentials`, `DELETE /api/v1/wifi/connection` |
 
@@ -318,7 +318,7 @@ disconnect using the portal's disconnect action or
 **Step 9.1 — Portal remains up for the grace period**
 
 - **Action:** After a successful credential submit (step 8.2) and **before**
-  the 30 s `CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS` elapses, from a
+  the 30 s `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS` elapses, from a
   client still on the AP: re-open `http://10.10.0.1/`, run a DNS query
   (`nslookup foo.local 10.10.0.1`), and confirm the AP `Bimbrownik` is still
   visible.

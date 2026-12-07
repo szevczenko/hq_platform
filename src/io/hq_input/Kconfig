@@ -1,0 +1,11 @@
+menu "Input"
+
+config HQ_INPUT
+  bool "Input services"
+  default y
+  depends on HQ_HAL
+  help
+    Build button and factory-reset input services. The input layer sits on
+    top of the HAL and is only available when the HAL is enabled.
+
+endmenu

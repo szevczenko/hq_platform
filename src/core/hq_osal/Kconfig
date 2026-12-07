@@ -1,0 +1,29 @@
+menu "OSAL"
+
+config HQ_OSAL
+  bool "OSAL (operating system abstraction layer)"
+  default y
+  help
+    Build the OS abstraction layer: tasks, timers, mutexes, logging,
+    filesystem mounting and OTA slot handling.
+
+    OSAL is the foundational component of hq_platform; all higher layers
+    depend on it. It has no connectivity dependency: the HTTP OTA transport
+    (which needs Mongoose) is the hq_ota_http component, and OSAL keeps the
+    OTA slot API, the image write path, rollback and boot confirmation.
+
+if HQ_OSAL
+
+config OSAL_LOG_LEVEL
+  int "OSAL log level"
+  default 3
+  range 0 3
+  help
+    0 = DEBUG
+    1 = INFO
+    2 = WARNING
+    3 = ERROR
+
+endif
+
+endmenu

@@ -1,0 +1,11 @@
+menu "HAL"
+
+config HQ_HAL
+  bool "HAL (hardware abstraction layer)"
+  default y
+  help
+    Build the hardware abstraction layer: GPIO and PWM backends for the
+    selected target platform. The HAL has no dependencies on higher
+    hq_platform layers.
+
+endmenu

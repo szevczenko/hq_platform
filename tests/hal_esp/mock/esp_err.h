@@ -1,5 +1,5 @@
 /*
- * Test double for ESP-IDF esp_err.h (TASK-009)
+ * Test double for ESP-IDF esp_err.h
  *
  * Minimal host-side mock of the ESP-IDF error type and the error codes used
  * by the LEDC/GPIO API surface modeled by the driver test double.

@@ -1,0 +1,11 @@
+menu "Storage"
+
+config HQ_STORAGE
+  bool "Storage services"
+  default y
+  depends on HQ_OSAL
+  help
+    Build the storage service layer on top of OSAL (configuration files,
+    device state persistence). Storage requires OSAL.
+
+endmenu

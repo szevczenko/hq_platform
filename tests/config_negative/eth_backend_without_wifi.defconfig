@@ -1,0 +1,11 @@
+# The Ethernet backend is an ESP-IDF platform backend (HQ_NET_ETH depends on
+# HQ_PLATFORM_ESP), so an Ethernet-only network request on a POSIX profile is
+# rejected at configure time instead of building a transport the platform
+# cannot provide.
+#
+# expect: CONFIG_HQ_NET_ETH
+# expect: CONFIG_HQ_PLATFORM_ESP
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_WIFI is not set
+CONFIG_HQ_NET_ETH=y

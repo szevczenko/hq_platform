@@ -5,7 +5,6 @@
 #include "hq_json_doc.h"
 #include "osal_file_mock.h"
 #include "osal_test_support.h"
-#include "tb_identity.h"
 
 static uint32_t s_state_now_ms;
 static int s_state_callback_order[32];
@@ -75,7 +74,6 @@ static hq_app_state_config_t state_test_config(void)
 void setUp(void)
 {
     osal_file_mock_reset();
-    tb_identity_clear();
     osal_test_log_reset();
     s_state_now_ms = 0u;
     s_state_callback_count = 0;
@@ -89,7 +87,6 @@ void tearDown(void)
         hq_app_state_deinit();
         s_state_initialized = false;
     }
-    tb_identity_clear();
 }
 
 static void test_app_state_callbacks_are_synchronous_and_ordered(void)
@@ -160,22 +157,54 @@ static void test_strict_json_rejects_duplicate_and_nul_escape(void)
                              NULL, NULL));
 }
 
-static void test_device_info_uses_caller_path_and_strict_schema(void)
+static void test_device_info_valid_file_is_loaded(void)
 {
-    const char doc[] = "{\"schema_version\":1,\"product\":\"lamp\","
+    const char doc[] = "{\"schema_version\":2,\"product\":\"lamp\","
         "\"hardware_revision\":\"r2\",\"serial\":\"s-01\","
-        "\"thingsboard_name\":\"device-01\"}";
+        "\"integration_id\":\"device-01\"}";
     hq_device_info_t info;
     TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/device.json", doc));
     TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_OK,
         hq_device_info_load("/custom/device.json", &info));
+    TEST_ASSERT_EQUAL_UINT32(HQ_DEVICE_INFO_SCHEMA_VERSION,
+                             info.schema_version);
     TEST_ASSERT_EQUAL_STRING("lamp", info.product);
+    TEST_ASSERT_EQUAL_STRING("r2", info.hardware_revision);
     TEST_ASSERT_EQUAL_STRING("s-01", info.serial);
+    TEST_ASSERT_EQUAL_STRING("device-01", info.integration_id);
+}
 
-    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/bad.json",
-        "{\"schema_version\":1,\"product\":\"lamp\","
+static void test_device_info_rejects_old_schema(void)
+{
+    /* Version 1 is rejected before the member set is inspected, so the
+     * fixture only needs to carry the old version number. */
+    const char old_doc[] = "{\"schema_version\":1,\"product\":\"lamp\","
         "\"hardware_revision\":\"r2\",\"serial\":\"s-01\","
-        "\"thingsboard_name\":\"device-01\",\"extra\":true}"));
+        "\"integration_id\":\"device-01\"}";
+    hq_device_info_t info;
+    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/old.json", old_doc));
+    TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_ERR_UNSUPPORTED,
+        hq_device_info_load("/custom/old.json", &info));
+}
+
+static void test_device_info_rejects_missing_field(void)
+{
+    const char missing_doc[] = "{\"schema_version\":2,\"product\":\"lamp\","
+        "\"hardware_revision\":\"r2\",\"serial\":\"s-01\"}";
+    hq_device_info_t info;
+    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/missing.json",
+                                             missing_doc));
+    TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_ERR_MALFORMED,
+        hq_device_info_load("/custom/missing.json", &info));
+}
+
+static void test_device_info_rejects_unknown_member(void)
+{
+    const char doc[] = "{\"schema_version\":2,\"product\":\"lamp\","
+        "\"hardware_revision\":\"r2\",\"serial\":\"s-01\","
+        "\"integration_id\":\"device-01\",\"extra\":true}";
+    hq_device_info_t info;
+    TEST_ASSERT_TRUE(osal_file_mock_add_file("/custom/bad.json", doc));
     TEST_ASSERT_EQUAL_INT(HQ_JSON_DOC_ERR_MALFORMED,
         hq_device_info_load("/custom/bad.json", &info));
 }
@@ -193,41 +222,15 @@ static void test_manufacturing_state_is_reported_without_policy_action(void)
     TEST_ASSERT_FALSE(hq_device_info_is_provisioned(&manufacturing));
 }
 
-static void test_tb_identity_loads_and_zeroizes_on_clear(void)
-{
-    const char doc[] = "{\"schema_version\":1,\"client_id\":\"lamp-01\","
-                       "\"access_token\":\"credential-value\"}";
-    TEST_ASSERT_TRUE(osal_file_mock_add_file("/tenant/identity.json", doc));
-    TEST_ASSERT_EQUAL_INT(TB_IDENTITY_OK,
-        tb_identity_load("/tenant/identity.json"));
-    TEST_ASSERT_TRUE(tb_identity_is_loaded());
-    const tb_identity_credentials_t *credentials = tb_identity_get();
-    TEST_ASSERT_NOT_NULL(credentials);
-    TEST_ASSERT_EQUAL_STRING("lamp-01", credentials->client_id);
-    TEST_ASSERT_EQUAL_STRING("credential-value", credentials->access_token);
-    tb_identity_clear();
-    TEST_ASSERT_FALSE(tb_identity_is_loaded());
-    TEST_ASSERT_NULL(tb_identity_get());
-}
-
-static void test_tb_identity_rejects_duplicate_members(void)
-{
-    const char doc[] = "{\"schema_version\":1,\"client_id\":\"lamp-01\","
-        "\"access_token\":\"first\",\"access_token\":\"second\"}";
-    TEST_ASSERT_TRUE(osal_file_mock_add_file("/tenant/identity.json", doc));
-    TEST_ASSERT_EQUAL_INT(TB_IDENTITY_ERR_MALFORMED,
-        tb_identity_load("/tenant/identity.json"));
-    TEST_ASSERT_FALSE(tb_identity_is_loaded());
-}
-
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_strict_json_rejects_duplicate_and_nul_escape);
-    RUN_TEST(test_device_info_uses_caller_path_and_strict_schema);
+    RUN_TEST(test_device_info_valid_file_is_loaded);
+    RUN_TEST(test_device_info_rejects_old_schema);
+    RUN_TEST(test_device_info_rejects_missing_field);
+    RUN_TEST(test_device_info_rejects_unknown_member);
     RUN_TEST(test_manufacturing_state_is_reported_without_policy_action);
-    RUN_TEST(test_tb_identity_loads_and_zeroizes_on_clear);
-    RUN_TEST(test_tb_identity_rejects_duplicate_members);
     RUN_TEST(test_app_state_callbacks_are_synchronous_and_ordered);
     RUN_TEST(test_app_state_retry_returns_to_failed_stage_after_backoff);
     return UNITY_END();

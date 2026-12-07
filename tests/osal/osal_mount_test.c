@@ -129,7 +129,7 @@ static void test_chkfs_not_implemented(void)
     TEST_ASSERT_EQUAL_INT32(OSAL_ERR_NOT_IMPLEMENTED, rc);
 }
 
-/* TASK-118: a mount failure on a corrupt/absent filesystem must be reported
+/* A mount failure on a corrupt/absent filesystem must be reported
  * as an error and must never reformat or erase the partition.  Formatting
  * stays reserved for the explicit entry points (osal_mkfs()/osal_rmfs()).
  *
@@ -154,7 +154,7 @@ static void test_mount_failure_preserves_contents(void)
     osal_file_id_t fd = osal_open_create("/mount_noformat_marker.bin",
         OSAL_FILE_FLAG_CREATE | OSAL_FILE_FLAG_TRUNCATE, OSAL_READ_WRITE);
     TEST_ASSERT_GREATER_THAN(-1, (int32_t)fd);
-    const char marker[] = "TASK-118 marker";
+    const char marker[] = "mount-failure marker";
     TEST_ASSERT_EQUAL_INT32((int32_t)sizeof(marker),
                             osal_write(fd, marker, sizeof(marker)));
     TEST_ASSERT_EQUAL_INT32(OSAL_SUCCESS, osal_close(fd));
@@ -227,7 +227,7 @@ static void test_mount_failure_preserves_contents(void)
 #endif
 }
 
-/* TASK-118: the explicit format entry points must keep working after the
+/* The explicit format entry points must keep working after the
  * no-format-on-mount-failure change (ESP-IDF 5.x register-format-unregister
  * trick retained in the backend). */
 static void test_explicit_format_paths_still_work(void)

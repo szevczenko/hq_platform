@@ -1,0 +1,17 @@
+# ESP-IDF SDK defaults for the smart_home_button example.
+#
+# A custom partition table with two OTA application slots and the littlefs
+# "storage" partition that backs the saved Wi-Fi credentials. Bootloader
+# rollback is enabled: the first boot of a freshly updated image is pending
+# confirmation, and the example confirms it only after the application state
+# machine reaches ONLINE (see smart_home_button.c). A crash or a failed
+# confirmation before that point rolls the bootloader back to the previous
+# image. The hq_platform compile-time configuration is provided by
+# defconfig/smart_home_wifi.defconfig via the project CMakeLists.txt; the
+# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE line below is the ESP-IDF setting that
+# makes the rollback flag in the profile effective.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

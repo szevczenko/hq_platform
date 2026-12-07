@@ -1,0 +1,19 @@
+menu "Integration interface"
+
+# The interface is a contract, not a feature: it is a header-only component
+# (hq_integration.h) implemented by whichever integration the profile selects
+# with the HQ_INTEGRATION choice. It therefore has no prompt and no
+# dependencies - a profile with HQ_INTEGRATION_NONE still ships the header, it
+# simply contains no implementation and never calls the API.
+config HQ_INTEGRATION_API
+  bool
+  default y
+  help
+    Publish the broker-facing integration interface (hq_integration.h, header
+    only): init, publish_state, on_command and status. The selected
+    integration component implements the interface; the header adds no code
+    to the image. See src/integrations/hq_integration/include/hq_integration.h
+    for the documented contract and for the mapping onto ThingsBoard, Home
+    Assistant and Node-RED.
+
+endmenu

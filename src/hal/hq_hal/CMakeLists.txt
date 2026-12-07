@@ -1,13 +1,62 @@
-# src/hal/hq_hal/CMakeLists.txt — thin ESP-IDF component entry point (TASK-005)
+# src/hal/hq_hal/CMakeLists.txt — HAL build description (host and ESP-IDF)
 #
-# ESP-IDF derives an external component's name from the basename of its
-# component directory.  This directory is intentionally named `hq_hal`: the
-# parent `src/hal` directory must not be registered directly through
-# EXTRA_COMPONENT_DIRS because that would override the framework `hal`
-# component shipped with ESP-IDF and break its internals.
+# Collision-free naming: ESP-IDF derives an external component's name from the
+# basename of its component directory.  The HAL therefore lives in
+# src/hal/hq_hal/, whose basename supplies the collision-free component name
+# `hq_hal`; a directory named `hal` would override the framework `hal`
+# component shipped with ESP-IDF.  This file is the single source of truth:
+# one source list, one include list and exactly one registration call.
 #
-# All build logic lives in the shared parent build description
-# (../CMakeLists.txt); this file only delegates to it, so source lists,
-# include lists and the single idf_component_register() call are never
-# duplicated between the two files.
-include(${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt)
+# Platform branches:
+#   - host/POSIX branch: `hq_hal` is a STATIC library that compiles exactly
+#     the POSIX GPIO and PWM backend sources (src/hal/hq_hal/posix/*.c) and exports
+#     src/hal/hq_hal/include publicly.  The POSIX backend directory is exposed only
+#     privately (it contains the host/test-only inspection header
+#     hal_posix_inspect.h, which must never become part of the public
+#     interface); tests reach it directly through their own include path.
+#   - ESP-IDF branch: `hq_hal` component compiling the ESP-IDF GPIO backend
+#     (src/hal/hq_hal/esp/hal_gpio_esp.c) and the ESP-IDF PWM backend
+#     (src/hal/hq_hal/esp/hal_pwm_esp.c), and exporting src/hal/hq_hal/include
+#     publicly.  It intentionally does not reference any POSIX source or
+#     header; the ESP-IDF `driver` dependency (GPIO and LEDC) is an
+#     implementation-private dependency.
+# Only the public include directory is ever exposed publicly, so host builds
+# never parse ESP-IDF headers and the ESP-IDF public interface never exposes
+# POSIX implementation headers.
+
+set(HAL_PUBLIC_INCLUDES
+  ${CMAKE_CURRENT_LIST_DIR}/include
+)
+
+if(ESP_PLATFORM)
+  # ESP-IDF branch.  The component name comes from the hq_hal/ directory
+  # basename.  The component compiles exactly the ESP-IDF
+  # GPIO backend (src/hal/hq_hal/esp/hal_gpio_esp.c) and the ESP-IDF PWM backend
+  # (src/hal/hq_hal/esp/hal_pwm_esp.c) and exports only the public
+  # include directory; it never compiles any POSIX source.  The dependency
+  # on the ESP-IDF `driver` component (GPIO + LEDC) is implementation-private
+  # (PRIV_REQUIRES): it is required to compile the backend sources but must
+  # never leak into the public interface, which stays pure C99.
+  idf_component_register(
+    SRCS
+      ${CMAKE_CURRENT_LIST_DIR}/esp/hal_gpio_esp.c
+      ${CMAKE_CURRENT_LIST_DIR}/esp/hal_pwm_esp.c
+    INCLUDE_DIRS ${HAL_PUBLIC_INCLUDES}
+    PRIV_REQUIRES driver
+  )
+else()
+  # Host/POSIX branch.  `hq_hal` is a STATIC library that compiles exactly the
+  # POSIX GPIO and PWM backend sources (no other HAL source is included) and
+  # exports only the public include directory.  The POSIX backend directory is
+  # kept PRIVATE: it provides the host/test-only inspection header
+  # (hal_posix_inspect.h) used by the backend sources and by unit tests, and
+  # must not leak into the public interface.
+  add_library(hq_hal STATIC
+    ${CMAKE_CURRENT_LIST_DIR}/posix/hal_gpio_posix.c
+    ${CMAKE_CURRENT_LIST_DIR}/posix/hal_pwm_posix.c
+  )
+  target_include_directories(hq_hal
+    PUBLIC ${HAL_PUBLIC_INCLUDES}
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/posix
+  )
+endif()

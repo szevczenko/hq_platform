@@ -1,0 +1,82 @@
+menu "MQTT client"
+
+# The MQTT client is transport-agnostic: mqtt_app/mqtt_config expose the
+# messaging API and the broker configuration, while the network transport is
+# provided by a backend selected here. Exactly one backend is compiled into
+# the image; adding a backend means adding a choice member and the matching
+# directory under src/connectivity/hq_mqtt/backends/.
+choice HQ_MQTT_BACKEND
+  prompt "MQTT transport backend"
+  default HQ_MQTT_BACKEND_MONGOOSE
+  help
+    Transport backend the MQTT client is built on.
+
+config HQ_MQTT_BACKEND_MONGOOSE
+  bool "Mongoose"
+  depends on HQ_MONGOOSE
+  help
+    Use the Mongoose MQTT client as the transport backend. The backend is the
+    only part of the MQTT component that sees mongoose.h; the public hq_mqtt
+    API stays independent of it.
+
+endchoice
+
+config HQ_MQTT
+  bool "MQTT client"
+  default y
+  depends on HQ_OSAL
+  depends on HQ_NET
+  depends on HQ_MQTT_BACKEND_MONGOOSE
+  help
+    Build the MQTT client and its broker configuration support. The public
+    API (mqtt_app.h, mqtt_config.h) is independent of the transport backend;
+    the backend is selected with HQ_MQTT_BACKEND and requires the network
+    service (HQ_NET) to reach the broker.
+
+if HQ_MQTT
+
+config MQTT_DEFAULT_ADDRESS
+  string "MQTT default broker address"
+  default "mqtt://192.168.1.169:1883"
+  help
+    Default broker URL used when mqtt.json is not present.
+
+config MQTT_DEFAULT_SSL
+  bool "MQTT default SSL enabled"
+  default n
+  help
+    Default SSL mode used when mqtt.json is not present.
+
+config MQTT_DEFAULT_TOPIC_PREFIX
+  string "MQTT default topic prefix"
+  default "/config/"
+  help
+    Default MQTT topic prefix used when mqtt.json is not present.
+
+config MQTT_DEFAULT_POST_TOPIC
+  string "MQTT default post-data topic"
+  default "/post_data/"
+  help
+    Default post-data topic used when mqtt.json is not present.
+
+config MQTT_DEFAULT_USERNAME
+  string "MQTT default username"
+  default ""
+  help
+    Default MQTT username used when mqtt.json is not present.
+
+config MQTT_DEFAULT_PASSWORD
+  string "MQTT default password"
+  default ""
+  help
+    Default MQTT password used when mqtt.json is not present.
+
+config MQTT_DEFAULT_CLIENT_ID
+  string "MQTT default client ID"
+  default "hq_"
+  help
+    Default MQTT client ID used when mqtt.json is not present.
+
+endif
+
+endmenu

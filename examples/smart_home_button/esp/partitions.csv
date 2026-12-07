@@ -1,0 +1,13 @@
+# Partition table for the smart_home_button example.
+#
+# Two OTA application slots make the enabled bootloader rollback meaningful: a
+# freshly updated image boots as pending-verify and is rolled back unless the
+# application reaches ONLINE and confirms it. The littlefs "storage" partition
+# holds the saved Wi-Fi credentials written by the provisioning portal.
+# Name,      Type, SubType,   Offset,   Size,    Flags
+nvs,         data, nvs,       0x9000,   0x4000,
+phy_init,    data, phy,       0xd000,   0x1000,
+factory,     app,  factory,   0x10000,  1216K,
+ota_0,       app,  ota_0,     ,         1216K,
+ota_1,       app,  ota_1,     ,         1216K,
+storage,     data, littlefs,  ,         256K,

@@ -1,0 +1,10 @@
+# The exclusivity of HQ_INTEGRATION does not depend on which options are
+# requested: Home Assistant and Node-RED are equally exclusive.
+#
+# expect: HQ_INTEGRATION
+# expect: CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y
+# expect: CONFIG_HQ_INTEGRATION_NODERED=y
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y
+CONFIG_HQ_INTEGRATION_NODERED=y

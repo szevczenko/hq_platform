@@ -2,10 +2,56 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
-  # TASK-143: optional focused sanitizer build for the race regression
+  # ---- hq_safety domain logic tests ----
+  # The component is pure logic: the tests inject a fake clock and a fake
+  # manual-mode store, so timeout, heartbeat refresh, manual mode, restart
+  # restore and 32-bit wrap-around are verified without real time.
+  if(CONFIG_HQ_SAFETY)
+    add_executable(hq_safety_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_safety/hq_safety_test.c
+    )
+
+    target_compile_options(hq_safety_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_safety_tests
+      hq_safety
+      unity
+    )
+
+    add_test(NAME hq_safety_tests COMMAND hq_safety_tests)
+    set_tests_properties(hq_safety_tests PROPERTIES LABELS "unit;domain;safety")
+
+    message(STATUS "Tests: Building hq_safety domain test application (hq_safety_tests)")
+  endif()
+
+  # ---- hq_puzzle domain logic tests ----
+  # The component is pure logic as well: the tests drive the vtable with a
+  # recording ops table, the persistent configuration with an in-memory store
+  # and the sample puzzle with a scripted digital input, so the state machine
+  # (allowed and disallowed transitions), the compile-time puzzle list and the
+  # startup configuration loading are verified without I/O and without time.
+  if(CONFIG_HQ_PUZZLE)
+    add_executable(hq_puzzle_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_puzzle/hq_puzzle_test.c
+    )
+
+    target_compile_options(hq_puzzle_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_puzzle_tests
+      hq_puzzle
+      unity
+    )
+
+    add_test(NAME hq_puzzle_tests COMMAND hq_puzzle_tests)
+    set_tests_properties(hq_puzzle_tests PROPERTIES LABELS "unit;domain;puzzle")
+
+    message(STATUS "Tests: Building hq_puzzle domain test application (hq_puzzle_tests)")
+  endif()
+
+  # Optional focused sanitizer build for the race regression
   # executable.  Accepted values: ""/none (default), "address" (ASan + UBSan),
   # "thread" (clang TSan data-race detector where supported).
-  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for TASK-143 race tests: none|address|thread")
+  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for race tests: none|address|thread")
 
   # Optional directory containing the sanitizer runtime shared libraries that
   # belongs with the active toolchain (libasan.so, libubsan.so, libtsan.so and
@@ -20,9 +66,9 @@ if(NOT ESP_PLATFORM)
   set(HQ_SANITIZE_RUNTIME_DIR "" CACHE STRING
       "Optional dir with sanitizer runtime libs (libasan.so, libubsan.so, libtsan.so + SONAME links)")
 
-  # ---- HAL public API contract tests (TASK-004) ----
+  # ---- HAL public API contract tests ----
   # Header-only contract test.  The public HAL API is the normative contract
-  # for the GPIO/PWM backends (TASK-005..TASK-010), which do not exist yet,
+  # for the GPIO/PWM backends, which do not exist yet,
   # so this target compiles the public headers standalone on the host
   # (proving they are self-contained, valid C and free of target-specific
   # includes) and validates the documented portable types and constants.
@@ -31,7 +77,7 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(hal_api_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
   )
 
   target_compile_options(hal_api_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
@@ -45,12 +91,12 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL API contract test (hal_api_tests)")
 
-  # ---- HAL POSIX backend tests (TASK-005/TASK-006) ----
+  # ---- HAL POSIX backend tests ----
   # Exercises the real POSIX GPIO/PWM backends (src/hal/posix) against the
   # portable contract: argument/pin validation, the non-idempotent
   # init/write/read/deinit lifecycle, logical-value round trips for both
   # active polarities, and PWM duty-cycle range checks (including NaN/inf).
-  # TASK-006 turned hq_hal into the STATIC host library that compiles the
+  # hq_hal is the STATIC host library that compiles the
   # POSIX backend sources; linking it verifies that the host library is
   # discovered by the POSIX build, exports src/hal/include as its public
   # include directory, and provides the portable GPIO/PWM symbols.  The POSIX
@@ -61,8 +107,8 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(hal_posix_backend_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/posix
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -76,12 +122,12 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL POSIX backend test (hal_posix_backend_tests)")
 
-  # ---- HAL API contract host unit tests (TASK-007) ----
+  # ---- HAL API contract host unit tests ----
   # Host unit tests validating the portable HAL contract against the real
   # POSIX GPIO/PWM backends.  Like hal_posix_backend_tests they link the
   # static host library `hq_hal` and reach into the POSIX backend directory
   # for the host/test-only inspection helpers (hal_posix_inspect.h) so the
-  # raw electrical polarity behavior (TASK-004 truth table) can be asserted
+  # raw electrical polarity behavior (the truth table) can be asserted
   # directly.  They run entirely on the host and need neither ESP-IDF nor
   # physical ESP hardware.
   add_executable(test_hal
@@ -89,8 +135,8 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(test_hal
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/posix
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -106,10 +152,10 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL API contract host test (test_hal)")
 
-  # ---- HAL ESP PWM backend tests against an LEDC driver test double (TASK-009) ----
+  # ---- HAL ESP PWM backend tests against an LEDC driver test double ----
   # Compiles the real ESP-IDF PWM backend (src/hal/esp/hal_pwm_esp.c) on the
   # host against a test double of the legacy LEDC/GPIO driver surface
-  # (tests/hal_esp/mock + ledc_mock.c) so the runtime contract of TASK-009
+  # (tests/hal_esp/mock + ledc_mock.c) so the runtime contract of the backend
   # can be verified without ESP hardware.  The same test is built four
   # times with different simulated ESP-IDF versions (5.0, 5.1, 5.3 and 5.5),
   # proving that the version guards around
@@ -129,13 +175,13 @@ if(NOT ESP_PLATFORM)
     add_executable(${test_name}
       ${HAL_ESP_TEST_DIR}/hal_pwm_esp_test.c
       ${HAL_ESP_TEST_DIR}/ledc_mock.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/esp/hal_pwm_esp.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/esp/hal_pwm_esp.c
     )
 
     target_include_directories(${test_name}
       PRIVATE ${HAL_ESP_MOCK_DIR}
       PRIVATE ${HAL_ESP_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
@@ -163,17 +209,17 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(osal_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(osal_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   elseif(CONFIG_HQ_PLATFORM_ESP)
     target_include_directories(osal_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/esp
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp
     )
   endif()
 
@@ -190,9 +236,70 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building unified test application (osal_tests)")
 
+  # ---- HTTP OTA transport tests ----
+  # Built only when the optional hq_ota_http component is enabled (it requires
+  # both OSAL and Mongoose). Drives the real transport against a loopback HTTP
+  # server and the real OSAL POSIX OTA slot: checksum gating, size bounding,
+  # truncated transfers, HTTP error answers, refused connections and argument
+  # validation.
+  if(CONFIG_HQ_OTA_HTTP)
+    add_executable(hq_ota_http_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_ota_http/hq_ota_http_test.c
+    )
+
+    target_include_directories(hq_ota_http_tests
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    target_link_libraries(hq_ota_http_tests
+      hq_ota_http
+      hq_osal
+      hq_mongoose
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_ota_http_tests COMMAND hq_ota_http_tests)
+    set_tests_properties(hq_ota_http_tests PROPERTIES LABELS "unit;hq_ota_http")
+
+    message(STATUS "Tests: Building HTTP OTA transport test application (hq_ota_http_tests)")
+  endif()
+
+  # ---- Network service public API contract test ----
+  # Includes only hq_net.h, proving the generic service API needs no
+  # backend-specific header. The test follows the HQ_NET gate, so a no-network
+  # profile builds no network test binary.
+  if(CONFIG_HQ_NET)
+    add_executable(hq_net_api_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_net/hq_net_api_test.c
+    )
+
+    target_include_directories(hq_net_api_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_net/include
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    target_compile_options(hq_net_api_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_net_api_tests
+      hq_net
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_net_api_tests COMMAND hq_net_api_tests)
+    set_tests_properties(hq_net_api_tests PROPERTIES LABELS "unit;hq_net")
+
+    message(STATUS "Tests: Building network service API test (hq_net_api_tests)")
+  endif() # CONFIG_HQ_NET
+
   # ---- Wi-Fi tests (uses mock HAL instead of platform HAL) ----
+  # The Wi-Fi component is optional: its tests follow the same Kconfig gate as
+  # the component itself, so a configuration without HQ_WIFI builds no Wi-Fi
+  # test binary at all.
+  if(CONFIG_HQ_WIFI)
   set(WIFI_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi)
-  set(WIFI_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi)
+  set(WIFI_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi)
 
   add_executable(wifi_tests
     ${WIFI_TEST_DIR}/wifi_tests_runner.c
@@ -211,22 +318,22 @@ if(NOT ESP_PLATFORM)
   target_include_directories(wifi_tests
     PRIVATE ${WIFI_SRC_DIR}
     PRIVATE ${WIFI_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(wifi_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
   # WIFI_MGMT_TEST_OBSERVABILITY enables the test-only lifecycle snapshot API
-  # (TASK-135C) inside wifi_managment.c/h.  It is defined only for this test
+  # inside wifi_managment.c/h.  It is defined only for this test
   # target; production builds and the other Wi-Fi test targets never define it.
   #
-  # TASK-014: the platform ships no AP name/password default in a public
+  # The platform ships no AP name/password default in a public
   # header anymore; wifi_managment.c still honors WIFI_AP_NAME /
   # WIFI_AP_PASSWORD as build-time overrides so examples can keep a historical
   # compile-time identity.  Supplying the historical values here lets the host
@@ -268,7 +375,7 @@ if(NOT ESP_PLATFORM)
 
     target_include_directories(wifi_hal_posix_tests
       PRIVATE ${WIFI_SRC_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
@@ -285,19 +392,25 @@ if(NOT ESP_PLATFORM)
 
     message(STATUS "Tests: Building POSIX Wi-Fi HAL test application (wifi_hal_posix_tests)")
   endif()
+  endif() # CONFIG_HQ_WIFI
 
+  # ---- MQTT client tests (hq_mqtt) ----
+  # The MQTT client is an optional component: its tests follow the same Kconfig
+  # gate as the component itself, so a configuration without HQ_MQTT builds no
+  # MQTT test binary at all.
+  if(CONFIG_HQ_MQTT)
   add_executable(mqtt_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_config_test.c
   )
 
   target_include_directories(mqtt_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   target_link_libraries(mqtt_tests
-    hq_mongoose
+    hq_mqtt
     unity
     pthread
   )
@@ -306,24 +419,30 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(mqtt_tests PROPERTIES LABELS "unit;mqtt")
 
   message(STATUS "Tests: Building MQTT test application (mqtt_tests)")
+  endif() # CONFIG_HQ_MQTT
 
-  # ---- MQTT safety observer + configuration gate tests (TASK-121) ----
+  # ---- MQTT safety observer + configuration gate tests ----
   # Exercises the real mqtt_app transport against an in-process mongoose MQTT
   # broker: observer fan-out (safety + client callbacks both fire), the
   # configuration-owner validation gate (rejected apply-config leaves the
   # transport disconnected and never reconnects) and the skip-verify /
   # SSL-off / raw-cert refusal cases.  POSIX only; no external broker needed.
+  # The in-process broker is a Mongoose MQTT server, so these two harnesses
+  # additionally require the Mongoose component.
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
   add_executable(mqtt_safety_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_safety_gate_test.c
   )
 
   target_include_directories(mqtt_safety_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   target_link_libraries(mqtt_safety_tests
+    hq_mqtt
     hq_mongoose
     unity
     pthread
@@ -339,33 +458,40 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(mqtt_functional_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   target_link_libraries(mqtt_functional_tests
+    hq_mqtt
     hq_mongoose
     unity
     pthread
   )
 
   message(STATUS "Tests: Building MQTT functional test application (mqtt_functional_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Mongoose process poll-thread invocation tests ----
+  # Mongoose is an optional component: its tests follow the same Kconfig gate
+  # as the component itself, so a configuration without HQ_MONGOOSE builds no
+  # Mongoose test binary at all.
+  if(CONFIG_HQ_MONGOOSE)
   add_executable(mongoose_process_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mongoose/mongoose_process_test.c
   )
 
   target_include_directories(mongoose_process_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(mongoose_process_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
@@ -379,19 +505,20 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(mongoose_process_tests PROPERTIES LABELS "unit;mongoose")
 
   message(STATUS "Tests: Building Mongoose process test application (mongoose_process_tests)")
+  endif() # CONFIG_HQ_MONGOOSE
 
   # ---- Captive DNS server tests (codec + UDP service) ----
   # The captive DNS responder is part of the Wi-Fi HTTP provisioning feature
   # and is compiled into the Mongoose library only when provisioning is
   # enabled, so its tests follow the same gate.
-  if(CONFIG_WIFI_HTTP_PROVISIONING)
+  if(CONFIG_HQ_WIFI_PROVISIONING)
   add_executable(captive_dns_server_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mongoose/captive_dns_server_test.c
   )
 
   target_include_directories(captive_dns_server_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -412,14 +539,14 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(captive_dns_server_lifecycle_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(captive_dns_server_lifecycle_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
@@ -440,14 +567,14 @@ if(NOT ESP_PLATFORM)
   )
 
   target_include_directories(captive_dns_server_loopback_tests
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(captive_dns_server_loopback_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
@@ -461,18 +588,18 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(captive_dns_server_loopback_tests PROPERTIES LABELS "unit;mongoose")
 
   message(STATUS "Tests: Building captive DNS server loopback test application (captive_dns_server_loopback_tests)")
-  endif() # CONFIG_WIFI_HTTP_PROVISIONING (captive DNS tests)
+  endif() # CONFIG_HQ_WIFI_PROVISIONING (captive DNS tests)
 
   # Shared paths for the Wi-Fi HTTP provisioning test targets.
   set(WIFI_PROVISIONING_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wifi_provisioning)
-  set(WIFI_PROVISIONING_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning)
+  set(WIFI_PROVISIONING_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning)
 
   # ---- Wi-Fi HTTP provisioning application lifecycle tests ----
   # Only built when the optional provisioning component is enabled.
-  # TASK-142: each integration-style target compiles the shared test fixture
+  # Each integration-style target compiles the shared test fixture
   # so it installs its own unique temporary littlefs image and tears down in
   # reverse ownership order (provisioning -> Wi-Fi -> Mongoose -> filesystem).
-  if(CONFIG_WIFI_HTTP_PROVISIONING)
+  if(CONFIG_HQ_WIFI_PROVISIONING)
     add_executable(wifi_http_provisioning_tests
       ${WIFI_PROVISIONING_TEST_DIR}/wifi_http_provisioning_test.c
       ${WIFI_PROVISIONING_TEST_DIR}/wifi_provisioning_test_fixture.c
@@ -480,16 +607,16 @@ if(NOT ESP_PLATFORM)
 
     target_include_directories(wifi_http_provisioning_tests
       PRIVATE ${WIFI_PROVISIONING_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -531,17 +658,17 @@ if(NOT ESP_PLATFORM)
 
     target_include_directories(wifi_http_provisioning_lifecycle_tests
       PRIVATE ${WIFI_PROVISIONING_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi/platforms/posix
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi/platforms/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_lifecycle_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -571,23 +698,23 @@ if(NOT ESP_PLATFORM)
     # is linked here (that would pull in the real driver).
     add_executable(wifi_http_provisioning_subscription_tests
       ${CMAKE_CURRENT_SOURCE_DIR}/wifi_provisioning/wifi_http_provisioning_subscription_test.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning/wifi_http_provisioning.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning/wifi_provisioning.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning/wifi_provisioning_controller.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning/wifi_http_provisioning.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning/wifi_provisioning.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning/wifi_provisioning_controller.c
     )
 
     target_include_directories(wifi_http_provisioning_subscription_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/wifi_provisioning
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_wifi_provisioning
       PRIVATE ${WIFI_SRC_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_subscription_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -627,15 +754,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_status_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -679,15 +806,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_scan_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -731,15 +858,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_credentials_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -784,15 +911,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_disconnect_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -835,15 +962,15 @@ if(NOT ESP_PLATFORM)
       PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
       PRIVATE ${WIFI_SRC_DIR}
       PRIVATE ${WIFI_TEST_DIR}
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
       PRIVATE ${HQ_CONFIG_DIR}
       PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     )
 
     if(CONFIG_HQ_PLATFORM_POSIX)
       target_include_directories(wifi_http_provisioning_captive_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
     endif()
 
@@ -866,12 +993,12 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building Wi-Fi HTTP provisioning captive routing test application (wifi_http_provisioning_captive_tests)")
 
     # ---- Wi-Fi provisioning automatic fallback controller tests ----
-    # Built only when CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK is enabled
+    # Built only when CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK is enabled
     # (the controller source is compiled exclusively under that guard).
     # The controller is linked against lightweight mocks of the Wi-Fi
     # management and provisioning lifecycle APIs so the policy can be driven
     # deterministically by injecting typed events.
-    if(CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK)
+    if(CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK)
       add_executable(wifi_provisioning_controller_tests
         ${WIFI_PROVISIONING_TEST_DIR}/wifi_provisioning_controller_test.c
         ${WIFI_PROVISIONING_SRC_DIR}/wifi_provisioning_controller.c
@@ -880,13 +1007,13 @@ if(NOT ESP_PLATFORM)
       target_include_directories(wifi_provisioning_controller_tests
         PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
         PRIVATE ${WIFI_SRC_DIR}
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
         PRIVATE ${HQ_CONFIG_DIR}
       )
 
       if(CONFIG_HQ_PLATFORM_POSIX)
         target_include_directories(wifi_provisioning_controller_tests
-          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
         )
       endif()
 
@@ -901,7 +1028,7 @@ if(NOT ESP_PLATFORM)
       message(STATUS "Tests: Building Wi-Fi provisioning controller test application (wifi_provisioning_controller_tests)")
 
       # ---- Wi-Fi provisioning automatic fallback end-to-end flow tests ----
-      # TASK-131: drives the complete provisioning flow in the documented
+      # Drives the complete provisioning flow in the documented
       # ownership order (OSAL -> Mongoose -> Wi-Fi management -> provisioning)
       # against the real provisioning application, the real Wi-Fi management
       # layer and the mock Wi-Fi HAL. Covers the host-side behaviors required
@@ -923,15 +1050,15 @@ if(NOT ESP_PLATFORM)
         PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
         PRIVATE ${WIFI_SRC_DIR}
         PRIVATE ${WIFI_TEST_DIR}
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
         PRIVATE ${HQ_CONFIG_DIR}
         PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
       )
 
       if(CONFIG_HQ_PLATFORM_POSIX)
         target_include_directories(wifi_provisioning_fallback_flow_tests
-          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
         )
       endif()
 
@@ -951,7 +1078,7 @@ if(NOT ESP_PLATFORM)
       set_tests_properties(wifi_provisioning_fallback_flow_tests PROPERTIES LABELS "unit;wifi_provisioning")
 
       message(STATUS "Tests: Building Wi-Fi provisioning fallback flow test application (wifi_provisioning_fallback_flow_tests)")
-# ---- Wi-Fi provisioning deterministic race regression tests (TASK-143) ----
+# ---- Wi-Fi provisioning deterministic race regression tests ----
       # Barrier-driven reproduction of the former pre-fix ordering races: delayed
       # HAL init (early GOT_IP must be dropped until readiness), concurrent
       # Mongoose invocations, grace expiry racing a disconnect + controller
@@ -971,15 +1098,15 @@ if(NOT ESP_PLATFORM)
         PRIVATE ${WIFI_PROVISIONING_SRC_DIR}
         PRIVATE ${WIFI_SRC_DIR}
         PRIVATE ${WIFI_TEST_DIR}
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
         PRIVATE ${HQ_CONFIG_DIR}
         PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
       )
 
       if(CONFIG_HQ_PLATFORM_POSIX)
         target_include_directories(wifi_provisioning_race_tests
-          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+          PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
         )
       endif()
 
@@ -995,7 +1122,7 @@ if(NOT ESP_PLATFORM)
         PRIVATE WIFI_PROVISIONING_TEST_OBSERVABILITY=1
       )
 
-      # Optional focused sanitizer build (TASK-143).  HQ_SANITIZE=none is the
+      # Optional focused sanitizer build.  HQ_SANITIZE=none is the
       # default and adds no flags.  "address" enables AddressSanitizer +
       # UndefinedBehaviorSanitizer (GCC/clang); "thread" enables the clang-only
       # ThreadSanitizer data-race detector where the compiler supports it.
@@ -1028,8 +1155,53 @@ if(NOT ESP_PLATFORM)
   endif()
 
   # ---- ThingsBoard client tests (uses mock MQTT) ----
+  # The ThingsBoard integration is an optional component (CONFIG_HQ_THINGSBOARD).
+  # Its test targets compile the component sources directly, so they follow the
+  # same Kconfig gate: a configuration that disables the component builds no
+  # ThingsBoard test binary at all.
+  if(CONFIG_HQ_THINGSBOARD)
   set(TB_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard)
-  set(TB_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/thingsboard)
+  set(TB_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_thingsboard)
+
+  # ---- ThingsBoard identity store tests ----
+  # The identity store belongs to the integration component; its tests live
+  # in tests/thingsboard so no tb_* header is included outside it. The suite
+  # compiles the identity store and its JSON document helper directly against
+  # the in-memory OSAL file double.
+  add_executable(tb_identity_tests
+    ${TB_TEST_DIR}/tb_identity_tests.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/app_services/osal_file_mock.c
+    ${TB_SRC_DIR}/tb_identity.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_app_services/hq_json_doc.c
+    ${HQ_CJSON_SOURCES}
+  )
+
+  target_include_directories(tb_identity_tests
+    PRIVATE ${TB_SRC_DIR}/include
+    PRIVATE ${TB_TEST_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app_services
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_app_services/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+    PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+    PRIVATE ${HQ_CONFIG_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unity/src
+  )
+
+  target_compile_definitions(tb_identity_tests PRIVATE CONFIG_HQ_PLATFORM_POSIX)
+  target_compile_options(tb_identity_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+  set_source_files_properties(${HQ_CJSON_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-w")
+
+  target_link_libraries(tb_identity_tests
+    unity
+    pthread
+  )
+
+  add_test(NAME tb_identity_tests COMMAND tb_identity_tests)
+  set_tests_properties(tb_identity_tests PROPERTIES LABELS "unit;thingsboard")
+
+  message(STATUS "Tests: Building ThingsBoard identity test application (tb_identity_tests)")
 
   add_executable(tb_tests
     ${TB_TEST_DIR}/tb_tests.c
@@ -1040,6 +1212,7 @@ if(NOT ESP_PLATFORM)
     ${TB_TEST_DIR}/tb_tests_provision_claim_fwu.c
     ${TB_TEST_DIR}/tb_tests_enrollment.c
     ${TB_TEST_DIR}/tb_tests_state_sync.c
+    ${TB_TEST_DIR}/tb_tests_integration.c
     ${TB_TEST_DIR}/mqtt_app_mock.c
     # ThingsBoard module sources (linked against mock, not real mqtt_app)
     ${TB_SRC_DIR}/tb_client.c
@@ -1051,20 +1224,22 @@ if(NOT ESP_PLATFORM)
     ${TB_SRC_DIR}/tb_enrollment.c
     ${TB_SRC_DIR}/tb_claim.c
     ${TB_SRC_DIR}/tb_firmware_update.c
+    ${TB_SRC_DIR}/tb_integration.c
   )
 
   target_include_directories(tb_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(tb_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
@@ -1095,20 +1270,22 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_reconnect_integration_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(tb_reconnect_integration_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
   target_link_libraries(tb_reconnect_integration_tests
     hq_osal
+    hq_mqtt
     hq_mongoose
     hq_cjson
     unity
@@ -1132,20 +1309,22 @@ if(NOT ESP_PLATFORM)
   target_include_directories(tb_tls_integration_tests
     PRIVATE ${TB_SRC_DIR}/include
     PRIVATE ${TB_TEST_DIR}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/mongoose
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
   if(CONFIG_HQ_PLATFORM_POSIX)
     target_include_directories(tb_tls_integration_tests
-      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/osal/posix
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
     )
   endif()
 
   target_link_libraries(tb_tls_integration_tests
     hq_osal
+    hq_mqtt
     hq_mongoose
     hq_cjson
     unity
@@ -1153,6 +1332,141 @@ if(NOT ESP_PLATFORM)
   )
 
   message(STATUS "Tests: Building ThingsBoard TLS integration test (tb_tls_integration_tests)")
+  endif() # CONFIG_HQ_THINGSBOARD
+
+  # ---- Home Assistant discovery document tests ----
+  # ha_discovery.c is the pure-logic builder of the Home Assistant integration
+  # (cJSON only: no OSAL, no transport, no configuration), so the suite compiles
+  # it directly and compares the generated documents with the reference
+  # documents of the Home Assistant MQTT discovery format. It is registered in
+  # every profile, whatever integration the profile selects, so the wire format
+  # of the second integration stays verified even in a ThingsBoard image.
+  add_executable(hq_homeassistant_discovery_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant/ha_discovery_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant/ha_discovery.c
+    ${HQ_CJSON_SOURCES}
+  )
+
+  target_include_directories(hq_homeassistant_discovery_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant/include
+    PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/unity/src
+  )
+
+  target_compile_options(hq_homeassistant_discovery_tests PRIVATE
+    -Wall -Wextra -Werror -Wpedantic)
+  set_source_files_properties(${HQ_CJSON_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-w")
+
+  target_link_libraries(hq_homeassistant_discovery_tests
+    unity
+  )
+
+  add_test(NAME hq_homeassistant_discovery_tests
+    COMMAND hq_homeassistant_discovery_tests)
+  set_tests_properties(hq_homeassistant_discovery_tests PROPERTIES
+    LABELS "unit;integrations;homeassistant")
+
+  message(STATUS "Tests: Building Home Assistant discovery test application (hq_homeassistant_discovery_tests)")
+
+  # ---- Home Assistant integration tests (uses the mqtt_app mock) ----
+  # The integration component is optional (CONFIG_HQ_HOMEASSISTANT): its test
+  # target compiles the component sources directly and follows the same Kconfig
+  # gate, so a configuration that selects another integration builds no Home
+  # Assistant test binary at all. The mock is the mqtt_app.h double of the
+  # ThingsBoard suite (it implements the MQTT client API, not ThingsBoard).
+  if(CONFIG_HQ_HOMEASSISTANT)
+    set(HA_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant)
+    set(HA_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant)
+
+    add_executable(hq_homeassistant_tests
+      ${HA_TEST_DIR}/ha_integration_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard/mqtt_app_mock.c
+      ${HA_SRC_DIR}/ha_discovery.c
+      ${HA_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_tests
+      PRIVATE ${HA_SRC_DIR}/include
+      PRIVATE ${HA_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_tests
+      hq_osal
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_homeassistant_tests COMMAND hq_homeassistant_tests)
+    set_tests_properties(hq_homeassistant_tests PROPERTIES
+      LABELS "unit;integrations;homeassistant")
+
+    message(STATUS "Tests: Building Home Assistant integration test application (hq_homeassistant_tests)")
+  endif() # CONFIG_HQ_HOMEASSISTANT
+
+  # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
+  # The tooling needs the standard library, PyYAML and jsonschema (all declared
+  # in pyproject.toml) plus pytest for the suites themselves. The interpreter is
+  # probed in the same order as the configuration generator: the configured
+  # PYTHON, the first python3 in PATH, and finally the repository virtualenv.
+  # The test is registered only when one of them can import pytest, so a machine
+  # without pytest still configures and builds the C test suites.
+  set(_hq_tools_python_candidates "")
+  if(DEFINED PYTHON AND NOT PYTHON STREQUAL "")
+    list(APPEND _hq_tools_python_candidates "${PYTHON}")
+  endif()
+  find_program(_hq_path_python NAMES python3 python)
+  if(_hq_path_python)
+    list(APPEND _hq_tools_python_candidates "${_hq_path_python}")
+  endif()
+  if(EXISTS "${HQ_REPO_ROOT}/.venv/bin/python")
+    list(APPEND _hq_tools_python_candidates "${HQ_REPO_ROOT}/.venv/bin/python")
+  endif()
+
+  set(_hq_tools_python "")
+  foreach(_hq_candidate IN LISTS _hq_tools_python_candidates)
+    execute_process(
+      COMMAND "${_hq_candidate}" -c "import pytest, yaml, jsonschema"
+      RESULT_VARIABLE _hq_pytest_available
+      OUTPUT_QUIET
+      ERROR_QUIET
+    )
+    if(_hq_pytest_available EQUAL 0)
+      set(_hq_tools_python "${_hq_candidate}")
+      break()
+    endif()
+  endforeach()
+
+  if(_hq_tools_python)
+    add_test(
+      NAME tools_tests
+      COMMAND ${_hq_tools_python} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/tools -q
+    )
+    set_tests_properties(tools_tests PROPERTIES LABELS "unit;tools")
+    message(STATUS "Tests: Registering Python tooling tests (tools_tests) with ${_hq_tools_python}")
+  else()
+    message(STATUS "Tests: pytest not available, skipping the Python tooling tests")
+  endif()
+  unset(_hq_tools_python_candidates)
+  unset(_hq_tools_python)
+  unset(_hq_candidate)
+  unset(_hq_pytest_available)
 
 else()
   message(STATUS "Tests: ESP-IDF tests are built as separate projects")

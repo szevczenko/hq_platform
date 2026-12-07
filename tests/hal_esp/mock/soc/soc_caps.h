@@ -1,5 +1,5 @@
 /*
- * Test double for ESP-IDF soc/soc_caps.h (TASK-009)
+ * Test double for ESP-IDF soc/soc_caps.h
  *
  * Host-side mock describing the LEDC capabilities of a classic ESP32-like
  * target: 8 low-speed channels and 4 timers.  Only the capability used by

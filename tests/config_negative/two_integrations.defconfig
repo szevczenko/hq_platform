@@ -1,0 +1,11 @@
+# Two integrations in one image: HQ_INTEGRATION is a choice, only one option
+# may be enabled. Both assignments are requested, so the configuration must
+# fail instead of silently keeping the last one.
+#
+# expect: HQ_INTEGRATION
+# expect: CONFIG_HQ_INTEGRATION_THINGSBOARD=y
+# expect: CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_INTEGRATION_THINGSBOARD=y
+CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y

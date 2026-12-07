@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hq.local/contracts/devices/schema.json",
+  "title": "hq_platform device contract",
+  "description": "Schema of one device descriptor in contracts/devices/ (*.yaml). A descriptor is the source of truth for the externally visible model of a device: its entities (state fields and events), its commands and its configuration parameters. tools/codegen turns it into a C header with identifiers and a metadata skeleton. The format is documented in docs/CONTRACTS.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "device", "entities", "commands", "parameters"],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of the device contract format itself."
+    },
+    "device": {
+      "$ref": "#/$defs/device"
+    },
+    "entities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/entity"
+      }
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/command"
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/value"
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "description": "Lower-case identifier used in topic names, JSON members and generated C symbols: a letter followed by letters, digits or underscores.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": {
+          "description": "Contract identifier. It must match the file name (contracts/devices/<id>.yaml) and is the prefix of every generated C symbol.",
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "profile": {
+          "description": "Name of the defconfig profile (defconfig/<profile>.defconfig) the device is built for.",
+          "$ref": "#/$defs/identifier"
+        }
+      }
+    },
+    "value_type": {
+      "description": "Scalar type of a state field, a command parameter or a configuration parameter.",
+      "enum": ["bool", "uint", "int", "float", "string", "enum"]
+    },
+    "value": {
+      "description": "One named scalar: a state field, a command parameter or a configuration parameter.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "type": {
+          "$ref": "#/$defs/value_type"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "values": {
+          "description": "Allowed values of an enum field, in declaration order.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "default": {
+          "description": "Default value; its type must match the declared type (checked by tools/codegen).",
+          "type": ["boolean", "integer", "number", "string"]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "required": {
+          "description": "Command parameters only: the parameter must be present in the command payload.",
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {"type": {"const": "enum"}}
+          },
+          "then": {"required": ["values"]},
+          "else": {"not": {"required": ["values"]}}
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {"type": {"enum": ["bool", "string", "enum"]}}
+          },
+          "then": {
+            "not": {
+              "anyOf": [{"required": ["min"]}, {"required": ["max"]}]
+            }
+          }
+        }
+      ]
+    },
+    "entity": {
+      "description": "One entity of the device model: a puzzle, a lock, a sensor, an actuator, a screen or a controller.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "kind": {
+          "enum": ["puzzle", "lock", "sensor", "actuator", "screen", "controller"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "state": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        }
+      }
+    },
+    "command": {
+      "description": "One command of the device model, published on the cmd/<id> topic.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "description"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        }
+      }
+    }
+  }
+}

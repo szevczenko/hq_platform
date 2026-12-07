@@ -1,5 +1,5 @@
 /*
- * HAL POSIX backend tests (TASK-005)
+ * HAL POSIX backend tests
  *
  * Verifies the simulated host/POSIX GPIO and PWM backends
  * (src/hal/posix/hal_gpio_posix.c and src/hal/posix/hal_pwm_posix.c)

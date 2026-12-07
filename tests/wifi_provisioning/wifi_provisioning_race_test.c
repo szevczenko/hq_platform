@@ -1,8 +1,8 @@
 /*
- * TASK-143 — Deterministic race / stress regression matrix (POSIX).
+ * Deterministic race / stress regression matrix (POSIX).
  *
- * These tests are the deterministic counterpart of the former pre-TASK-140 /
- * 141 ordering races in the Wi-Fi HTTP provisioning stack.  Each scenario is
+ * These tests are the deterministic counterpart of the former ordering
+ * races in the Wi-Fi HTTP provisioning stack.  Each scenario is
  * barrier-driven: it parks the component under test at a known lifecycle
  * point (never a fixed wall-clock sleep) and then releases / races it against
  * a second actor, so the outcome does not depend on machine speed.
@@ -37,9 +37,8 @@
  *                                use-after-free and provisioning must report
  *                                STOPPED.
  *
- * All scenarios install the guarded filesystem + ownership fixture from
- * TASK-142 so a failed or parallel CTest run never contaminates another
- * test's state.
+ * All scenarios install the guarded filesystem + ownership fixture so a failed
+ * or parallel CTest run never contaminates another test's state.
  */
 
 #include <arpa/inet.h>
@@ -96,7 +95,7 @@ static osal_bin_sem_id_t s_stop_boundary_sem = NULL;
 static osal_bin_sem_id_t s_stop_done_sem     = NULL;
 static bool              s_stop_result;
 
-/* After-controller observer (TASK-012): subscribed in the deferred-policy
+/* After-controller observer: subscribed in the deferred-policy
  * scenario AFTER the controller registered at init, so on a dispatch the
  * controller's event callback runs - and returns - before this observer
  * fires. It proves the Wi-Fi event callback returned without performing any
@@ -117,7 +116,7 @@ static void on_event_after_controller( wifi_mgmt_event_t event, void * user_data
   if ( s_controller_seen_sem != NULL ) ( void ) osal_bin_sem_give( s_controller_seen_sem );
 }
 
-/* Deferred-apply witness records (TASK-012): the controller's test-apply hook
+/* Deferred-apply witness records: the controller's test-apply hook
  * is invoked by the deferred worker immediately before applying each item, so
  * the recorded sequence proves the worker applies a burst in arrival order and
  * never witnesses (or applies) an item superseded by a later session. */
@@ -166,7 +165,7 @@ static bool wait_semaphore( osal_bin_sem_id_t sem, uint32_t timeout_ms )
   return osal_bin_sem_timed_wait( sem, timeout_ms ) == OSAL_SUCCESS;
 }
 
-/* --- guarded ownership / filesystem fixture (TASK-142) --------------------- */
+/* --- guarded ownership / filesystem fixture -------------------------------- */
 
 static void subscribe_test_events( void );
 
@@ -603,7 +602,7 @@ static void test_grace_expiry_racing_disconnect_and_deinit( void )
   TEST_ASSERT_EQUAL_INT( WIFI_PROVISIONING_CONTROLLER_DISABLED,
                          wifi_provisioning_controller_get_state() );
 
-  /* The connected session persisted its credential (TASK-136); erase it so
+  /* The connected session persisted its credential; erase it so
    * the re-init below is a fresh, uncredentialed session. */
   TEST_ASSERT_TRUE( wifi_mgmt_is_read_data() );
   TEST_ASSERT_TRUE( wifi_mgmt_erase_credentials() );
@@ -725,7 +724,7 @@ static void test_teardown_while_listener_operations_pending( void )
 }
 
 /* ----------------------------------------------------------------- */
-/*  Scenario 5 (TASK-012) - controller policy actions run on the     */
+/*  Scenario 5 - controller policy actions run on the     */
 /*  deferred worker, never on the Wi-Fi event thread.                */
 /* ----------------------------------------------------------------- */
 
@@ -857,7 +856,7 @@ static void test_controller_defers_policy_off_wifi_worker( void )
   TEST_ASSERT_EQUAL_INT( WIFI_PROVISIONING_CONTROLLER_DISABLED,
                          wifi_provisioning_controller_get_state() );
 
-  /* Phase 1 persisted a credential (TASK-136); start the next session fresh. */
+  /* Phase 1 persisted a credential; start the next session fresh. */
   TEST_ASSERT_TRUE( wifi_mgmt_erase_credentials() );
 
   TEST_ASSERT_TRUE( wifi_provisioning_controller_init() );
