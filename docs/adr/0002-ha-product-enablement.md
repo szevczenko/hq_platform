@@ -1,0 +1,706 @@
+# 0002. Home Assistant product enablement: verified transport, last will, dimmable light
+
+Date: 2026-12-09
+
+## Status
+
+Accepted for the audit (TASK-027). The design below is the proposal of the
+platform plan TASK-027–TASK-035; the options themselves are approved in
+TASK-028 (see "Decisions" — every P1–P3 item is *proposed, awaiting
+approval*, P4 is *deferred*).
+
+Scope of this record: evidence and design only. TASK-027 changes no source
+file; the implementation lands in TASK-029 (will), TASK-030 (HA will),
+TASK-031 (light component), TASK-032 (platform light entity), TASK-033
+(verified transport composition), TASK-034 (mTLS broker test) and TASK-035
+(closeout).
+
+Audited revision: `b8cee80` (merge of `c52438e`, the TASK-027 plan commit);
+the source tree is identical to the plan's evidence pin `0726ba9` — the only
+file that changed between `0726ba9` and `b8cee80` is
+`hq_led_lamp/docs/MIGRATION_PLAN.md`, so every line number below is valid at
+both revisions.
+
+## Context
+
+`hq_led_lamp` (product plan TASK-500–TASK-517) migrates its lamp from the
+ThingsBoard profile to the Home Assistant profile. The product already owns a
+verified mTLS session through `components/mqtt_cfg` (`mqtt_cfg_apply()` →
+`mqtt_config_apply_verified()`), and it publishes a state document with
+`power`, `brightness`, `pwm_duty`, `connection_state` and `uptime_ms`, plus
+the members the platform discovery templates read (`light.on`, `state`).
+
+The platform adapter `hq_homeassistant` cannot host that product as it
+stands. Three gaps block TASK-502 of the product plan. This ADR re-verifies
+them against the working tree and fixes the design of each fix, so the
+implementation tasks (TASK-029 onward) are mechanical.
+
+## Gap evidence (re-verified at `b8cee80` / `0726ba9`)
+
+### G1 — `hq_integration_init()` clobbers the verified transport config
+
+`src/integrations/hq_homeassistant/ha_integration.c`:
+
+* `hq_integration_init()` starts at line 549. After validating the endpoint
+  scheme (`endpoint_is_supported()`, lines 222–226: `mqtt://` and `mqtts://`
+  only) it configures the broker session with a raw setter sequence at lines
+  **608–621**:
+
+  ```
+  608:  /* Broker session: the integration id is both the MQTT client id and the
+  609:   * user name (hq_integration.h), the credential is the password. */
+  610:  mqtt_config_init();
+  611:  mqtt_config_set_string(s_integration.endpoint,
+  612:                         MQTT_CONFIG_VALUE_ADDRESS);
+  613:  mqtt_config_set_string(s_integration.integration_id,
+  614:                         MQTT_CONFIG_VALUE_CLIENT_ID);
+  615:  mqtt_config_set_string(s_integration.integration_id,
+  616:                         MQTT_CONFIG_VALUE_USERNAME);
+  617:  mqtt_config_set_string(s_integration.credential,
+  618:                         MQTT_CONFIG_VALUE_PASSWORD);
+  619:  mqtt_config_set_bool(strncmp(s_integration.endpoint, "mqtts://",
+  620:                               strlen("mqtts://")) == 0,
+  621:                       MQTT_CONFIG_VALUE_SSL);
+  ```
+
+* Those are *all* the transport values it writes. A case-insensitive search
+  of the file for `CERT`, `CLIENT_KEY`, `ca_path`, `apply_verified` and
+  `validation_callback` returns **no match**: the adapter never calls
+  `mqtt_config_apply_verified()`, never calls
+  `mqtt_app_set_config_validation_callback()` (registered only by
+  `mqtt_config.c:752`, inside the verified apply), and never touches
+  `MQTT_CONFIG_VALUE_CERT`, `_CLIENT_CERT` or `_CLIENT_KEY`.
+
+Consequences for a verified-transport product (exactly `hq_led_lamp`'s
+`mqtt_cfg`):
+
+1. `mqtt_config_init()` is idempotent (`mqtt_config.c:420–428`: it returns
+   early when `config_initialized` is set), so it does *not* clear the CA/
+   client-cert/client-key entries that a prior `mqtt_config_apply_verified()`
+   installed. The adapter then overwrites `ADDRESS`, `CLIENT_ID`, `USERNAME`,
+   `PASSWORD` and `SSL` with its own values, while the verified snapshot
+   (`verified_config_state_t`, `mqtt_config.c:68–79`) keeps the values of the
+   apply. Whether the snapshot survives is therefore decided by values the
+   *product* cannot pass through the integration contract:
+   `mqtt_config_verified_is_current()` (`mqtt_config.c:759–790`) requires
+   `SSL == true` (so any `mqtt://` endpoint breaks it), the exact same
+   `address` and `client_id` as the apply, and the exact CA/client-cert/
+   client-key sources and PEM text. A product whose `mqtt_cfg` client id or
+   address differs from `integration_id`/`endpoint`, or that reaches the
+   adapter with a plaintext endpoint, silently loses the verified session.
+2. The gate itself stays registered (`mqtt_config.c:752`) once a snapshot is
+   no longer current: the next apply-config reconnect hits
+   `verified_candidate_matches()` (`mqtt_config.c:621–655`) → false →
+   `MQTT_CONNECT_FAILURE_REASON_CONFIG_REJECTED` (the fail-closed path
+   documented in `mqtt_app.h` and tested in
+   `tests/mqtt/mqtt_safety_gate_test.c`). The device stops reconnecting, and
+   the only recovery is a fresh `mqtt_config_apply_verified()` from the
+   product — which the adapter's init has no way to trigger.
+3. On a product that applies the verified config *after* init (the order
+   `mqtt_cfg` would use if it started after the integration), the adapter's
+   `mqtts://` branch sets `SSL` without a CA. `mqtt_config_apply_verified()`
+   rejects a CA-less apply (`MQTT_VERIFIED_CONFIG_INVALID`,
+   `mqtt_config.c:668–678`), so the connect either fails or — for the plain
+   `mqtts://` endpoint the adapter accepts — runs without a pinned trust
+   anchor: `backend_apply_tls()` passes no `ca`
+   (`backends/mongoose/mqtt_backend_mongoose.c:69–92`) and the mbedTLS
+   backend then selects `MBEDTLS_SSL_VERIFY_OPTIONAL` / `_VERIFY_NONE`
+   whenever `opts->ca.len == 0` (`hq_mongoose/mongoose.c:20923–20931`), i.e.
+   the session is not certificate-verified even though it looks encrypted.
+4. A consumer that simply passes `mqtts://` today gets an **unverified**
+   TLS session: nothing in the contract forces a CA, and
+   `MQTT_CONFIG_VALUE_SKIP_VERIFY` is never written by the adapter — it is
+   whatever `mqtt.json` says (`mqtt_config.c:337–339`).
+
+So "the product owns a verified mTLS session and the adapter keeps it" is not
+expressible with today's `hq_integration_config_t`: the struct
+(`src/integrations/hq_integration/include/hq_integration.h:147–193`) has
+`endpoint`, `integration_id`, `credential`, `device_name`, `site_id`,
+`keepalive_sec` only.
+
+Refinement of the plan's wording: the plan calls the gap "a `mqtt_config_init()`
+clobber" and says the TLS material would be "silently dropped". Verified
+against the tree, `mqtt_config_init()` does **not** drop the installed CA/cert/
+key entries (it is a no-op after the first call), and the CA path an external
+apply installed even survives an `mqtts://` init — but the *verified snapshot*
+and therefore the verification guarantee, the reconnect gate and the
+`mqtt_config_get_verified_server_url()` answer are lost exactly as described in
+points 1–2, and a plain `mqtts://` init installs no CA at all (points 3–4).
+The gap is therefore real and it is a verification gap rather than only a
+"material disappeared" gap; the fix in P1 closes both.
+
+### G2 — no broker last will anywhere in `hq_mqtt`
+
+* `grep -niE 'will_(topic|payload|qos|retain)|lwt' src/connectivity/hq_mqtt`
+  yields **nothing**; the word "will" does not appear in
+  `include/mqtt_app.h`, `private/mqtt_backend.h`, `mqtt_app.c` or
+  `backends/mongoose/mqtt_backend_mongoose.c` at all.
+* `hq_mqtt_backend_connect_opts_t` (`private/mqtt_backend.h:82–93`) has
+  `address`, `client_id`, `username`, `password`, `keepalive_sec`,
+  `clean_session`, `tls_skip_verify`, `tls_ca_pem`, `tls_client_cert_pem`,
+  `tls_client_key_pem` — no will.
+* `mqtt_connect()` (`mqtt_app.c:642–705`) fills exactly those fields
+  (lines 683–693) and never sets `connect_opts.topic`/`.message`/`.retain`.
+* `hq_mqtt_backend_connect()` (`mqtt_backend_mongoose.c:284–316`) fills
+  `mg_mqtt_opts` with `user`, `pass`, `client_id`, `keepalive`, `clean`
+  (lines 299–304). `mg_mqtt_login()` (vendored `hq_mongoose/mongoose.c:7534`)
+  *does* support a will — it adds `MQTT_HAS_WILL` when `opts->topic.len > 0`
+  and `MQTT_WILL_RETAIN` when `opts->retain` — so the capability exists in
+  the backend and is simply never used. Note the vendored server does not
+  parse will fields out of a CONNECT
+  (`struct mg_mqtt_message` exposes only PUBLISH data), which matters for
+  the test harness below.
+* The adapter states the gap itself: `ha_integration.c:70–80`
+  ("The MQTT client has no broker last will (yet) … best-effort until the
+  client configures a last will") and bounds its clean-shutdown flush with
+  `HA_OFFLINE_FLUSH_MS` (100 ms, line 80, used at 662).
+
+Consequence: an unclean loss (power cut, panic, RF loss without FIN) leaves
+`hq/v1/<site>/<id>/availability` at `online` until Home Assistant's own
+availability timeout, which the contract `contracts/mqtt.asyncapi.yaml`
+(lines 55–70) already describes as an LWT channel
+("Last-will and birth message … `offline` from the broker when the session
+drops", `x-hq-retained: true`, `x-hq-qos: 1`).
+
+### G3 — no dimmable `light` entity
+
+* `src/integrations/hq_homeassistant/include/ha_discovery.h`:
+
+  ```
+  121: typedef enum ha_discovery_component {
+  122:   HA_DISCOVERY_COMPONENT_BINARY_SENSOR = 0,
+  123:   HA_DISCOVERY_COMPONENT_SENSOR,
+  124:   HA_DISCOVERY_COMPONENT_SWITCH
+  125: } ha_discovery_component_t;
+  ```
+
+  and `ha_discovery_entity_t` (lines 135–176) carries `object_id`, `name`,
+  `component`, `value_template`, `unit_of_measurement`, `device_class`,
+  `state_class`, `command`, `command_template`, `payload_on`, `payload_off`,
+  `state_on`, `state_off` — **no brightness/template/scale fields**.
+  `ha_discovery_component_name()` (`ha_discovery.c:232–244`) and
+  `add_component_keys()` (`ha_discovery.c:182–226`) switch on the three
+  members only; an unknown component is rejected
+  (`ha_discovery.c:326–335`: `ha_discovery_component_name(...) == NULL` →
+  `HA_DISCOVERY_ERR_INVALID_ARGUMENT`).
+* The adapter entity set `s_entities[]` (`ha_integration.c:109–135`,
+  `HA_ENTITY_COUNT` at line 137) is `light` (as a **switch**, value template
+  `{{ 'ON' if value_json.light.on else 'OFF' }}`, command `set_light`),
+  `uptime` (sensor on `uptime_ms`) and `online` (binary sensor on `state`).
+  Nothing reads or commands `light.brightness`.
+
+Consequence: a dimmable lamp cannot be represented; the product's
+`brightness` member is undiscoverable and uncommandable in HA (product plan
+D2 option (b) is the feature-loss fallback this gap would force).
+
+## Decisions
+
+### P1 — verified-transport composition (G1) — *proposed: option (a)*
+
+**Chosen design (a): optional TLS material in `hq_integration_config_t`,
+applied through the verified path.**
+
+`hq_integration.h` gains three optional, caller-owned, bounded strings with
+the same ownership rules as the existing fields (copied during init, the
+struct may die with init):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ca_path` | `const char *` | PEM CA bundle path; required for `mqtts://`, must be `NULL`/empty for `mqtt://` |
+| `client_cert_path` | `const char *` | client certificate path (mTLS); optional, requires `client_key_path` |
+| `client_key_path` | `const char *` | client key path (mTLS); optional, requires `client_cert_path` |
+
+Rules (all of them land in TASK-033):
+
+1. `mqtt://` endpoints keep the current behaviour byte-for-byte: the raw
+   setter sequence stays for them, and passing any of the three fields is
+   rejected with `HQ_INTEGRATION_ERR_INVALID_ARGUMENT` (a TLS path on a
+   plaintext endpoint is a misconfiguration, not a no-op).
+2. `mqtts://` endpoints are only accepted with `ca_path` set; missing CA is
+   `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`. This closes the "unverified TLS"
+   hole of G1.4. The contract gains no `skip_verify` field — the HA adapter
+   never lowers verification, and the verified apply path cannot express it
+   (`mqtt_config_apply_verified()` writes `skip_verify = false`,
+   `mqtt_config.c:704`).
+3. `mqtts://` init builds a `mqtt_verified_config_t`
+   (`mqtt_config.h:47–55`: `address`, `client_id`, `username`, `password`,
+   `ca_path`, `client_cert_path`, `client_key_path`) from the config and
+   calls `mqtt_config_apply_verified()`:
+   * `MQTT_VERIFIED_CONFIG_OK` → continue init;
+   * `MQTT_VERIFIED_CONFIG_INVALID` / `_CA_ERROR` / `_CLIENT_CERT_ERROR` /
+     `_APPLY_ERROR` → map to `HQ_INTEGRATION_ERR_INVALID_ARGUMENT` (invalid
+     material) or `HQ_INTEGRATION_ERR_TRANSPORT` (apply) and abort init with
+     `reset_state()`; nothing is registered.
+   The adapter no longer calls `mqtt_config_init()` + `mqtt_config_set_*`
+   on this path. `mqtt_config_apply_verified()` already registers the
+   configuration-owner validation callback (`mqtt_config.c:752`,
+   `verified_config_gate()` at 656–659), so every later reconnect is
+   re-validated against the same snapshot — that is requirement 3 of
+   TASK-033 ("register the configuration-owner validation callback") and it
+   needs no second registration in the HA component.
+4. A second `hq_integration_init()` after an external verified apply
+   (`mqtt_cfg` applying first, then the integration) is *not* covered by
+   option (a): the adapter's own apply overwrites the external snapshot.
+   The supported composition is that the adapter is the single owner of the
+   `mqtt_config` snapshot and receives the material through its own config —
+   which is what the product does (it resolves the `/cert` paths and passes
+   them to `hq_integration_init()`). The reason option (b) ("external
+   transport owner" mode) was *not* chosen: it would add a second,
+   exclusive state to a contract whose documented model is "one integration
+   per image, the integration owns the session" (`hq_integration.h`, "One
+   integration per image"), and the product's `mqtt_cfg` composition needs
+   only the material, not the ownership. Option (c) is (a) plus an
+   unnecessary second mode; it stays available if TASK-028 decides the
+   product must keep the transport.
+5. `keepalive_sec`, `integration_id`→`client_id`, `credential`→`password`
+   and the username rule (`integration_id`, unchanged) are preserved on both
+   paths, so TASK-033 keeps "no behaviour regression for `mqtt://`".
+
+Not in the contract: raw PEM strings, certificate stores, a
+`skip_verify`-like knob, or a second transport policy. The product's
+`/cert/...` path form is validated by `mqtt_config` itself
+(`verified_cert_path()`, `mqtt_config.c:595–599`: must start with `/cert/`,
+no `..`), so the adapter does not duplicate that policy.
+
+### P2 — last will (G2) — *proposed: do it*
+
+**Chosen design: a bounded, optional will description on `mqtt_app`, used by
+the HA adapter for the availability topic.**
+
+1. `mqtt_app.h` gains
+
+   ```c
+   #define MQTT_APP_WILL_TOPIC_MAX_LEN   256u   /* MQTT_APP_TOPIC_MAX_LEN */
+   #define MQTT_APP_WILL_PAYLOAD_MAX_LEN 128u
+
+   typedef struct {
+       const char *topic;      /* required, non-empty */
+       const char *payload;    /* required, may be empty */
+       int qos;                /* 0 or 1, like mqtt_app_post_data() */
+       bool retain;            /* retained availability needs true */
+   } mqtt_will_t;
+
+   bool mqtt_app_set_will(const mqtt_will_t *will);  /* NULL clears */
+   ```
+
+   Semantics (documented in the header, following the existing
+   configuration-owner pattern of `mqtt_app_set_config_validation_callback()`
+   and `mqtt_app_set_safety_callbacks()`):
+   * copies the strings into owned, bounded buffers; rejects an oversized
+     topic/payload and a QoS other than 0/1 (`false`, no partial state);
+   * legal before `mqtt_app_init()` and while the transport is stopped; it
+     sets no state on the live session — the will is a CONNECT property, so it
+     takes effect on the next connect and is never applied retroactively to a
+     live session (documented in the header rather than silently delayed);
+   * thread-safe and idempotent; a later call replaces or clears the whole
+     will, so an integration can never inherit another owner's will;
+   * the will is a session property of the MQTT consumer, **not**
+     broker configuration: it stays out of `mqtt_config` and out of
+     `mqtt_config_snapshot_t` (TASK-029 requirement), so the verified-TLS
+     gate keeps comparing exactly what it compares today.
+2. `private/mqtt_backend.h`: `hq_mqtt_backend_connect_opts_t` gains
+
+   ```c
+   const char *will_topic;    /* NULL/empty: no will in CONNECT */
+   const char *will_payload;
+   int will_qos;
+   bool will_retain;
+   ```
+
+   borrowed for the session lifetime, like every other pointer there.
+3. `mqtt_app.c` `mqtt_connect()` copies the stored will into the opts; no
+   will means `will_topic = NULL` and byte-identical wire behaviour to
+   today (TASK-029 DoD). The will is *not* part of the gated candidate: the
+   apply-config snapshot stays unchanged.
+4. `backends/mongoose/mqtt_backend_mongoose.c`
+   `hq_mqtt_backend_connect()` sets `connect_opts.topic`,
+   `.message`, `.qos` and `.retain` when `will_topic` is non-empty. The
+   vendored `mg_mqtt_login()` already emits the will (topic/message/QoS
+   flags from `opts->qos`, `MQTT_WILL_RETAIN` from `opts->retain`,
+   `mongoose.c:7545–7595`), so no vendored change is needed.
+5. Clean shutdown must not fire the will: `handle_cmd_shutdown()`
+   (`mqtt_app.c:948–954`) sends an MQTT DISCONNECT via
+   `mqtt_disconnect_internal(false)` → `hq_mqtt_backend_disconnect()`
+   (`mqtt_app.c:780`), which is exactly the spec-defined "will is not
+   published" path. `mqtt_app_deinit()` keeps doing that; TASK-029 pins it
+   with a test.
+
+**HA semantics (TASK-030):** the adapter registers, in
+`hq_integration_init()` before `mqtt_app_init()`,
+
+```
+topic   = s_integration.availability_topic   (hq/v1/<site>/<id>/availability)
+payload = "offline"                          (HA_AVAILABILITY_OFFLINE)
+qos     = HA_PUBLISH_QOS (1)                 (contract x-hq-qos: 1)
+retain  = true                               (contract x-hq-retained: true)
+```
+
+and clears it in `hq_integration_deinit()` (`mqtt_app_set_will(NULL)` after
+the explicit `offline` publication and before `mqtt_app_deinit()`, so a
+later `mqtt_app_init()` of another image cannot inherit it — the
+"silent inheritance" clause of TASK-029). The clean path is unchanged:
+`hq_integration_deinit()` still publishes `offline` itself
+(`ha_integration.c:655–667`) and the will is not sent on a DISCONNECT. The
+`HA_OFFLINE_FLUSH_MS` comment (lines 70–80) is rewritten to the new
+contract; the flush window itself stays (it bounds a queued publication, not
+the will).
+
+The will topic/payload must equal what the discovery documents advertise
+(`availability_topic`, with HA's defaults `online`/`offline` — see the
+"omit Home Assistant defaults" rule of `ha_discovery.h:296–312` and the
+`payload_available`/`payload_not_available` defaults of `ha_discovery.c`),
+which is the DoD of TASK-030.
+
+### P3 — dimmable light (G3) — *proposed: do it*
+
+**Chosen design: `HA_DISCOVERY_COMPONENT_LIGHT` in the pure-logic builder
+plus a light entity in the platform entity set.**
+
+Home Assistant documents the MQTT light in three schemas (`default`, `json`,
+`template`). The platform uses the **default schema**, because it keeps the
+per-entity contract of `ha_discovery.h` intact: state and brightness are read
+from the *same* state document (`hq/v1/<site>/<id>/state`) with value
+templates, and every command stays on `hq/v1/<site>/<id>/cmd/<name>`. The
+`json` schema would need a differently shaped payload on the shared state
+topic, and the `template` schema would replace the state/brightness value
+templates with free-form command templates — both break the documented
+"one state document, one command namespace" contract.
+
+The keys below are the ones Home Assistant documents for the default schema
+(<https://www.home-assistant.io/integrations/light.mqtt/>, "Default schema —
+Configuration"; verified against `homeassistant/components/mqtt/light/
+schema_basic.py` of the current HA `dev` branch):
+
+| HA key | Type / default | Platform value |
+| --- | --- | --- |
+| `state_topic` | string | `hq/v1/<site>/<id>/state` (unchanged) |
+| `state_value_template` | template | `{{ 'ON' if value_json.light.on else 'OFF' }}` |
+| `command_topic` | string, required | `hq/v1/<site>/<id>/cmd/set_light` (payload `ON`/`OFF`) |
+| `payload_on` / `payload_off` | string, default `ON` / `OFF` | omitted (HA default) |
+| `brightness_state_topic` | string | `hq/v1/<site>/<id>/state` (same document) |
+| `brightness_value_template` | template | `{{ value_json.light.brightness }}` |
+| `brightness_command_topic` | string | `hq/v1/<site>/<id>/cmd/set_brightness` |
+| `brightness_command_template` | template (`value` = 1..`brightness_scale`) | `{"brightness": {{ value }}}` |
+| `on_command_type` | `first` / `last` / `brightness`, default `last` | `last` |
+| `brightness_scale` | int ≥ 1, default `255` | `100` (product `LAMP_BRIGHTNESS_MAX`) |
+| `availability_topic`, `device`, `unique_id`, `name` | unchanged | as today |
+
+Field design in `ha_discovery_entity_t` (all optional, all omitted when
+NULL/empty, all bounded by the raised `HA_DISCOVERY_PAYLOAD_MAX_BYTES`
+budget — see "Payload budget" below):
+
+```c
+const char *brightness_value_template;   /* light.brightness */
+const char *brightness_command;          /* <name> of cmd/<name> */
+const char *brightness_command_template; /* {"brightness": {{ value }}} */
+const char *on_command_type;             /* "last" (or first/brightness) */
+int brightness_scale;                    /* 0 = HA default 255, else >= 1 */
+```
+
+Semantics fixed by the design:
+
+1. `ha_discovery_component_name(HA_DISCOVERY_COMPONENT_LIGHT)` returns
+   `"light"`; the discovery topic becomes
+   `homeassistant/light/<node_id>/<object_id>/config`.
+2. `add_component_keys()` for a `light` requires `command` (like a switch),
+   builds `command_topic`, and adds `brightness_*`/`on_command_type`/
+   `brightness_scale` only when supplied. A `light` without
+   `brightness_command` is a valid on/off light (no brightness keys).
+3. A `light` description requires `brightness_value_template` when
+   `brightness_command` is given (and vice versa). Home Assistant silently
+   switches brightness to optimistic mode when a `brightness_command_topic`
+   has no `brightness_state_topic` (`schema_basic.py`:
+   `_optimistic_brightness = optimistic or (brightness_command_topic is not
+   None and brightness_state_topic is None) or …`), which would make the UI
+   show a brightness it never confirmed; the builder therefore rejects the
+   half-specified pair with `HA_DISCOVERY_ERR_INVALID_ARGUMENT` instead of
+   discovering a light that lies about its state.
+4. `brightness_scale = 0` means "use HA's default" and is omitted from the
+   document (the builder keeps the "omit defaults" rule); a non-zero value
+   is validated to `1..65535` (HA requires `≥ 1`).
+5. `on_command_type` is validated against the three documented values; it is
+   emitted only when it differs from HA's default `last`.
+6. The existing entities are untouched (`switch`, `sensor`,
+   `binary_sensor` documents stay byte-identical) and the availability
+   configuration is shared, not duplicated.
+7. `state_value_template` (not `value_template`) is the HA **light** key
+   name; the switch/sensor key `value_template` stays as it is for those
+   components. The builder emits the component's documented key.
+8. **Brightness units.** With `brightness_scale = 100` Home Assistant
+   converts between its own 0..255 brightness and the device scale in both
+   directions (`percent_bright = device_value / brightness_scale`, and
+   `device_brightness = max(round(brightness / 255 * brightness_scale), 1)`
+   for a command — `schema_basic.py`). The state document member
+   `light.brightness` is therefore the device value on `0..brightness_scale`
+   (0..100 for the platform lamp), which is exactly the product's
+   `brightness` range (`LAMP_BRIGHTNESS_MAX = 100`), and the command payload
+   `{"brightness": N}` carries the same 0..100 scale. TASK-032 documents that
+   in `hq_integration.h` and validates the range; a brightness of 0 means
+   "off" for HA.
+9. **`on_command_type = last`.** Turning the light on from Home Assistant
+   publishes the brightness command first and then `payload_on` on
+   `command_topic`, so the device sees `set_brightness` before `set_light`;
+   turning it off publishes only `payload_off` on `command_topic`. Both
+   commands are already delivered to the product's single
+   `hq_integration_on_command()` handler with the existing response
+   semantics (TASK-032 keeps the adapter thin — it does no brightness
+   policy of its own, the product owns the lamp).
+
+**Payload budget.** `HA_DISCOVERY_PAYLOAD_MAX_BYTES` is 512
+(`ha_discovery.h:86`) and `mqtt_app_post_data()` rejects any message ≥
+`MQTT_APP_MESSAGE_MAX_LEN` = 512 (`mqtt_app.c:29`, 1516–1540). Measured
+(unformatted JSON, size with NUL; the current switch document and topic with
+the real builder, the light document with the same cJSON calls the builder
+will make, every proposed key present — the worst case) the documents are:
+
+| Document | `lamp01` ("Lamp") | `smart_home_ha` ("Smart Home HA") | contract-max ids (`integration_id`/`device_name` 64/64) |
+| --- | --- | --- | --- |
+| current `switch` light | 367 B | 411 B | 717 B |
+| light, all proposed keys | 670 B | 728 B | 1136 B |
+| light, without `brightness_command_template` | 608 B | 666 B | 1074 B |
+| light, leanest dimmable (no command template, no scale, no `on_command_type`) | 560 B | 618 B | 1026 B |
+| light, no brightness keys at all (on/off only) | 373 B | 417 B | 723 B |
+
+So even the leanest dimmable default-schema light document exceeds one
+512-byte MQTT message of the platform client, and the worst case over the
+contract bounds (`integration_id` and `device_name` are both limited to 64
+characters — `HQ_INTEGRATION_ID_MAX_LEN`, `HQ_INTEGRATION_NAME_MAX_LEN`) is
+1136 B. Every document grows by one byte per device-name character plus one
+byte per `node_id` character *per place the id appears*: 5 places
+(`unique_id`, `state_topic`, `availability_topic`, `command_topic`, the
+device identifier) for a switch or an on/off-only light, 7 with the two
+brightness topics. Measured with the real builder, the current switch
+document stops fitting 512 B once the node id reaches 24 characters with the
+contract-maximum 64-character device name (23 characters still fit at exactly
+512 B including the NUL), so the bound is already tight for today's entity
+set.
+
+The design therefore raises the documented bound as the plan allows ("raise
+the documented bound only if a test proves the minimal light document does
+not fit"):
+
+* TASK-031 raises `HA_DISCOVERY_PAYLOAD_MAX_BYTES` to `1536` (above the
+  1136 B contract-maximum worst case measured above) and, in lock-step,
+  `MQTT_APP_MESSAGE_MAX_LEN` in `mqtt_app.c` (a `Kconfig` symbol, e.g.
+  `MQTT_APP_MESSAGE_MAX_LEN` default 1536, so a profile can keep a smaller
+  buffer for RAM-constrained images), because a discovery document that no
+  publication can carry is not publishable. The larger `mqtt_cmd_t` entry
+  multiplies through `COMMAND_QUEUE_SIZE` (8) and the two
+  `MQTT_APP_MESSAGE_MAX_LEN` buffers of `mqtt_state_t`
+  (`mqtt_app.c:29`, 48–49, 65–68, 1265–1268); the RAM delta is part of
+  TASK-031's review.
+* `tests/hq_homeassistant/ha_discovery_test.c:test_payload_fits_the_transport_limit`
+  is extended to build the *worst-case* light document (every optional key,
+  the contract-maximum `node_id`/`device_name`) and assert it fits the raised
+  bound minus the NUL, mirroring the existing check.
+* The measured numbers above become the upper-bound assertion of that test.
+
+Rejected alternatives: the `json` light schema (payload-shape break), the
+`template` light schema (free-form command templates instead of the
+`cmd/<name>` namespace), two entities (a `switch` plus a `number` for
+brightness) — HA would show two controls for one lamp and lose the combined
+`light` semantics (`on_command_type`, optimistic handling, colour modes)
+that TASK-032's command flow is specified against.
+
+**Entity set (TASK-032).** `s_entities[]` describes `light` as
+`HA_DISCOVERY_COMPONENT_LIGHT` (the `switch` description goes away), so the
+state document keeps its shape `{"light":{"on":…,"brightness":…}, …}` and the
+product keeps publishing `light.on` / `light.brightness`. The adapter's
+command dispatch already forwards any `cmd/<name>` payload as a JSON object
+(`normalize_payload()`, `ha_integration.c:374–410`) and answers on
+`.../cmd/<name>/res` (`ha_integration.c:486–502`), so `set_brightness` needs
+no new transport code: the product's handler validates `brightness` against
+its own range and the response carries the rejection. The adapter documents
+the two members it now requires in `hq_integration.h` ("publish_state") and
+in the `smart_home_ha` example.
+
+### P4 — OTA for the HA profile — *deferred*
+
+The HA profile has no OTA *trigger*: the ThingsBoard path (`tb_ota_manager`,
+inside `src/integrations/hq_thingsboard`) needs a ThingsBoard session and is
+therefore absent from the HA profile, while the platform's transport
+`hq_ota_http` *is* compiled in (`CONFIG_HQ_OTA_HTTP`, `default y` in
+`src/connectivity/hq_ota_http/Kconfig`, and present in the generated config of
+the `smart_home_ha` profile) but has no caller outside its own tests:
+`hq_ota_http_download()` is invoked only from `tests/hq_ota_http`. This ADR
+records the decision as **explicitly deferred, out of scope of
+TASK-027–TASK-035**:
+
+* Owner: the product plan — `hq_led_lamp` decision **D3** (product tasks,
+  "OTA under the HA profile", default proposal (c) defer with a documented
+  manual OTA, decided after HIL).
+* Platform follow-up: none until D3 asks for one. If D3 selects option (a)
+  (`HQ_OTA_HTTP` in the HA profile), it becomes a new platform task in the
+  product plan's next revision — not a silent scope extension of this plan.
+* Invariant that holds meanwhile: `osal_ota` boot confirmation (L5) is
+  retained in every profile, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` stays
+  in all `sdkconfig.defaults*`, and a manual `idf.py flash` is the
+  documented path (product TASK-507).
+
+## Design deltas relative to the plan text
+
+Three points where the audit found the plan's wording incomplete; each is
+resolved above and needs no product-plan change:
+
+1. **G1 is a verification gap, not only a "material dropped" gap.** The TLS
+   files survive; the verified snapshot, the gate and the "verified server
+   URL" answer do not. The P1 fix addresses both by making the adapter the
+   owner of the verified apply.
+2. **The 512-byte discovery budget must rise.** The plan says "raise the
+   documented bound only if a test proves the minimal light document does not
+   fit". Measured: the leanest dimmable light document is 560 B for `lamp01`,
+   and 1136 B for the contract-maximum ids with every key. The bound therefore
+   rises to 1536 B — above the 1136 B worst case with margin — and
+   `MQTT_APP_MESSAGE_MAX_LEN` rises with it (TASK-031); the arithmetic and the
+   memory cost of the larger command queue entry are in that task's scope. The
+   measurement is recorded above and becomes a test assertion, satisfying the
+   plan's condition.
+3. **The will cannot be verified through the vendored broker's CONNECT
+   parser.** `struct mg_mqtt_message` exposes no will fields, so the host
+   test asserts on the CONNECT payload (or a raw socket) and the end-to-end
+   assertion is the retained availability message after an unclean kill
+   (TASK-029/034). The plan's "not sent on a clean disconnect" is asserted
+   through the DISCONNECT path instead.
+
+## Test inventory (what each task must extend)
+
+### `tests/hq_homeassistant` — 22 + 17 Unity cases today
+
+| Suite | Now | Extend in |
+| --- | --- | --- |
+| `ha_discovery_test.c` (17 cases, `hq_homeassistant_discovery_tests`, every profile) | component names, topics, switch/sensor/binary_sensor payloads, bounds, escaping, `test_payload_fits_the_transport_limit` | TASK-031: `HA_DISCOVERY_COMPONENT_LIGHT` name/topic; exact light payload reference document (all keys above); brightness-pair validation (half-specified → `INVALID_ARGUMENT`); `on_command_type`/`brightness_scale` validation and default omission; unchanged switch/sensor references; raised payload bound + worst-case size |
+| `ha_integration_test.c` (22 cases, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030: will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032: discovery topic becomes `homeassistant/light/<id>/light/config`, the light document carries brightness, `set_brightness` command flow and `.../res`, out-of-range brightness rejection. TASK-033: `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply; `mqtts://` without CA rejected; second init after an external verified apply does not drop TLS material (needs a mock that records `mqtt_config_apply_verified()`/the validation callback — see below) |
+
+Test double gap: `tests/thingsboard/mqtt_app_mock.c` implements the
+`mqtt_app.h`/`mqtt_config.h` surface manually (no `mqtt_config_apply_verified`,
+no `mqtt_app_set_config_validation_callback` recording beyond a stub at line
+299, no `mqtt_app_set_will`). TASK-029/030/033 must extend the mock with:
+`mqtt_app_set_will()` (record topic/payload/qos/retain, reset in
+`mqtt_app_mock_reset()`), `mqtt_config_apply_verified()` (record the
+`mqtt_verified_config_t` and its status), and an accessor for the registered
+validation callback. `tests/hq_homeassistant` CMake registration lives in
+`tests/CMakeLists.txt` (discovery: lines 1344–1370; integration: 1378–1421).
+
+### `tests/mqtt` — 6 + 4 + 1 Unity cases today
+
+| Suite | Now | Extend in |
+| --- | --- | --- |
+| `mqtt_config_test.c` (`mqtt_tests`, 6 cases) | defaults, save callback, cert sources, roundtrip | TASK-033 only if the contract change touches `mqtt_config` (it does not: the will is not a config value, and `apply_verified` is unchanged) — expected: no change |
+| `mqtt_safety_gate_test.c` (`mqtt_safety_tests`, 4 registered cases, in-process mongoose broker; the two extra `test_fs_setup`/`test_fs_teardown` functions are the filesystem helpers, lines 260/279) | observer fan-out, rejected apply-config does not reconnect, gate blocks unverified mutations, fail-closed without validator | TASK-029: will is registered on connect (inspect the CONNECT packet the in-process broker receives — the vendored `mg_mqtt_message` does not expose will fields, so the assertion parses the CONNECT payload or uses a raw socket), no will when unset, no will on a clean `mqtt_app_deinit()` |
+| `mqtt_functional_test.c` (`mqtt_functional_tests`, 1 case, TLS broker on 127.0.0.1:8883) | connect/sub/pub/unsub/reconfigure against a real broker | TASK-029/030: a will case over the TLS broker (unclean close → broker publishes the will); keep the single-case count or update the harness expectation |
+
+`tests/mqtt` has no CMakeLists of its own: the suites are registered in
+`tests/CMakeLists.txt` (lines 402–474) and gated by `CONFIG_HQ_MQTT` /
+`CONFIG_HQ_MONGOOSE`.
+
+### `tests/config_negative` — 9 forbidden configurations today
+
+Every `*.defconfig` must fail configuration with its `# expect:` tokens
+(`scripts/check_profiles.sh` negative group; `scripts/validate_config.py`).
+This plan adds **no Kconfig choice** (the will and the TLS fields are API,
+not configuration), so the existing nine stay as they are. TASK-035 re-runs
+the group and only adds a defconfig if a new symbol appears — the only
+candidate is the raised `MQTT_APP_MESSAGE_MAX_LEN` buffer bound if it is
+expressed as a Kconfig symbol with constraints.
+
+### Broker integration harness — `scripts/validate_broker_integration_tests.sh`
+
+Today: `mqtt_functional_tests` (TLS broker 8883, 1 case),
+`tb_reconnect_integration_tests` (Mosquitto 1884, 2 cases),
+`tb_tls_integration_tests` (TLS endpoints 8885/8886, 3 cases), plus the
+setup-failure case; 26 assertions, all green on this tree. Certificates come
+from `scripts/generate_mqtt_test_certs.sh` (`/cert/`, gitignored) and the
+TLS harnesses create their own material under `cert/tls_it/` (gitignored).
+
+* TASK-029/030: extend the harness with a will observation (kill the client
+  uncleanly, read the retained availability payload from the broker). A new
+  binary means a new `validate_unity_result "…" "$BIN" "$rc" "$log" N`
+  call and a `skip` branch when Docker/certificates are missing.
+* TASK-034: a new HA mTLS case — local TLS broker from
+  `generate_mqtt_test_certs.sh`, the `hq_homeassistant` adapter connecting
+  through the TASK-033 path, discovery/state/availability asserted on the
+  wire, the TASK-030 will observed on an unclean kill, plus the negative
+  cases (unknown CA, hostname mismatch, plaintext to a TLS port). The
+  adapter binary needs its own target (the existing
+  `hq_homeassistant_tests` uses the double, not a real broker) and a Unity
+  case count in the harness.
+
+Both scripts must keep the "never pass silently" rule: a run without broker or
+certificates is reported as NOT RUN (today's harness wording) and never counted
+as passing. The plan's precondition names exit `77` with a clear message for
+tests that need a broker/certificates; the new HA cases adopt that exit code,
+the existing harness keeps its NOT RUN accounting until TASK-034 unifies them.
+
+### `examples/smart_home_ha` and its smoke test
+
+`examples/smart_home_ha/smart_home_ha.c` publishes
+`{"light":{"on":…},"uptime_ms":…,"state":…,"reason":…}` (lines 219–240),
+parses `set_light` (`parse_light_command()`, lines 258–289) and answers on
+`.../cmd/set_light/res`. `smart_home_ha_smoke_test.py` (registered as
+`smart_home_ha_smoke_test` in `examples/smart_home_ha/CMakeLists.txt:57–69`,
+label `unit`) runs the binary with no broker and asserts the lifecycle.
+
+* TASK-032: the example gains `light.brightness` (state publication and a
+  `set_brightness` handler with bounds), its README's state document,
+  discovery topic list and command table are updated, and the smoke test
+  keeps asserting "no state before ONLINE" (it does not parse the state
+  document, so no new assertion is strictly needed — the brightness
+  behaviour is covered by the unit suites).
+* TASK-035: the example README and the platform `README.md` documentation
+  list describe the final contracts; the example must still build in POSIX
+  (`defconfig/smart_home_ha.defconfig`) and in the ESP-IDF example project
+  (`examples/smart_home_ha/esp`, `defconfig/smart_home_ha_esp.defconfig`).
+
+### Not affected
+
+`tests/thingsboard/*` (the ThingsBoard integration and its mock consumers),
+`tests/config_negative/*` (no new symbol today),
+`src/integrations/hq_thingsboard/*` (TASK-033 states it explicitly), and
+`tools/layers.yml` (no new component or file: the changes stay inside
+`hq_mqtt`, `hq_homeassistant` and the header-only `hq_integration`).
+
+## Consequences
+
+* TASK-028 must approve P1 (a), P2 yes, P3 yes, P4 defer; without the
+  approval TASK-029 onward stays blocked.
+* `hq_integration.h` grows three optional fields and gains a documented
+  verified-TLS contract; every existing consumer (examples, `hq_cmd`, the
+  platform tests) compiles unchanged because the fields are optional and
+  `mqtt://` behaviour is bit-identical.
+* `hq_led_lamp` re-pins its submodule gitlink after TASK-035 and passes
+  `ca_path`/`client_cert_path`/`client_key_path` from the `/cert` paths
+  `mqtt_cfg` already resolves, instead of relying on an external verified
+  apply that the adapter would clobber.
+* Two buffer bounds move (`HA_DISCOVERY_PAYLOAD_MAX_BYTES`,
+  `MQTT_APP_MESSAGE_MAX_LEN`) because a dimmable default-schema light
+  document (560 B leanest, 1136 B contract-maximum, for `lamp01`) does not
+  fit 512 B; the measured sizes are in this record and are pinned by a test.
+* No source change in TASK-027: `bash scripts/posix_build.sh` and
+  `bash scripts/check_profiles.sh` pass on the audit commit and prove it.
+
+## Validation evidence of the audit commit
+
+Run on this tree (audit-only commit, no source change):
+
+| Check | Result |
+| --- | --- |
+| `bash scripts/posix_build.sh` | PASS (exit 0) |
+| `bash scripts/check_profiles.sh` | PASS: 18 passed, 0 failed, 6 skipped (the six ESP profiles: `IDF_PATH` is not set — recorded as *not run*) |
+| `python tools/check_deps.py --strict` (run by `check_profiles.sh`) | PASS: no cycles, no undeclared includes, no layer violations |
+| `ctest --test-dir build -L unit --output-on-failure` | PASS: 42 tests registered under the `unit` label, 0 failures (60 s wall time) |
+| `bash scripts/validate_broker_integration_tests.sh build` | PASS: 26 passed, 0 failed, 0 not-run (mqtt_functional 1 case, tb_reconnect 2 cases, tb_tls 3 cases, plus the setup-failure case) |
+| `bash scripts/esp_build.sh` | NOT RUN: no ESP-IDF/toolchain result available in this environment (`IDF_PATH` unset; the six ESP profiles were skipped by `check_profiles.sh` for the same reason) |
+
+Both commands were also re-run after this document was added, with the same
+results, confirming the ADR is documentation-only.
+
+## Task record (TASK-027)
+
+| Item | Value |
+| --- | --- |
+| HEAD before | `b8cee80` (clean worktree, only `docs/adr/` added by this task) |
+| HEAD after | this commit — documentation only (`docs/adr/`), no source, test, header, Kconfig or defconfig change |
+| Files added | `docs/adr/README.md` (index and conventions), `docs/adr/0002-ha-product-enablement.md` (this record) |
+| Files touched | `README.md` documentation index only (one bullet linking `docs/adr/`) |
+| Source files changed | none — no file under `src/`, `tests/`, `examples/`, `defconfig/`, `cmake/`, `tools/` or any Kconfig |
+| Next task | TASK-028 collects the P1–P4 approvals into this record and unblocks TASK-029 |

@@ -557,3 +557,4 @@ per-profile build/test counts are in
 - [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md) - ESP CMD output configuration
 - [HQ_CMD.md](docs/HQ_CMD.md) - hq_cmd: configuration-driven diagnostic command line
 - [WIFI_LOGGING_POLICY.md](docs/WIFI_LOGGING_POLICY.md) - Wi-Fi logging policy
+- [docs/adr/](docs/adr/README.md) - Architecture decision records of this repository (0002: Home Assistant product enablement)
