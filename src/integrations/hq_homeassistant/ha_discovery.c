@@ -175,6 +175,105 @@ static cJSON *build_device_object(const ha_discovery_device_t *device)
 }
 
 /**
+ * Is @p value one of the documented `on_command_type` values?
+ */
+static bool is_on_command_type(const char *value)
+{
+	return strcmp(value, "first") == 0 || strcmp(value, "last") == 0 ||
+	       strcmp(value, "brightness") == 0;
+}
+
+/**
+ * Add the keys of a Home Assistant `light` in its *default* schema.
+ *
+ * The state and the brightness are two templates over the one state document
+ * the device publishes, and both commands stay in the `cmd/<name>` namespace
+ * of the platform contract, so nothing about the transport changes.
+ *
+ * A light with a `brightness_command_topic` but no `brightness_state_topic`
+ * would be optimistic in Home Assistant: the UI would show a brightness the
+ * device never confirmed. The brightness pair is therefore all-or-nothing.
+ *
+ * @return false when a required key is missing or a bound is violated.
+ */
+static bool add_light_keys(cJSON *root, const ha_discovery_device_t *device,
+			   const ha_discovery_entity_t *entity)
+{
+	char command_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	char brightness_command_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	char state_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	bool has_brightness_value =
+		!is_blank(entity->brightness_value_template);
+	bool has_brightness_command = !is_blank(entity->brightness_command);
+
+	if (!is_topic_level(entity->command)) {
+		return false;
+	}
+	if (ha_discovery_command_topic(device, entity->command, command_topic,
+				       sizeof(command_topic)) !=
+	    HA_DISCOVERY_OK) {
+		return false;
+	}
+	if (has_brightness_value != has_brightness_command) {
+		return false;
+	}
+	if (has_brightness_command &&
+	    (!is_topic_level(entity->brightness_command) ||
+	     ha_discovery_command_topic(device, entity->brightness_command,
+					brightness_command_topic,
+					sizeof(brightness_command_topic)) !=
+		     HA_DISCOVERY_OK)) {
+		return false;
+	}
+	if (entity->brightness_scale != 0 &&
+	    (entity->brightness_scale < HA_DISCOVERY_BRIGHTNESS_SCALE_MIN ||
+	     entity->brightness_scale > HA_DISCOVERY_BRIGHTNESS_SCALE_MAX)) {
+		return false;
+	}
+	if (!is_blank(entity->on_command_type) &&
+	    !is_on_command_type(entity->on_command_type)) {
+		return false;
+	}
+
+	(void)cJSON_AddStringToObject(root, "command_topic", command_topic);
+	add_optional_string(root, "command_template", entity->command_template);
+	add_optional_string(root, "payload_on", entity->payload_on);
+	add_optional_string(root, "payload_off", entity->payload_off);
+
+	if (!has_brightness_command) {
+		return true;
+	}
+
+	if (ha_discovery_state_topic(device, state_topic,
+				     sizeof(state_topic)) != HA_DISCOVERY_OK) {
+		return false;
+	}
+
+	(void)cJSON_AddStringToObject(root, "brightness_state_topic",
+				      state_topic);
+	(void)cJSON_AddStringToObject(root, "brightness_value_template",
+				      entity->brightness_value_template);
+	(void)cJSON_AddStringToObject(root, "brightness_command_topic",
+				      brightness_command_topic);
+	add_optional_string(root, "brightness_command_template",
+			    entity->brightness_command_template);
+
+	/* "last" is the Home Assistant default for on_command_type and 255 for
+	 * brightness_scale, so the canonical values stay out of the document. */
+	if (!is_blank(entity->on_command_type) &&
+	    strcmp(entity->on_command_type, "last") != 0) {
+		(void)cJSON_AddStringToObject(root, "on_command_type",
+					      entity->on_command_type);
+	}
+	if (entity->brightness_scale != 0) {
+		(void)cJSON_AddNumberToObject(root, "brightness_scale",
+					      (double)entity->brightness_scale);
+	}
+
+	return true;
+}
+
+/**
  * Add the keys that depend on the Home Assistant component.
  *
  * @return false when a required key of the component is missing.
@@ -220,6 +319,9 @@ static bool add_component_keys(cJSON *root, const ha_discovery_device_t *device,
 		return true;
 	}
 
+	case HA_DISCOVERY_COMPONENT_LIGHT:
+		return add_light_keys(root, device, entity);
+
 	default:
 		return false;
 	}
@@ -238,6 +340,8 @@ const char *ha_discovery_component_name(ha_discovery_component_t component)
 		return "sensor";
 	case HA_DISCOVERY_COMPONENT_SWITCH:
 		return "switch";
+	case HA_DISCOVERY_COMPONENT_LIGHT:
+		return "light";
 	default:
 		return NULL;
 	}
@@ -355,8 +459,15 @@ ha_discovery_result_t ha_discovery_payload(const ha_discovery_device_t *device,
 	(void)cJSON_AddStringToObject(root, "name", entity->name);
 	(void)cJSON_AddStringToObject(root, "unique_id", unique_id);
 	(void)cJSON_AddStringToObject(root, "state_topic", state_topic);
-	(void)cJSON_AddStringToObject(root, "value_template",
-				      entity->value_template);
+	/* A light reads the state through state_value_template, the key name
+	 * Home Assistant documents for that component; the other components use
+	 * value_template. */
+	(void)cJSON_AddStringToObject(
+		root,
+		entity->component == HA_DISCOVERY_COMPONENT_LIGHT ?
+			"state_value_template" :
+			"value_template",
+		entity->value_template);
 	(void)cJSON_AddStringToObject(root, "availability_topic",
 				      availability_topic);
 

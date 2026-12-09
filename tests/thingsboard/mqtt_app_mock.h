@@ -17,7 +17,11 @@
 /* Track mock state for assertions */
 #define MOCK_MAX_PUBLISHES 32
 #define MOCK_MAX_TOPIC_LEN 256
-#define MOCK_MAX_MSG_LEN   1024
+/* Kept with the MQTT client's message bound (MQTT_APP_MESSAGE_MAX_LEN in
+ * mqtt_app.c) and the discovery payload bound (HA_DISCOVERY_PAYLOAD_MAX_BYTES):
+ * a record that were shorter than the client's bound would silently truncate a
+ * document the real transport delivers whole. */
+#define MOCK_MAX_MSG_LEN   1536
 
 typedef struct {
     char topic[MOCK_MAX_TOPIC_LEN];

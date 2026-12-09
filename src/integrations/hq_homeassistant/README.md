@@ -71,18 +71,59 @@ For the light switch of the platform entity set (node `lamp01`, site `default`):
 ```
 
 Keys whose value is Home Assistant's own default are left out, so a document
-stays inside one MQTT message of the platform client (512 bytes):
+stays inside one MQTT message of the platform client
+(`HA_DISCOVERY_PAYLOAD_MAX_BYTES`, the same bound as `MQTT_APP_MESSAGE_MAX_LEN`):
 
 * `payload_available` / `payload_not_available` default to `online` / `offline`,
   which is exactly what the availability topic carries;
 * `payload_on` / `payload_off` (and the switch `state_on` / `state_off`) default
   to `ON` / `OFF`, which is what the value templates render;
-* `unit_of_measurement`, `device_class`, `state_class`, `command_template` and
-  `sw_version` appear only when the entity description sets them.
+* the light `on_command_type` defaults to `last` and its `brightness_scale` to
+  `255`;
+* `unit_of_measurement`, `device_class`, `state_class`, `command_template`,
+  `brightness_command_template` and `sw_version` appear only when the entity
+  description sets them.
 
 `ha_discovery_payload()` therefore builds a document for any entity description,
 not just the platform set; `tests/hq_homeassistant/ha_discovery_test.c` compares
 the generated documents with the reference documents of the format.
+
+### Dimmable light
+
+`HA_DISCOVERY_COMPONENT_LIGHT` describes a dimmable light in Home Assistant's
+*default* schema, which keeps the per-entity contract of the other components:
+the state and the brightness are two templates over the **same** state
+document, and both commands stay on `hq/v1/<site>/<id>/cmd/<name>`:
+
+```json
+{
+  "name": "Light",
+  "unique_id": "lamp01_light",
+  "state_topic": "hq/v1/default/lamp01/state",
+  "state_value_template": "{{ 'ON' if value_json.light.on else 'OFF' }}",
+  "availability_topic": "hq/v1/default/lamp01/availability",
+  "command_topic": "hq/v1/default/lamp01/cmd/set_light",
+  "brightness_state_topic": "hq/v1/default/lamp01/state",
+  "brightness_value_template": "{{ value_json.light.brightness }}",
+  "brightness_command_topic": "hq/v1/default/lamp01/cmd/set_brightness",
+  "brightness_command_template": "{\"brightness\": {{ value }}}",
+  "on_command_type": "brightness",
+  "brightness_scale": 100,
+  "device": { "identifiers": ["lamp01"], "...": "..." }
+}
+```
+
+* `state_value_template` is the key name Home Assistant documents for a light;
+  the switch/sensor `value_template` stays as it is for those components.
+* The brightness pair (`brightness_value_template` plus `brightness_command`) is
+  all-or-nothing: a `brightness_command_topic` without a state topic would make
+  Home Assistant optimistic and show a brightness the device never confirmed, so
+  the builder rejects half a pair. A light without the pair is a valid on/off
+  light.
+* `brightness_scale` (`1..65535`, `0` = Home Assistant's default) bounds the
+  device brightness range: `light.brightness` is a value in `0..brightness_scale`.
+* `on_command_type` (`first` / `last` / `brightness`) decides when Home
+  Assistant sends `payload_on` relative to the brightness command.
 
 ## The platform entity set
 

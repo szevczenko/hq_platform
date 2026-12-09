@@ -27,17 +27,19 @@
  * host (tests/hq_homeassistant/ha_discovery_test.c) in every profile, no
  * matter which integration the profile selects.
  *
- * Example (the `light` switch of the platform smart-home state document):
+ * Example (the `light` entity of the platform smart-home state document):
  *
  * @code
  * static const ha_discovery_entity_t light = {
  *     .object_id = "light",
  *     .name = "Light",
- *     .component = HA_DISCOVERY_COMPONENT_SWITCH,
+ *     .component = HA_DISCOVERY_COMPONENT_LIGHT,
  *     .value_template = "{{ 'ON' if value_json.light.on else 'OFF' }}",
  *     .command = "set_light",
- *     .payload_on = "ON",
- *     .payload_off = "OFF",
+ *     .brightness_value_template = "{{ value_json.light.brightness }}",
+ *     .brightness_command = "set_brightness",
+ *     .brightness_command_template = "{\"brightness\": {{ value }}}",
+ *     .brightness_scale = 100,
  * };
  *
  * ha_discovery_device_t device = { .node_id = "lamp01", .device_name = "Lamp" };
@@ -78,12 +80,33 @@ extern "C" {
 /**
  * Maximum size (with NUL) of one discovery payload.
  *
- * The MQTT client accepts a 512-byte message (MQTT_APP_MESSAGE_MAX_LEN), so a
- * discovery document that does not fit this buffer could not be published
- * either; the builder reports #HA_DISCOVERY_ERR_BUFFER_TOO_SMALL instead of
- * truncating a document Home Assistant would reject.
+ * The MQTT client rejects a message at or above `MQTT_APP_MESSAGE_MAX_LEN`
+ * (1536 by default, CONFIG_MQTT_APP_MESSAGE_MAX_LEN in
+ * src/connectivity/hq_mqtt/Kconfig), so a discovery document that does not fit
+ * this buffer could not be published either; the builder reports
+ * #HA_DISCOVERY_ERR_BUFFER_TOO_SMALL instead of truncating a document Home
+ * Assistant would reject. The two bounds are documented together: a profile may
+ * only lower the message bound below this one if it publishes no document near
+ * this size.
+ *
+ * The bound is the worst case of the entity set, not of a single document: a
+ * dimmable `light` (the default schema of Home Assistant, see
+ * ha_discovery_entity_t) carries more topics and templates than a switch, and
+ * every topic repeats the device id. Measured with the contract-maximum
+ * @c node_id and @c device_name (64 characters each) and every optional light
+ * key present, the document is 1287 bytes; a document that fits here also fits
+ * the MQTT message limit.
  */
-#define HA_DISCOVERY_PAYLOAD_MAX_BYTES 512u
+#define HA_DISCOVERY_PAYLOAD_MAX_BYTES 1536u
+
+/**
+ * Bounds of a non-zero ha_discovery_entity_t::brightness_scale.
+ *
+ * Home Assistant requires `brightness_scale >= 1`; 0 in the description means
+ * "use Home Assistant's default (255)" and is left out of the document.
+ */
+#define HA_DISCOVERY_BRIGHTNESS_SCALE_MIN 1
+#define HA_DISCOVERY_BRIGHTNESS_SCALE_MAX 65535
 
 /* ------------------------------------------------------------------------- */
 /* Result codes                                                              */
@@ -115,13 +138,20 @@ typedef enum ha_discovery_result {
  *
  * The component selects the discovery topic segment and the entity-specific
  * payload keys: a `binary_sensor` carries payload_on/payload_off, a `switch`
- * carries a command topic plus payload/state on/off values, and a `sensor`
- * carries none of them.
+ * carries a command topic plus payload/state on/off values, a `sensor` carries
+ * none of them, and a `light` (the Home Assistant *default* schema) carries a
+ * command topic plus the optional brightness pair.
  */
 typedef enum ha_discovery_component {
 	HA_DISCOVERY_COMPONENT_BINARY_SENSOR = 0,
 	HA_DISCOVERY_COMPONENT_SENSOR,
-	HA_DISCOVERY_COMPONENT_SWITCH
+	HA_DISCOVERY_COMPONENT_SWITCH,
+	/**
+	 * A dimmable light in Home Assistant's *default* schema: the state and
+	 * the brightness are read from the same state document with templates,
+	 * and every command stays on `hq/v1/<site>/<id>/cmd/<name>`.
+	 */
+	HA_DISCOVERY_COMPONENT_LIGHT
 } ha_discovery_component_t;
 
 /**
@@ -129,8 +159,26 @@ typedef enum ha_discovery_component {
  *
  * Required fields are @c object_id, @c name, @c component and
  * @c value_template; every other field is optional and left out of the
- * document when it is NULL or empty. A @c switch also requires @c command
- * (the command name of `hq/v1/<site>/<id>/cmd/<name>`).
+ * document when it is NULL or empty. A @c switch and a @c light also require
+ * @c command (the command name of `hq/v1/<site>/<id>/cmd/<name>`).
+ *
+ * The light fields (#HA_DISCOVERY_COMPONENT_LIGHT):
+ *
+ *   - @c value_template becomes the light's `state_value_template` (the
+ *     documented key name of that component) and reads the on/off member of
+ *     the state document;
+ *   - @c brightness_value_template plus @c brightness_command describe the
+ *     brightness: a home assistant light whose command topic has no state
+ *     topic is silently optimistic (the UI would show a brightness the device
+ *     never confirmed), so the builder rejects one half of the pair without
+ *     the other;
+ *   - @c brightness_scale bounds the device brightness range (0 means "use
+ *     Home Assistant's default 255");
+ *   - @c on_command_type selects when Home Assistant sends the on/off command
+ *     relative to the brightness command.
+ *
+ * A light without the brightness pair is a valid on/off light and carries no
+ * brightness key at all.
  */
 typedef struct ha_discovery_entity {
 	/**
@@ -145,7 +193,8 @@ typedef struct ha_discovery_entity {
 	/**
 	 * Jinja template that extracts the value from the state document
 	 * published on the state topic, for example
-	 * `{{ value_json.light.on }}`.
+	 * `{{ value_json.light.on }}`. Emitted as `value_template`, and as
+	 * `state_value_template` for a light (its documented key name).
 	 */
 	const char *value_template;
 	/** Unit of measurement of a numeric sensor, for example "ms". */
@@ -173,6 +222,38 @@ typedef struct ha_discovery_entity {
 	const char *state_on;
 	/** State value of "off"; omitted when NULL (switch only). */
 	const char *state_off;
+	/**
+	 * Light only: template that extracts the brightness from the same state
+	 * document the @c value_template reads, for example
+	 * `{{ value_json.light.brightness }}`. Required together with
+	 * @c brightness_command.
+	 */
+	const char *brightness_value_template;
+	/**
+	 * Light only: command name of the brightness, the `<name>` of
+	 * `hq/v1/<site>/<id>/cmd/<name>`. Required together with
+	 * @c brightness_value_template.
+	 */
+	const char *brightness_command;
+	/**
+	 * Light only: template that turns the brightness Home Assistant sends
+	 * into the JSON command payload of the platform, for example
+	 * `{"brightness": {{ value }}}`. Omitted when NULL.
+	 */
+	const char *brightness_command_template;
+	/**
+	 * Light only: when Home Assistant sends the on/off command relative to
+	 * the brightness command - "first", "last" or "brightness". Omitted when
+	 * NULL or when it is Home Assistant's own default ("last").
+	 */
+	const char *on_command_type;
+	/**
+	 * Light only: upper bound of the device brightness range
+	 * (#HA_DISCOVERY_BRIGHTNESS_SCALE_MIN..#HA_DISCOVERY_BRIGHTNESS_SCALE_MAX).
+	 * 0 selects Home Assistant's default (255) and is left out of the
+	 * document; any other value outside the bounds is rejected.
+	 */
+	int brightness_scale;
 } ha_discovery_entity_t;
 
 /**
@@ -298,11 +379,21 @@ ha_discovery_config_topic(const ha_discovery_device_t *device,
  * manufacturer, model and, when supplied, the software version).
  *
  * Keys whose value is Home Assistant's own default are left out, so the whole
- * document stays inside one MQTT message of the platform client (512 bytes):
- * `payload_available`/`payload_not_available` are the "online"/"offline" of the
- * availability topic, and `payload_on`/`payload_off` (plus the switch
- * `state_on`/`state_off`) default to "ON"/"OFF". A description that overrides
- * one of those values carries the key.
+ * document stays inside one MQTT message of the platform client
+ * (#HA_DISCOVERY_PAYLOAD_MAX_BYTES): `payload_available`/
+ * `payload_not_available` are the "online"/"offline" of the availability
+ * topic, `payload_on`/`payload_off` (plus the switch `state_on`/`state_off`)
+ * default to "ON"/"OFF", and the light `on_command_type` defaults to "last"
+ * and its `brightness_scale` to 255. A description that overrides one of
+ * those values carries the key.
+ *
+ * A `light` keeps the per-entity contract of the other components: its
+ * `state_topic` and `state_value_template` read the same state document, its
+ * `brightness_state_topic` is that same topic, and both of its commands stay
+ * on `hq/v1/<site>/<id>/cmd/<name>`. The builder rejects a light that
+ * specifies only one of @c brightness_value_template and
+ * @c brightness_command: Home Assistant would otherwise switch brightness to
+ * optimistic mode and show a value the device never confirmed.
  *
  * @param[in]  device   Device description; @c node_id and @c device_name are
  *                      required.

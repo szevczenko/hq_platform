@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hq_config.h"
 #include "mqtt_backend.h"
 #include "mqtt_config.h"
 #include "osal_bin_sem.h"
@@ -26,7 +27,16 @@
 #define MIN_PING_INTERVAL_MS 1000U
 #define COMMAND_QUEUE_SIZE 8
 #define MQTT_APP_TOPIC_MAX_LEN 256
-#define MQTT_APP_MESSAGE_MAX_LEN 512
+/* Bound of one published or received message, kept in lock-step with
+ * HA_DISCOVERY_PAYLOAD_MAX_BYTES (ha_discovery.h): a dimmable Home Assistant
+ * light discovery document is larger than the 512 bytes of the on/off switch
+ * document, and a discovery document that no publication can carry would not
+ * be publishable at all. Profile-tunable (CONFIG_MQTT_APP_MESSAGE_MAX_LEN), so
+ * a RAM-constrained image can keep a smaller bound. */
+#ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+#define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
+#endif
+#define MQTT_APP_MESSAGE_MAX_LEN CONFIG_MQTT_APP_MESSAGE_MAX_LEN
 /* Bound of the wait for the transport to really close a session that was just
  * sent an MQTT DISCONNECT (see mqtt_app_deinit()). */
 #define MQTT_CLEAN_CLOSE_TIMEOUT_MS 2000U
