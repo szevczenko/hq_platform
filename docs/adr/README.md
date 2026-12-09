@@ -11,7 +11,7 @@ a file/line audit of this tree.
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0002](0002-ha-product-enablement.md) | Home Assistant product enablement: verified transport, last will, dimmable light | Accepted for the audit (TASK-027); the P1–P3 designs await approval in TASK-028, P4 (OTA) deferred |
+| [0002](0002-ha-product-enablement.md) | Home Assistant product enablement: verified transport, last will, dimmable light | Accepted: P1 (a), P2 and P3 approved, P4 deferred (outcome open, owner product D3) in TASK-028; TASK-029–TASK-035 unblocked |
 
 Conventions:
 

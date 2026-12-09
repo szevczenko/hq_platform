@@ -4,16 +4,16 @@ Date: 2026-12-09
 
 ## Status
 
-Accepted for the audit (TASK-027). The design below is the proposal of the
-platform plan TASK-027–TASK-035; the options themselves are approved in
-TASK-028 (see "Decisions" — every P1–P3 item is *proposed, awaiting
-approval*, P4 is *deferred*).
+Accepted (TASK-027 audit, TASK-028 decision checkpoint). The gap evidence is
+re-verified at `b8cee80` and the designs are approved: **P1 option (a)**,
+**P2 yes**, **P3 yes**, **P4 deferred** — the decision record with approver
+and date, and the scope it narrows, is in "Decision record (TASK-028)".
 
-Scope of this record: evidence and design only. TASK-027 changes no source
-file; the implementation lands in TASK-029 (will), TASK-030 (HA will),
-TASK-031 (light component), TASK-032 (platform light entity), TASK-033
-(verified transport composition), TASK-034 (mTLS broker test) and TASK-035
-(closeout).
+Scope of this record: evidence, design and decision. TASK-027 and TASK-028
+change no source file; the implementation lands in TASK-029 (will), TASK-030
+(HA will), TASK-031 (light component), TASK-032 (platform light entity),
+TASK-033 (verified transport composition), TASK-034 (mTLS broker test) and
+TASK-035 (closeout).
 
 Audited revision: `b8cee80` (merge of `c52438e`, the TASK-027 plan commit);
 the source tree is identical to the plan's evidence pin `0726ba9` — the only
@@ -195,10 +195,11 @@ D2 option (b) is the feature-loss fallback this gap would force).
 
 ## Decisions
 
-### P1 — verified-transport composition (G1) — *proposed: option (a)*
+### P1 — verified-transport composition (G1) — *approved: option (a)*
 
-**Chosen design (a): optional TLS material in `hq_integration_config_t`,
-applied through the verified path.**
+**Approved design (a): optional TLS material in `hq_integration_config_t`,
+applied through the verified path.** Options (b) and (c) were rejected in
+TASK-028 (see "Decision record (TASK-028)"); they are not implemented.
 
 `hq_integration.h` gains three optional, caller-owned, bounded strings with
 the same ownership rules as the existing fields (copied during init, the
@@ -244,14 +245,16 @@ Rules (all of them land in TASK-033):
    The supported composition is that the adapter is the single owner of the
    `mqtt_config` snapshot and receives the material through its own config —
    which is what the product does (it resolves the `/cert` paths and passes
-   them to `hq_integration_init()`). The reason option (b) ("external
-   transport owner" mode) was *not* chosen: it would add a second,
-   exclusive state to a contract whose documented model is "one integration
+   them to `hq_integration_init()`). Option (b) ("external transport owner"
+   mode) was rejected in TASK-028: it would add a second, exclusive
+   ownership state to a contract whose documented model is "one integration
    per image, the integration owns the session" (`hq_integration.h`, "One
    integration per image"), and the product's `mqtt_cfg` composition needs
-   only the material, not the ownership. Option (c) is (a) plus an
-   unnecessary second mode; it stays available if TASK-028 decides the
-   product must keep the transport.
+   only the material, not the ownership. TASK-028 also rejected (c) — (a)
+   plus that second mode — as unnecessary. Consequence recorded in the
+   decision: the two-owners scenario becomes a documented, rejected
+   composition rather than a test target (see "Scope narrowed by the
+   approvals", TASK-033).
 5. `keepalive_sec`, `integration_id`→`client_id`, `credential`→`password`
    and the username rule (`integration_id`, unchanged) are preserved on both
    paths, so TASK-033 keeps "no behaviour regression for `mqtt://`".
@@ -262,9 +265,9 @@ Not in the contract: raw PEM strings, certificate stores, a
 (`verified_cert_path()`, `mqtt_config.c:595–599`: must start with `/cert/`,
 no `..`), so the adapter does not duplicate that policy.
 
-### P2 — last will (G2) — *proposed: do it*
+### P2 — last will (G2) — *approved: do it*
 
-**Chosen design: a bounded, optional will description on `mqtt_app`, used by
+**Approved design: a bounded, optional will description on `mqtt_app`, used by
 the HA adapter for the availability topic.**
 
 1. `mqtt_app.h` gains
@@ -351,9 +354,9 @@ The will topic/payload must equal what the discovery documents advertise
 `payload_available`/`payload_not_available` defaults of `ha_discovery.c`),
 which is the DoD of TASK-030.
 
-### P3 — dimmable light (G3) — *proposed: do it*
+### P3 — dimmable light (G3) — *approved: do it*
 
-**Chosen design: `HA_DISCOVERY_COMPONENT_LIGHT` in the pure-logic builder
+**Approved design: `HA_DISCOVERY_COMPONENT_LIGHT` in the pure-logic builder
 plus a light entity in the platform entity set.**
 
 Home Assistant documents the MQTT light in three schemas (`default`, `json`,
@@ -514,7 +517,7 @@ its own range and the response carries the rejection. The adapter documents
 the two members it now requires in `hq_integration.h` ("publish_state") and
 in the `smart_home_ha` example.
 
-### P4 — OTA for the HA profile — *deferred*
+### P4 — OTA for the HA profile — *approved: deferred*
 
 The HA profile has no OTA *trigger*: the ThingsBoard path (`tb_ota_manager`,
 inside `src/integrations/hq_thingsboard`) needs a ThingsBoard session and is
@@ -523,12 +526,14 @@ therefore absent from the HA profile, while the platform's transport
 `src/connectivity/hq_ota_http/Kconfig`, and present in the generated config of
 the `smart_home_ha` profile) but has no caller outside its own tests:
 `hq_ota_http_download()` is invoked only from `tests/hq_ota_http`. This ADR
-records the decision as **explicitly deferred, out of scope of
+records the decision as **approved as deferred, out of scope of
 TASK-027–TASK-035**:
 
 * Owner: the product plan — `hq_led_lamp` decision **D3** (product tasks,
   "OTA under the HA profile", default proposal (c) defer with a documented
-  manual OTA, decided after HIL).
+  manual OTA, decided after HIL). D3 was still open at TASK-028; it owns this
+  platform decision, so P4 is approved as "defer" but its *outcome* stays
+  open until D3 closes (see "Decision record (TASK-028)").
 * Platform follow-up: none until D3 asks for one. If D3 selects option (a)
   (`HQ_OTA_HTTP` in the HA profile), it becomes a new platform task in the
   product plan's next revision — not a silent scope extension of this plan.
@@ -536,6 +541,120 @@ TASK-027–TASK-035**:
   retained in every profile, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` stays
   in all `sdkconfig.defaults*`, and a manual `idf.py flash` is the
   documented path (product TASK-507).
+
+## Decision record (TASK-028)
+
+Approval checkpoint of the four decisions that block TASK-029 onward. The
+approver is the project owner (`hq_led_lamp` / `hq_platform`), recorded here
+by role and name; the date is the TASK-028 checkpoint. No decision was
+approved with a deviation from its proposed default, and no option was left
+open for P1–P3.
+
+Approval basis: the owner released TASK-028 for execution with the defaults
+recorded in the plan's "Decisions requiring approval" section and in the
+TASK-027 design sections unamended, so each approved option below is the
+plan's default proposal and not an alternative chosen here. The record is
+written by the TASK-028 agent on the owner's behalf (the commit carries
+`Co-authored-by: openhands`), which is why the approver is named with an
+explicit role and the basis is stated: a later reader must be able to tell an
+approval given by the owner from one inferred by an automation. If the owner
+wants a different option, this table is amended in a follow-up commit and the
+affected task is re-scoped before it starts — TASK-029 (P2) is the first task
+that depends on these rows.
+
+| ID | Question | Approved option | Approver | Date | Status |
+| --- | --- | --- | --- | --- | --- |
+| P1 | Verified-transport composition (G1) | **(a)** optional TLS material in `hq_integration_config_t`, applied through `mqtt_config_apply_verified()`; (b) "external transport owner" mode rejected, (c) "both" rejected | Dmytro Shevchenko (project owner) | 2026-12-09 | **approved** |
+| P2 | Broker last will (G2) | **do it** — `mqtt_app` will support + HA adapter uses it for the availability topic | Dmytro Shevchenko (project owner) | 2026-12-09 | **approved** |
+| P3 | Dimmable `light` entity (G3) | **do it in the platform** — `HA_DISCOVERY_COMPONENT_LIGHT` + platform entity set; product keeps `light.on`/`light.brightness` | Dmytro Shevchenko (project owner) | 2026-12-09 | **approved** |
+| P4 | OTA for the HA profile | **defer** — out of scope of TASK-027–TASK-035; the *outcome* is owned by the product decision D3 (whose option is still open) | Dmytro Shevchenko (project owner) | 2026-12-09 | **approved as deferred; outcome open, owner product D3** |
+
+Consequences of the approvals for the task graph:
+
+| Decision | Blocks | Blocking scope (what could not start without it) |
+| --- | --- | --- |
+| P1 → (a) | TASK-033, TASK-034 | the verified-TLS contract shape in `hq_integration.h` and the mTLS end-to-end test that exercises it |
+| P2 → do it | TASK-029, TASK-030 (and the TASK-034 will observation) | the `mqtt_app` will API and the HA availability will |
+| P3 → do it | TASK-031, TASK-032 (and the TASK-034 discovery/command assertions) | the `light` component/entity set and the discovery payload budget |
+| P4 → defer | nothing in this plan | the HA profile's OTA trigger only; the outcome is owned by product D3 |
+
+* TASK-029–TASK-035 are **unblocked**; P1–P3 each have a decided option, so
+  no task has to carry an unresolved design question.
+* P4 blocks nothing in this plan. It stays open as an *outcome* only: if the
+  product's D3 selects "enable `HQ_OTA_HTTP` in the HA profile", that becomes
+  a new platform task (product-plan revision), never a silent extension here.
+  The platform-side owner of the open outcome is the product plan's D3
+  (owner: project owner), scope: the HA profile's OTA trigger.
+* Rejected P1 options are not implemented and are not tested: there is no
+  "external transport owner" flag and no second transport mode. The
+  composition that (b) would have supported is documented as rejected below.
+* The rejected P3 alternatives (JSON/template light schemas, `switch` +
+  `number` pair) stay recorded above; TASK-031/032 implement the default
+  schema only.
+
+## Scope narrowed by the approvals (TASK-029–TASK-035)
+
+Only the tasks where an approval changes what is built or tested are listed;
+every other task keeps its scope from the plan verbatim.
+
+* **TASK-029 (will, P2 yes)** — unchanged.
+* **TASK-030 (HA will, P2 yes)** — unchanged.
+* **TASK-031 (light component, P3 yes)** — unchanged; the default-schema
+  design with `HA_DISCOVERY_COMPONENT_LIGHT` and the raised
+  `HA_DISCOVERY_PAYLOAD_MAX_BYTES`/`MQTT_APP_MESSAGE_MAX_LEN` bounds is the
+  approved scope.
+* **TASK-032 (platform light entity, P3 yes)** — unchanged.
+* **TASK-033 (verified transport, P1 (a))** — narrowed. Under option (a) the
+  adapter is the single owner of the verified snapshot, so the plan's
+  requirement "a second `hq_integration_init()` after an external verified
+  apply does not drop the TLS material" holds only in the form the approved
+  design supports:
+  * the adapter applies its own `mqtt_verified_config_t` through
+    `mqtt_config_apply_verified()`; a second init that carries the same
+    `/cert` paths re-applies the same CA/cert/key, so the material and the
+    verified snapshot stay current — that case is tested;
+  * an external apply whose address/client id/TLS material *differs* from the
+    adapter's config is replaced by the adapter's snapshot (option (b) is
+    rejected), and the task documents that as a rejected composition instead
+    of promising preservation;
+  * the plan's "(or introduce the approved P1 mechanism)" wording resolves
+    to the three `hq_integration_config_t` fields; no additional mechanism is
+    approved.
+* **TASK-034 (mTLS broker test)** — narrowed: the mTLS case proves the
+  adapter-owned composition of TASK-033. There is no "external owner"
+  negative case (nothing to test: the mode does not exist).
+* **TASK-035 (closeout)** — unchanged, plus one addition: the closeout must
+  state that P1 (b)/(c) are rejected, that P4 stays deferred with the product
+  D3 as owner, and must not claim a supported external-transport-owner mode.
+
+### Product-plan impact — reported, not applied
+
+The approvals have two consequences that are **outside this repository** and
+therefore were *reported to the user* by TASK-028 instead of being written
+into `/home/dima/projects/hq_workspace/tasks/hq_led_lamp-tasks.md`:
+
+1. **Product D2 default vs. P3.** The product plan's D2 ("brightness
+   coverage") defaults to (a) — *the product publishes its own discovery
+   documents for a dimmable light* — precisely because the platform entity set
+   was on/off only. With P3 approved, the platform provides that entity, so
+   the product's option (c) ("extend the platform entity set") is what
+   actually happens, and option (a) would now duplicate the platform's
+   discovery documents. The product plan's D2 default and the TASK-502+
+   scope notes assume (a); updating them is a product-plan edit the user must
+   make (or delegate), not a silent change from here.
+2. **Product D4 / the adapter as single transport owner (P1 (a)).** D4 files
+   the missing LWT, which P2 now closes; D4's "platform follow-up task" is
+   satisfied by TASK-030 and needs no product-side action beyond re-pinning.
+   In addition, under P1 (a) the product must **stop relying on its own
+   `mqtt_cfg` verified apply being preserved across `hq_integration_init()`**:
+   after the re-pin, the HA profile passes the `/cert` paths through
+   `hq_integration_config_t` and lets the adapter own the snapshot (the
+   `mqtt_cfg` apply stays valid for the ThingsBoard profile only). Any product
+   task that asserts the old composition needs a plan update — reported, not
+   applied here.
+
+Neither item changes the platform plan: TASK-029–TASK-035 are executed as
+narrowed above, and the product plan is updated by its own task (TASK-501).
 
 ## Design deltas relative to the plan text
 
@@ -569,7 +688,7 @@ resolved above and needs no product-plan change:
 | Suite | Now | Extend in |
 | --- | --- | --- |
 | `ha_discovery_test.c` (17 cases, `hq_homeassistant_discovery_tests`, every profile) | component names, topics, switch/sensor/binary_sensor payloads, bounds, escaping, `test_payload_fits_the_transport_limit` | TASK-031: `HA_DISCOVERY_COMPONENT_LIGHT` name/topic; exact light payload reference document (all keys above); brightness-pair validation (half-specified → `INVALID_ARGUMENT`); `on_command_type`/`brightness_scale` validation and default omission; unchanged switch/sensor references; raised payload bound + worst-case size |
-| `ha_integration_test.c` (22 cases, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030: will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032: discovery topic becomes `homeassistant/light/<id>/light/config`, the light document carries brightness, `set_brightness` command flow and `.../res`, out-of-range brightness rejection. TASK-033: `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply; `mqtts://` without CA rejected; second init after an external verified apply does not drop TLS material (needs a mock that records `mqtt_config_apply_verified()`/the validation callback — see below) |
+| `ha_integration_test.c` (22 cases, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030: will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032: discovery topic becomes `homeassistant/light/<id>/light/config`, the light document carries brightness, `set_brightness` command flow and `.../res`, out-of-range brightness rejection. TASK-033: `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply; `mqtts://` without CA rejected; a second init after an external verified apply keeps the adapter as the single snapshot owner (the mock records the second `mqtt_config_apply_verified()` call) — option (b)/(c) rejected in TASK-028, so no "external owner" case (see below) |
 
 Test double gap: `tests/thingsboard/mqtt_app_mock.c` implements the
 `mqtt_app.h`/`mqtt_config.h` surface manually (no `mqtt_config_apply_verified`,
@@ -661,8 +780,9 @@ label `unit`) runs the binary with no broker and asserts the lifecycle.
 
 ## Consequences
 
-* TASK-028 must approve P1 (a), P2 yes, P3 yes, P4 defer; without the
-  approval TASK-029 onward stays blocked.
+* TASK-028 approved P1 (a), P2 yes, P3 yes, P4 defer (see "Decision record
+  (TASK-028)"); TASK-029 onward is unblocked. Only P4's outcome stays open,
+  owned by the product decision D3, and it blocks nothing in this plan.
 * `hq_integration.h` grows three optional fields and gains a documented
   verified-TLS contract; every existing consumer (examples, `hq_cmd`, the
   platform tests) compiles unchanged because the fields are optional and
@@ -670,13 +790,13 @@ label `unit`) runs the binary with no broker and asserts the lifecycle.
 * `hq_led_lamp` re-pins its submodule gitlink after TASK-035 and passes
   `ca_path`/`client_cert_path`/`client_key_path` from the `/cert` paths
   `mqtt_cfg` already resolves, instead of relying on an external verified
-  apply that the adapter would clobber.
+  apply that the adapter owns (P1 (a); see "Product-plan impact").
 * Two buffer bounds move (`HA_DISCOVERY_PAYLOAD_MAX_BYTES`,
   `MQTT_APP_MESSAGE_MAX_LEN`) because a dimmable default-schema light
   document (560 B leanest, 1136 B contract-maximum, for `lamp01`) does not
   fit 512 B; the measured sizes are in this record and are pinned by a test.
-* No source change in TASK-027: `bash scripts/posix_build.sh` and
-  `bash scripts/check_profiles.sh` pass on the audit commit and prove it.
+* No source change in TASK-027/TASK-028: `bash scripts/posix_build.sh` and
+  `bash scripts/check_profiles.sh` pass on both commits and prove it.
 
 ## Validation evidence of the audit commit
 
@@ -694,6 +814,26 @@ Run on this tree (audit-only commit, no source change):
 Both commands were also re-run after this document was added, with the same
 results, confirming the ADR is documentation-only.
 
+## Validation evidence of the decision commit (TASK-028)
+
+Run on this tree after the decision record was written (documentation-only
+change; re-verified so the record never claims an unrun check):
+
+| Check | Result |
+| --- | --- |
+| `cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON` + `cmake --build build` | PASS (exit 0) |
+| `ctest --test-dir build -L unit --output-on-failure` | PASS: 42 tests, 0 failures (60 s) |
+| `bash scripts/check_profiles.sh` (without `IDF_PATH`) | PASS: 18 passed, 0 failed, 6 skipped (six ESP profiles — `IDF_PATH` unset, recorded as *not run*) |
+| `python tools/check_deps.py --strict` | PASS: no cycles, no undeclared includes, no layer violations |
+| `bash scripts/validate_broker_integration_tests.sh build` | PASS: 26 passed, 0 failed, 0 not-run |
+| `bash scripts/esp_build.sh` equivalent — `source /home/dima/projects/esp-idf/export.sh`, `examples/esp/wifi_provisioning_demo`, `rm -f sdkconfig`, `idf.py fullclean`, `idf.py build` | **RUN, PASS**: `Project build complete`, no `error:`, 1 pre-existing warning |
+| `bash scripts/check_profiles.sh` *with* `IDF_PATH` exported | **FAIL on an environment prerequisite, not on the tree**: with `IDF_PATH` set the script selects the ESP-IDF venv interpreter (`~/.espressif/python_env/idf5.5_py3.12_env/bin/python3`) for the POSIX profile configure too, and that venv cannot `import jsonschema`, so `cmake/codegen.cmake:70` aborts every POSIX configure (16 passed, 7 failed; the three ESP profiles still configure). The same script passes 18/0/6 without `IDF_PATH` and the ESP binaries build with `IDF_PATH` set, so this is a local toolchain gap (`pip install pyyaml jsonschema` into the IDF venv), not a repository regression — the commit changes only Markdown. |
+| `pytest tests/tools` (the `tools_tests` suite) | PASS: 130 passed |
+
+The TASK-027 row above records `bash scripts/esp_build.sh` as *not run* for
+that commit; it was run here and passes, so no ESP check remains unrun for the
+audit or the decision record.
+
 ## Task record (TASK-027)
 
 | Item | Value |
@@ -704,3 +844,16 @@ results, confirming the ADR is documentation-only.
 | Files touched | `README.md` documentation index only (one bullet linking `docs/adr/`) |
 | Source files changed | none — no file under `src/`, `tests/`, `examples/`, `defconfig/`, `cmake/`, `tools/` or any Kconfig |
 | Next task | TASK-028 collects the P1–P4 approvals into this record and unblocks TASK-029 |
+
+## Task record (TASK-028)
+
+| Item | Value |
+| --- | --- |
+| HEAD before | `a9d8615` (TASK-027 audit commit, clean worktree) |
+| HEAD after | this commit — documentation only (`docs/adr/`), no source, test, header, Kconfig or defconfig change |
+| Files touched | `docs/adr/0002-ha-product-enablement.md` (Status, P1–P4 headings, "Decision record", "Scope narrowed by the approvals", "Validation evidence of the decision commit", this record) and `docs/adr/README.md` (status column only) |
+| Decisions recorded | P1 (a) approved, P2 do-it approved, P3 do-it-in-the-platform approved, P4 defer approved (outcome open, owner product D3) |
+| Scope notes adjusted | TASK-033 and TASK-034 narrowed (the external-transport-owner composition is rejected; the second-init case is tested only for the adapter's own re-apply), TASK-035 gains one closeout statement; TASK-029–TASK-032 unchanged |
+| Product-plan impact | two items reported to the user (product D2 default vs. P3, product D4 + `mqtt_cfg`/single-owner under P1 (a)); `tasks/hq_led_lamp-tasks.md` was **not** modified |
+| Blocks | none for TASK-029 onward; the open P4 outcome blocks nothing in this plan |
+| Next task | TASK-029 (broker last will, P2) — first implementation task, unblocked by the P2 approval |
