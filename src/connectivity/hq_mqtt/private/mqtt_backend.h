@@ -78,6 +78,14 @@ typedef void (*hq_mqtt_backend_event_cb_t)(const hq_mqtt_backend_event_t *event,
  *
  * The string pointers are borrowed: they must stay valid until the session is
  * closed, exactly like the configuration and candidate buffers that own them.
+ *
+ * The will fields describe the MQTT last will carried in the CONNECT packet:
+ * the broker publishes `will_payload` on `will_topic` when the session ends
+ * without an MQTT DISCONNECT.  A NULL or empty `will_topic` means "no will"
+ * and a backend must then emit a CONNECT packet without the will flag and
+ * without the will fields (byte-identical to a build without will support).
+ * The will is a CONNECT property, so it is registered once per session; the
+ * clean-disconnect path (hq_mqtt_backend_disconnect()) never publishes it.
  */
 typedef struct {
 	const char *address;
@@ -90,6 +98,14 @@ typedef struct {
 	const char *tls_ca_pem;
 	const char *tls_client_cert_pem;
 	const char *tls_client_key_pem;
+	/** Will topic; NULL or empty disables the will entirely. */
+	const char *will_topic;
+	/** Will payload; NULL is treated as a zero-length payload. */
+	const char *will_payload;
+	/** Will QoS (0 or 1); ignored when will_topic is not set. */
+	int will_qos;
+	/** Retain flag of the will; ignored when will_topic is not set. */
+	bool will_retain;
 } hq_mqtt_backend_connect_opts_t;
 
 /* ------------------------------------------------------------------------- */
@@ -125,10 +141,20 @@ void hq_mqtt_backend_stop(void);
 hq_mqtt_backend_session_t *
 hq_mqtt_backend_connect(const hq_mqtt_backend_connect_opts_t *opts);
 
-/** Close a session without sending an MQTT DISCONNECT packet. */
+/**
+ * @brief Close a session without sending an MQTT DISCONNECT packet.
+ *
+ * The broker therefore treats this as an unclean termination and publishes
+ * the will registered by the session's CONNECT.
+ */
 void hq_mqtt_backend_abort(hq_mqtt_backend_session_t *session);
 
-/** Send an MQTT DISCONNECT packet and close the session. */
+/**
+ * @brief Send an MQTT DISCONNECT packet and close the session.
+ *
+ * This is the spec-defined clean shutdown: the broker drops the session and
+ * never publishes its will.
+ */
 void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session);
 
 bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,

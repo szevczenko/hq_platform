@@ -303,6 +303,22 @@ hq_mqtt_backend_connect(const hq_mqtt_backend_connect_opts_t *opts)
 	connect_opts.keepalive = opts->keepalive_sec;
 	connect_opts.clean = opts->clean_session;
 
+	/* The will is a CONNECT property.  mg_mqtt_login() emits the will
+	 * (topic, payload, QoS flags and MQTT_WILL_RETAIN) only when
+	 * connect_opts.topic.len > 0, so an unset will leaves the CONNECT packet
+	 * byte-identical to a will-less build.  Retain is set only together with
+	 * the will: mg_mqtt_login() applies the flag unconditionally. */
+	if (opts->will_topic != NULL && opts->will_topic[0] != '\0') {
+		connect_opts.topic = mg_str(opts->will_topic);
+		connect_opts.message =
+			mg_str(opts->will_payload ? opts->will_payload : "");
+		connect_opts.qos = (uint8_t)opts->will_qos;
+		connect_opts.retain = opts->will_retain;
+		osal_log_info("MQTT will topic=%s qos=%d retain=%d",
+			      opts->will_topic, opts->will_qos,
+			      opts->will_retain ? 1 : 0);
+	}
+
 	session->nc = mg_mqtt_connect(&mgr, opts->address, &connect_opts,
 				      backend_session_ev_handler, session);
 	if (session->nc == NULL) {
@@ -328,7 +344,12 @@ void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session)
 		return;
 	if (session->nc != NULL) {
 		mg_mqtt_disconnect(session->nc, NULL);
-		session->nc->is_closing = 1;
+		/* mg_send() only appends to the send buffer, so the session must be
+		 * *drained*, not closed: is_closing would make the next poll drop the
+		 * buffered DISCONNECT, and a broker that never receives it treats the
+		 * close as unclean and publishes the will.  Mongoose closes the
+		 * connection itself once the buffer is flushed (is_draining). */
+		session->nc->is_draining = 1;
 	}
 }
 

@@ -472,6 +472,36 @@ if(NOT ESP_PLATFORM)
   )
 
   message(STATUS "Tests: Building MQTT functional test application (mqtt_functional_tests)")
+
+  # ---- MQTT broker last-will integration test (real broker, plaintext 1887) ----
+  # Drives the real mqtt_app against a plaintext Mosquitto the broker harness
+  # starts: a clean mqtt_app_deinit() must not publish the will, while a
+  # client process that dies without an MQTT DISCONNECT must make the broker
+  # publish the retained will to an observer connected to the same broker.
+  # A plaintext listener keeps this suite independent of the generated
+  # certificate set; the will, not the PKI, is what it verifies.
+  # The binary is not registered with ctest: it needs a broker, so the harness
+  # (scripts/validate_broker_integration_tests.sh) runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  add_executable(mqtt_will_broker_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_will_broker_test.c
+  )
+
+  target_include_directories(mqtt_will_broker_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_link_libraries(mqtt_will_broker_tests
+    hq_mqtt
+    hq_mongoose
+    unity
+    pthread
+  )
+
+  message(STATUS "Tests: Building MQTT last-will broker test (mqtt_will_broker_tests)")
   endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Mongoose process poll-thread invocation tests ----

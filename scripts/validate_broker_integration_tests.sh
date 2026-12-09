@@ -2,11 +2,15 @@
 #
 # Validate broker-dependent integration test executables
 #
-# Builds the POSIX test tree and runs the three broker integration tests with
+# Builds the POSIX test tree and runs the four broker integration tests with
 # their documented harnesses:
 #
 #   * mqtt_functional_tests         local TLS broker on 127.0.0.1:8883
 #                                   (certificates from the repo `cert/` dir)
+#   * mqtt_will_broker_tests        plaintext Mosquitto on 127.0.0.1:1887;
+#                                   asserts the broker last will: a clean
+#                                   mqtt_app_deinit() does not publish it,
+#                                   an unclean client termination does
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -148,16 +152,17 @@ cmake -B "$BUILD_DIR" \
 cmake --build "$BUILD_DIR" > "$BUILD_DIR/build_529.log" 2>&1
 
 FUNC_BIN="$TESTS_DIR/mqtt_functional_tests"
+WILL_BIN="$TESTS_DIR/mqtt_will_broker_tests"
 RECON_BIN="$TESTS_DIR/tb_reconnect_integration_tests"
 TLS_BIN="$TESTS_DIR/tb_tls_integration_tests"
 
-if [ ! -x "$FUNC_BIN" ] || [ ! -x "$RECON_BIN" ] || [ ! -x "$TLS_BIN" ]; then
-    bad "build did not produce all three integration executables"
+if [ ! -x "$FUNC_BIN" ] || [ ! -x "$WILL_BIN" ] || [ ! -x "$RECON_BIN" ] || [ ! -x "$TLS_BIN" ]; then
+    bad "build did not produce all four integration executables"
     printf '\n== VALIDATION SUMMARY: %d passed, %d failed, %d skipped ==\n' \
         "$pass" "$fail" "$skipped"
     exit 1
 fi
-ok "build produced all three integration executables"
+ok "build produced all four integration executables"
 
 # -----------------------------------------------------------------------------
 # Infrastructure availability flags.
@@ -211,6 +216,55 @@ EOF
             validate_unity_result "mqtt_functional_tests" "$FUNC_BIN" "$rc" "$log" 1
         fi
         docker rm -f "$FUNC_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1b) mqtt_will_broker_tests — broker last will on a plaintext broker.
+#
+# The will is a broker-session property, so the assertion is the real one: a
+# clean mqtt_app_deinit() (MQTT DISCONNECT) must not publish the will, an
+# unclean client termination must.  A plaintext listener keeps the suite
+# independent of the generated certificate set; the mTLS case is TASK-034.
+# The binary exits 77 when no broker answers, which is reported as NOT RUN and
+# never counted as a pass.
+# -----------------------------------------------------------------------------
+note "mqtt_will_broker_tests — broker last will on 127.0.0.1:1887"
+WILL_BROKER="hq_t529_mqtt_will"
+if [ ! -x "$WILL_BIN" ]; then
+    skip "executable missing: $WILL_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1887 not started"
+else
+    WWORKDIR="$BUILD_DIR/t529_will"
+    mkdir -p "$WWORKDIR"
+    cat > "$WWORKDIR/mosquitto.conf" <<EOF
+listener 1887 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$WILL_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$WILL_BROKER" \
+        -p 1887:1887 \
+        -v "$WWORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" >/dev/null 2>&1; then
+        skip "broker container failed to start; mqtt_will_broker_tests not run"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$WILL_BROKER"; then
+            skip "broker did not stay up; mqtt_will_broker_tests not run"
+        else
+            wlog="$BUILD_DIR/mqtt.will.log"
+            (cd "$PROJECT_DIR" && HQ_WILL_BROKER_URL="mqtt://127.0.0.1:1887" \
+                timeout 120 "$WILL_BIN") > "$wlog" 2>&1
+            wrc=$?
+            if [ "$wrc" -eq 77 ]; then
+                skip "mqtt_will_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "mqtt_will_broker_tests" "$WILL_BIN" \
+                    "$wrc" "$wlog" 2
+            fi
+        fi
+        docker rm -f "$WILL_BROKER" >/dev/null 2>&1
     fi
 fi
 

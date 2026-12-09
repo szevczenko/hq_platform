@@ -90,6 +90,36 @@ typedef struct {
 	bool reconnect_exponential_backoff;
 } mqtt_connection_policy_t;
 
+/** Maximum will topic length, excluding the terminating NUL. */
+#define MQTT_APP_WILL_TOPIC_MAX_LEN 256u
+/** Maximum will payload length, excluding the terminating NUL. */
+#define MQTT_APP_WILL_PAYLOAD_MAX_LEN 128u
+
+/**
+ * @brief Bounded description of the broker last will (LWT).
+ *
+ * A will is a CONNECT property: the broker publishes it on the will topic
+ * when the session ends without an MQTT DISCONNECT (link loss, reset,
+ * keepalive expiry) and never publishes it after a clean DISCONNECT, which is
+ * exactly what mqtt_app_deinit() sends.  It is a property of the MQTT
+ * *consumer* (for example the Home Assistant availability topic), not broker
+ * configuration: it is deliberately kept out of mqtt_config and out of
+ * mqtt_config_snapshot_t.
+ */
+typedef struct {
+	/** Will topic; required and must be non-empty. */
+	const char *topic;
+	/**
+	 * Will payload.  May be NULL (an empty payload) or empty; a zero-length
+	 * retained payload is how MQTT deletes a retained message.
+	 */
+	const char *payload;
+	/** Will QoS: 0 or 1, like mqtt_app_post_data(). */
+	int qos;
+	/** Retain the will on the broker (required for an availability topic). */
+	bool retain;
+} mqtt_will_t;
+
 void mqtt_app_init(void);
 void mqtt_app_deinit(void);
 
@@ -158,6 +188,57 @@ void mqtt_app_set_safety_callbacks(mqtt_connect_callback_t connect_cb,
  */
 void mqtt_app_set_config_validation_callback(
 	mqtt_config_validation_callback_t cb);
+
+/**
+ * @brief Register (or clear) the broker last will of the MQTT consumer.
+ *
+ * The platform copies the description into owned, bounded buffers
+ * (MQTT_APP_WILL_TOPIC_MAX_LEN / MQTT_APP_WILL_PAYLOAD_MAX_LEN): the caller
+ * keeps ownership of the strings it passes in, and may free or reuse them
+ * immediately.  Passing NULL clears the will.
+ *
+ * The call is rejected without touching any state (`false`, no partial
+ * update: the previously registered will, if any, stays in effect) when
+ * `will` is non-NULL and
+ *   * `will->topic` is NULL or empty or longer than
+ *     MQTT_APP_WILL_TOPIC_MAX_LEN,
+ *   * the payload (NULL counts as empty) is longer than
+ *     MQTT_APP_WILL_PAYLOAD_MAX_LEN,
+ *   * `will->qos` is neither 0 nor 1.
+ *
+ * Ownership pattern (identical to the configuration-owner setters above):
+ *   * ONE OWNER AT A TIME.  The will belongs to the MQTT consumer that owns
+ *     the MQTT session, not to the platform and not to the broker
+ *     configuration.  A later call replaces or clears the WHOLE will, so an
+ *     integration that deinitializes must call
+ *     mqtt_app_set_will(NULL) after its own final publication and before
+ *     mqtt_app_deinit(); otherwise a subsequent session (another image, or a
+ *     second consumer) would silently inherit the previous owner's will.
+ *   * Thread-safe and idempotent; the same values registered twice leave
+ *     exactly one will.
+ *   * Legal before mqtt_app_init() (the usual place: an integration registers
+ *     its will before the first connect) and at any time while the transport
+ *     is stopped.
+ *
+ * A will is a CONNECT property, so a call that arrives while a session is
+ * live does not and cannot alter that session: the registered will takes
+ * effect on the next connect and is never applied retroactively.  The
+ * platform does not silently defer it as a pending update either - the next
+ * connect simply uses whatever is registered when it runs.
+ *
+ * A clean mqtt_app_deinit() sends an MQTT DISCONNECT and waits (bounded) for
+ * the transport to flush it and close the session before it stops the
+ * transport, so the broker does NOT publish the will in that case (MQTT
+ * 3.1.1, section 3.1.2.5); only an unclean termination does.  The wait bounds
+ * a peer that never closes the connection; it never turns a clean shutdown
+ * into an unclean one.
+ *
+ * The registration itself survives mqtt_app_deinit(): it is consumer
+ * ownership state (like the observer registry), not a transport resource.
+ * That is why clearing it is the consumer's deinitialization duty described
+ * above and not something the platform does behind the owner's back.
+ */
+bool mqtt_app_set_will(const mqtt_will_t *will);
 
 /* Must be called before mqtt_app_init() or while transport is fully stopped. */
 void mqtt_app_set_connection_policy(const mqtt_connection_policy_t *policy);

@@ -494,9 +494,28 @@ static void test_mock_transport_suback_and_puback_tracking(void)
 	destroy_test_client(client);
 }
 
+static void test_client_registers_no_broker_will(void)
+{
+	tb_client_t *client = create_test_client();
+
+	TEST_ASSERT_NOT_NULL(client);
+
+	/* The last will is a property of the MQTT consumer that owns the
+	 * availability topic.  The ThingsBoard consumer owns none, so it must
+	 * never register one: an unset will keeps the CONNECT packet
+	 * byte-identical to the will-less behaviour the product was pinned to. */
+	TEST_ASSERT_EQUAL(0, mock_will_set_count);
+	TEST_ASSERT_FALSE(mock_will.active);
+	TEST_ASSERT_FALSE(mock_will_at_init.active);
+	TEST_ASSERT_EQUAL_STRING("", mock_will_at_init.topic);
+
+	destroy_test_client(client);
+}
+
 void run_client_tests(void)
 {
 	RUN_TEST(test_client_lifecycle);
+	RUN_TEST(test_client_registers_no_broker_will);
 	RUN_TEST(test_tls_adapter_configuration);
 	RUN_TEST(test_client_init_null_params);
 	RUN_TEST(test_client_request_id);

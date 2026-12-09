@@ -30,6 +30,18 @@ typedef struct {
     int qos;
 } mock_subscribe_record_t;
 
+/* Observation of the broker last will registered through mqtt_app_set_will().
+ * `active` is false after a clear (mqtt_app_set_will(NULL)) or before the first
+ * registration, and `topic`/`payload` keep the last registered values so a
+ * test can assert both what was registered and that it was cleared. */
+typedef struct {
+    bool active;
+    char topic[MOCK_MAX_TOPIC_LEN];
+    char payload[MOCK_MAX_MSG_LEN];
+    int qos;
+    bool retain;
+} mock_will_record_t;
+
 /* Globals for test inspection */
 extern mock_publish_record_t mock_publishes[];
 extern int mock_publish_count;
@@ -41,6 +53,10 @@ extern mqtt_connection_policy_t mock_connection_policy;
 extern int mock_suback_count;
 extern int mock_puback_count;
 extern int mock_subscription_replay_count;
+extern mock_will_record_t mock_will;
+extern int mock_will_set_count;
+extern int mock_will_clear_count;
+extern mock_will_record_t mock_will_at_init;
 
 /* Reset all mock state */
 void mqtt_app_mock_reset(void);

@@ -28,6 +28,10 @@ mqtt_connection_policy_t mock_connection_policy = {
 int mock_suback_count = 0;
 int mock_puback_count = 0;
 int mock_subscription_replay_count = 0;
+mock_will_record_t mock_will;
+int mock_will_set_count = 0;
+int mock_will_clear_count = 0;
+mock_will_record_t mock_will_at_init;
 
 static mqtt_connect_callback_t s_connect_cb = NULL;
 static mqtt_disconnect_callback_t s_disconnect_cb = NULL;
@@ -141,6 +145,10 @@ void mqtt_app_mock_reset(void)
     s_has_connected_once = false;
     s_config_initialized = false;
     s_verified_config_current = false;
+    mock_will_set_count = 0;
+    mock_will_clear_count = 0;
+    memset(&mock_will, 0, sizeof(mock_will));
+    memset(&mock_will_at_init, 0, sizeof(mock_will_at_init));
     memset(mock_publishes, 0, sizeof(mock_publishes));
     memset(mock_subscribes, 0, sizeof(mock_subscribes));
     memset(s_subscriptions, 0, sizeof(s_subscriptions));
@@ -192,6 +200,10 @@ void mqtt_app_mock_deliver_message(const char *topic, const char *payload,
 
 void mqtt_app_init(void)
 {
+    /* The will is a CONNECT property: record what the session would carry at
+     * connect time, so a test can assert the registration happened before the
+     * first connect (an integration that registers too late is visible). */
+    mock_will_at_init = mock_will;
     mock_connected = true;
     s_has_connected_once = true;
     if (s_connect_cb) {
@@ -300,6 +312,44 @@ void mqtt_app_set_config_validation_callback(
     mqtt_config_validation_callback_t cb)
 {
     (void)cb;
+}
+
+bool mqtt_app_set_will(const mqtt_will_t *will)
+{
+    /* Mirrors the contract of the real setter: the strings are copied into
+     * owned buffers, a malformed description is rejected without touching the
+     * registered will, and NULL clears it. */
+    if (will != NULL) {
+        size_t topic_len;
+
+        if (will->topic == NULL) {
+            return false;
+        }
+        topic_len = strlen(will->topic);
+        if (topic_len == 0 || topic_len > MQTT_APP_WILL_TOPIC_MAX_LEN ||
+            (will->payload != NULL &&
+             strlen(will->payload) > MQTT_APP_WILL_PAYLOAD_MAX_LEN) ||
+            (will->qos != 0 && will->qos != 1)) {
+            return false;
+        }
+    }
+
+    memset(&mock_will, 0, sizeof(mock_will));
+    if (will == NULL) {
+        mock_will_clear_count++;
+        return true;
+    }
+
+    strncpy(mock_will.topic, will->topic, sizeof(mock_will.topic) - 1);
+    if (will->payload != NULL) {
+        strncpy(mock_will.payload, will->payload,
+                sizeof(mock_will.payload) - 1);
+    }
+    mock_will.qos = will->qos;
+    mock_will.retain = will->retain;
+    mock_will.active = true;
+    mock_will_set_count++;
+    return true;
 }
 
 void mqtt_app_set_connection_policy(const mqtt_connection_policy_t *policy)
