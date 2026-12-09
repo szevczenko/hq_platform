@@ -11,6 +11,14 @@
 #                                   asserts the broker last will: a clean
 #                                   mqtt_app_deinit() does not publish it,
 #                                   an unclean client termination does
+#   * hq_homeassistant_will_broker_tests
+#                                   plaintext Mosquitto on 127.0.0.1:1888;
+#                                   asserts the Home Assistant availability
+#                                   will: an uncleanly killed adapter session
+#                                   makes the broker report `offline` on the
+#                                   availability topic (retained), while a
+#                                   clean hq_integration_deinit() publishes
+#                                   `offline` itself
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -153,6 +161,7 @@ cmake --build "$BUILD_DIR" > "$BUILD_DIR/build_529.log" 2>&1
 
 FUNC_BIN="$TESTS_DIR/mqtt_functional_tests"
 WILL_BIN="$TESTS_DIR/mqtt_will_broker_tests"
+HA_WILL_BIN="$TESTS_DIR/hq_homeassistant_will_broker_tests"
 RECON_BIN="$TESTS_DIR/tb_reconnect_integration_tests"
 TLS_BIN="$TESTS_DIR/tb_tls_integration_tests"
 
@@ -265,6 +274,56 @@ EOF
             fi
         fi
         docker rm -f "$WILL_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1c) hq_homeassistant_will_broker_tests — Home Assistant availability will.
+#
+# The same broker-session property, asserted one layer up: the adapter registers
+# the will for the availability topic of the device, so killing its session
+# uncleanly must make the broker publish `offline` there, while a clean
+# hq_integration_deinit() publishes `offline` itself (a DISCONNECT suppresses the
+# will).  Its own plaintext listener keeps the suite independent of the
+# generated certificate set; the mTLS case is TASK-034.  The binary exits 77 when
+# no broker answers, which is reported as NOT RUN and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_homeassistant_will_broker_tests — availability will on 127.0.0.1:1888"
+HA_WILL_BROKER="hq_t530_ha_will"
+if [ ! -x "$HA_WILL_BIN" ]; then
+    skip "executable missing: $HA_WILL_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1888 not started"
+else
+    HAW_WORKDIR="$BUILD_DIR/t530_ha_will"
+    mkdir -p "$HAW_WORKDIR"
+    cat > "$HAW_WORKDIR/mosquitto.conf" <<EOF
+listener 1888 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$HA_WILL_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$HA_WILL_BROKER" \
+        -p 1888:1888 \
+        -v "$HAW_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" >/dev/null 2>&1; then
+        skip "broker container failed to start; hq_homeassistant_will_broker_tests not run"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$HA_WILL_BROKER"; then
+            skip "broker did not stay up; hq_homeassistant_will_broker_tests not run"
+        else
+            hawlog="$BUILD_DIR/ha.will.log"
+            (cd "$PROJECT_DIR" && HQ_HA_WILL_BROKER_URL="mqtt://127.0.0.1:1888" \
+                timeout 180 "$HA_WILL_BIN") > "$hawlog" 2>&1
+            hawrc=$?
+            if [ "$hawrc" -eq 77 ]; then
+                skip "hq_homeassistant_will_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_homeassistant_will_broker_tests" \
+                    "$HA_WILL_BIN" "$hawrc" "$hawlog" 2
+            fi
+        fi
+        docker rm -f "$HA_WILL_BROKER" >/dev/null 2>&1
     fi
 fi
 

@@ -565,6 +565,90 @@ static void test_reinit_after_deinit_starts_a_new_session(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Broker last will (the unclean half of the availability contract)          */
+/* ------------------------------------------------------------------------- */
+
+static void test_init_registers_the_availability_will(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+
+	TEST_ASSERT_TRUE_MESSAGE(mock_will.active,
+				 "hq_integration_init() registered a will");
+	TEST_ASSERT_EQUAL_STRING(HA_AVAILABILITY_TOPIC, mock_will.topic);
+	TEST_ASSERT_EQUAL_STRING("offline", mock_will.payload);
+	/* The QoS of every other availability publication of the integration. */
+	TEST_ASSERT_EQUAL_INT(1, mock_will.qos);
+	/* An availability topic is only useful retained. */
+	TEST_ASSERT_TRUE(mock_will.retain);
+
+	/* A will is a CONNECT property, so it must already be registered when the
+	 * session starts: the snapshot taken by mqtt_app_init() carries it. */
+	TEST_ASSERT_TRUE(mock_will_at_init.active);
+	TEST_ASSERT_EQUAL_STRING(HA_AVAILABILITY_TOPIC,
+				 mock_will_at_init.topic);
+	TEST_ASSERT_EQUAL_STRING("offline", mock_will_at_init.payload);
+	TEST_ASSERT_EQUAL_INT(1, mock_will_at_init.qos);
+	TEST_ASSERT_TRUE(mock_will_at_init.retain);
+}
+
+static void test_will_matches_the_discovery_availability_configuration(void)
+{
+	cJSON *document;
+	cJSON *availability;
+	cJSON *not_available;
+	const char *advertised_offline;
+	int index;
+
+	TEST_ASSERT_TRUE(init_integration());
+
+	index = find_publish("homeassistant/switch/lamp01/light/config", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+
+	document = cJSON_Parse(mock_publishes[index].message);
+	TEST_ASSERT_NOT_NULL(document);
+
+	/* Home Assistant reads the availability from this topic, so the will must
+	 * carry exactly the topic the discovery document advertises. */
+	availability = cJSON_GetObjectItemCaseSensitive(document,
+							"availability_topic");
+	TEST_ASSERT_TRUE(cJSON_IsString(availability));
+	TEST_ASSERT_EQUAL_STRING(availability->valuestring, mock_will.topic);
+
+	/* ... and the payload the document declares for "not available". The key
+	 * is omitted when it is Home Assistant's own default. */
+	not_available = cJSON_GetObjectItemCaseSensitive(
+		document, "payload_not_available");
+	advertised_offline = cJSON_IsString(not_available) ?
+				     not_available->valuestring :
+				     "offline";
+	TEST_ASSERT_EQUAL_STRING(advertised_offline, mock_will.payload);
+
+	cJSON_Delete(document);
+}
+
+static void test_deinit_publishes_offline_itself_and_clears_the_will(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_TRUE(mock_will.active);
+
+	hq_integration_deinit();
+
+	/* The clean half of the contract is unchanged: the shutdown publishes
+	 * `offline` itself, because the DISCONNECT it sends suppresses the will. */
+	TEST_ASSERT_TRUE(mock_publish_count > 0);
+	TEST_ASSERT_EQUAL_STRING(HA_AVAILABILITY_TOPIC,
+				 mock_publishes[mock_publish_count - 1].topic);
+	TEST_ASSERT_EQUAL_STRING(
+		"offline", mock_publishes[mock_publish_count - 1].message);
+
+	/* The will is consumer-owned state that outlives mqtt_app_deinit(), so the
+	 * integration clears it: a later session must not inherit it. */
+	TEST_ASSERT_EQUAL_INT(1, mock_will_clear_count);
+	TEST_ASSERT_FALSE(mock_will.active);
+	TEST_ASSERT_EQUAL_STRING("", mock_will.topic);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Runner                                                                    */
 /* ------------------------------------------------------------------------- */
 
@@ -604,5 +688,8 @@ int main(void)
 	RUN_TEST(test_deinit_publishes_offline_and_releases_the_transport);
 	RUN_TEST(test_deinit_is_idempotent);
 	RUN_TEST(test_reinit_after_deinit_starts_a_new_session);
+	RUN_TEST(test_init_registers_the_availability_will);
+	RUN_TEST(test_will_matches_the_discovery_availability_configuration);
+	RUN_TEST(test_deinit_publishes_offline_itself_and_clears_the_will);
 	return UNITY_END();
 }

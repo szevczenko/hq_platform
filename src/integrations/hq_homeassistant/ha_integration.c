@@ -68,14 +68,19 @@
 #define HA_AVAILABILITY_OFFLINE "offline"
 
 /**
- * Time the transport gets to flush the `offline` availability message before
- * the session is stopped.
+ * Time the transport gets to flush the `offline` availability message of the
+ * clean shutdown before the session is stopped.
  *
- * The MQTT client has no broker last will (yet), so a clean shutdown is the
- * only chance to report that the device is gone: the message is queued and the
- * transport is given this bounded window to put it on the wire. A hard power
- * loss cannot be reported at all, which is why the availability topic is
- * best-effort until the client configures a last will.
+ * The availability topic is reported at both ends of a session:
+ *
+ *   - an unclean loss (power cut, panic, RF loss without a FIN) is reported by
+ *     the broker last will the integration registers before every connect
+ *     (register_availability_will()), and
+ *   - the orderly shutdown is reported by this explicit publication, because
+ *     the MQTT DISCONNECT that ends the session suppresses the will.
+ *
+ * The clean message is queued, so the transport is given this bounded window
+ * to put it on the wire; MQTT has no notion of "flush" beyond that.
  */
 #define HA_OFFLINE_FLUSH_MS 100u
 
@@ -289,6 +294,45 @@ static void publish_availability(const char *message)
 				HA_PUBLISH_QOS)) {
 		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
 	}
+}
+
+/**
+ * Register the broker last will of the device availability topic.
+ *
+ * The will is a CONNECT property, so it is registered before the transport
+ * starts the session; the platform keeps the registration across connects, so
+ * every reconnect of this device carries it. It is the unclean half of the
+ * availability contract: the broker publishes `offline` (retained, at the QoS of
+ * every other availability publication) when the session ends without an MQTT
+ * DISCONNECT, which a power cut, a panic or an RF loss never sends.
+ *
+ * A clean shutdown still publishes `offline` itself, because the DISCONNECT the
+ * transport sends suppresses the will (see hq_integration_deinit()).
+ *
+ * @return true when the platform accepted the will.
+ */
+static bool register_availability_will(void)
+{
+	mqtt_will_t will;
+
+	if (s_integration.availability_topic[0] == '\0') {
+		return false;
+	}
+
+	memset(&will, 0, sizeof(will));
+	will.topic = s_integration.availability_topic;
+	will.payload = HA_AVAILABILITY_OFFLINE;
+	will.qos = HA_PUBLISH_QOS;
+	will.retain = true;
+
+	if (!mqtt_app_set_will(&will)) {
+		osal_log_warning("[ha] availability last will rejected");
+		return false;
+	}
+
+	osal_log_info("[ha] availability last will %s -> %s", will.topic,
+		      will.payload);
+	return true;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -635,8 +679,14 @@ hq_integration_init(const hq_integration_config_t *config)
 	mqtt_app_set_connect_failure_callback(
 		ha_integration_on_connect_failure);
 
+	/* The availability will belongs to the session this init is about to
+	 * start, so it is registered before mqtt_app_init() (a CONNECT property,
+	 * see register_availability_will()). */
 	s_integration.initialized = true;
 	s_integration.last_error = 0;
+	if (!register_availability_will()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	}
 
 	/* The transport may report the connection synchronously (a mock or an
 	 * already open session), so the state is initialized before the start. */
@@ -655,12 +705,20 @@ hq_integration_init(const hq_integration_config_t *config)
 void hq_integration_deinit(void)
 {
 	if (s_integration.initialized && s_integration.mqtt_started) {
+		/* The clean half of the availability contract: the DISCONNECT the
+		 * transport sends suppresses the will, so the shutdown reports
+		 * `offline` itself. */
 		publish_availability(HA_AVAILABILITY_OFFLINE);
 		/* Give the transport its bounded flush window; see
 		 * HA_OFFLINE_FLUSH_MS. */
 		if (s_integration.connected) {
 			(void)osal_task_delay_ms(HA_OFFLINE_FLUSH_MS);
 		}
+		/* The will is consumer-owned state that survives mqtt_app_deinit(),
+		 * so it is cleared here: a later session (another image, or a second
+		 * consumer of the same client) must not inherit this availability
+		 * topic, which would report a foreign device offline. */
+		(void)mqtt_app_set_will(NULL);
 		mqtt_app_deinit();
 	}
 

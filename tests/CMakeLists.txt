@@ -1450,6 +1450,62 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building Home Assistant integration test application (hq_homeassistant_tests)")
   endif() # CONFIG_HQ_HOMEASSISTANT
 
+  # ---- Home Assistant availability will against a real broker ----
+  # Drives the real hq_homeassistant adapter (and therefore the real mqtt_app)
+  # against the plaintext Mosquitto the broker harness starts on
+  # 127.0.0.1:1888: an uncleanly killed session must make the broker publish the
+  # availability will (`offline`, retained), and a clean
+  # hq_integration_deinit() must publish `offline` itself without the broker
+  # publishing a will on top of it.
+  #
+  # The suite compiles the adapter sources directly, so - like the discovery
+  # tests - it is registered in every profile that ships the MQTT client and the
+  # Mongoose transport, whatever integration the profile selects. The binary is
+  # not registered with ctest: it needs a broker, so the harness
+  # (scripts/validate_broker_integration_tests.sh) runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
+    set(HA_WILL_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant)
+    set(HA_WILL_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant)
+
+    add_executable(hq_homeassistant_will_broker_tests
+      ${HA_WILL_TEST_DIR}/ha_will_broker_test.c
+      ${HA_WILL_SRC_DIR}/ha_discovery.c
+      ${HA_WILL_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_will_broker_tests
+      PRIVATE ${HA_WILL_SRC_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_will_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_will_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_will_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Home Assistant availability will broker test (hq_homeassistant_will_broker_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
+
   # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
   # The tooling needs the standard library, PyYAML and jsonschema (all declared
   # in pyproject.toml) plus pytest for the suites themselves. The interpreter is

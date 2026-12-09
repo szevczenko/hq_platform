@@ -34,11 +34,14 @@ The topics are the platform MQTT contract (`contracts/mqtt.asyncapi.yaml`):
 `device_command_result`. The site namespace defaults to `default` when the
 configuration does not set `site_id`.
 
-The availability topic is best-effort: `online` is published on every (re)connect
-and `offline` when `hq_integration_deinit()` stops the session (the transport
-gets a bounded flush window). The MQTT client does not configure a broker last
-will yet, so a hard power loss cannot be reported; Home Assistant keeps the
-entity available until the next `offline` it receives.
+The availability topic is reported at both ends of a session. `online` is
+published on every (re)connect; an *unclean* loss (power cut, panic, RF loss
+without a FIN) is reported by the broker **last will** the integration registers
+on the availability topic before every connect (`offline`, retained, QoS 1), so
+Home Assistant sees the entity go unavailable immediately; and
+`hq_integration_deinit()` publishes `offline` itself before stopping the
+session, because the MQTT DISCONNECT of a clean shutdown suppresses the will.
+The will is cleared on deinit, so a later session never inherits it.
 
 ## Discovery format
 
