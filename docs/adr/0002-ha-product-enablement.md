@@ -688,7 +688,7 @@ resolved above and needs no product-plan change:
 | Suite | Now | Extend in |
 | --- | --- | --- |
 | `ha_discovery_test.c` (17 cases, `hq_homeassistant_discovery_tests`, every profile) | component names, topics, switch/sensor/binary_sensor payloads, bounds, escaping, `test_payload_fits_the_transport_limit` | TASK-031: `HA_DISCOVERY_COMPONENT_LIGHT` name/topic; exact light payload reference document (all keys above); brightness-pair validation (half-specified → `INVALID_ARGUMENT`); `on_command_type`/`brightness_scale` validation and default omission; unchanged switch/sensor references; raised payload bound + worst-case size |
-| `ha_integration_test.c` (22 cases, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030: will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032: discovery topic becomes `homeassistant/light/<id>/light/config`, the light document carries brightness, `set_brightness` command flow and `.../res`, out-of-range brightness rejection. TASK-033: `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply; `mqtts://` without CA rejected; a second init after an external verified apply keeps the adapter as the single snapshot owner (the mock records the second `mqtt_config_apply_verified()` call) — option (b)/(c) rejected in TASK-028, so no "external owner" case (see below) |
+| `ha_integration_test.c` (22 cases at audit → 35 today: 25 after TASK-030, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030 (done): will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032 (done): discovery topic is `homeassistant/light/lamp01/light/config` (and nothing on the old `switch` domain), the light document carries `state_value_template`, `brightness_state_topic`, `brightness_value_template`, `brightness_command_topic`, `brightness_command_template` and `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`, every entity carries the shared state/availability topics without repeating Home Assistant's defaults, all documents fit the transport bound, `set_light` (`ON` / `OFF` from Home Assistant and the `{"on":…}` object) and `set_brightness` (`{"brightness":N}`) reach one handler over one subscription and answer on `.../cmd/<name>/res`, the bounds 0 and 100 are accepted and 101 / -1 / 65535 are rejected with the reason, a non-numeric brightness is rejected, and no rejected command changes the lamp. TASK-033: `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply; `mqtts://` without CA rejected; a second init after an external verified apply keeps the adapter as the single snapshot owner (the mock records the second `mqtt_config_apply_verified()` call) — option (b)/(c) rejected in TASK-028, so no "external owner" case (see below) |
 
 Test double gap: `tests/thingsboard/mqtt_app_mock.c` implements the
 `mqtt_app.h`/`mqtt_config.h` surface manually (no `mqtt_config_apply_verified`,
@@ -731,10 +731,19 @@ setup-failure case; 26 assertions, all green on this tree. Certificates come
 from `scripts/generate_mqtt_test_certs.sh` (`/cert/`, gitignored) and the
 TLS harnesses create their own material under `cert/tls_it/` (gitignored).
 
-* TASK-029/030: extend the harness with a will observation (kill the client
+* TASK-029/030 (done): the harness gained the will observation (kill the client
   uncleanly, read the retained availability payload from the broker). A new
   binary means a new `validate_unity_result "…" "$BIN" "$rc" "$log" N`
   call and a `skip` branch when Docker/certificates are missing.
+* TASK-032 (done): `hq_homeassistant_broker_tests` (new target in
+  `tests/CMakeLists.txt`, plaintext Mosquitto on `127.0.0.1:1889`,
+  `HQ_HA_LIGHT_BROKER_URL`) asserts the dimmable light on the wire: the
+  discovery documents of all three entities, the `light` document's templates
+  and command topics, the on/off and brightness command flow with the answers on
+  `.../cmd/<name>/res` (the raw `ON`/`OFF` payload arrives as
+  `{"payload":"ON"}`; brightness as `{"brightness":N}`), the applied
+  state document Home Assistant reads, and the rejection of an out-of-bounds
+  brightness without a state change. Three Unity cases, `77` without a broker.
 * TASK-034: a new HA mTLS case — local TLS broker from
   `generate_mqtt_test_certs.sh`, the `hq_homeassistant` adapter connecting
   through the TASK-033 path, discovery/state/availability asserted on the
@@ -759,12 +768,13 @@ parses `set_light` (`parse_light_command()`, lines 258–289) and answers on
 `smart_home_ha_smoke_test` in `examples/smart_home_ha/CMakeLists.txt:57–69`,
 label `unit`) runs the binary with no broker and asserts the lifecycle.
 
-* TASK-032: the example gains `light.brightness` (state publication and a
-  `set_brightness` handler with bounds), its README's state document,
-  discovery topic list and command table are updated, and the smoke test
-  keeps asserting "no state before ONLINE" (it does not parse the state
-  document, so no new assertion is strictly needed — the brightness
-  behaviour is covered by the unit suites).
+* TASK-032 (done): the example gained `light.brightness` (state publication,
+  `set_brightness` handler with the documented `0..100` bounds and an explicit
+  rejection instead of clamping, `set_light` restoring the default brightness
+  when the lamp was at 0), its README's state document, discovery topic list and
+  command table were updated, and the smoke test keeps asserting "no state
+  before ONLINE" (it does not parse the state document, so no new assertion was
+  needed — the brightness behaviour is covered by the two HA suites).
 * TASK-035: the example README and the platform `README.md` documentation
   list describe the final contracts; the example must still build in POSIX
   (`defconfig/smart_home_ha.defconfig`) and in the ESP-IDF example project
@@ -857,3 +867,19 @@ audit or the decision record.
 | Product-plan impact | two items reported to the user (product D2 default vs. P3, product D4 + `mqtt_cfg`/single-owner under P1 (a)); `tasks/hq_led_lamp-tasks.md` was **not** modified |
 | Blocks | none for TASK-029 onward; the open P4 outcome blocks nothing in this plan |
 | Next task | TASK-029 (broker last will, P2) — first implementation task, unblocked by the P2 approval |
+
+## Task record (TASK-032)
+
+| Item | Value |
+| --- | --- |
+| HEAD before | `9fe61ad` (TASK-031 commit, clean worktree) |
+| HEAD after | this commit |
+| Files touched | `src/integrations/hq_homeassistant/ha_integration.c` (entity set), `src/integrations/hq_integration/include/hq_integration.h` (state-document contract, `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`), `src/integrations/hq_homeassistant/README.md`, `examples/smart_home_ha/{smart_home_ha.c,README.md}`, `tests/hq_homeassistant/{ha_integration_test.c,ha_broker_test.c}` (new), `tests/CMakeLists.txt` (new target), `scripts/validate_broker_integration_tests.sh` (new case), this record |
+| Entity set | `s_entities[]` describes `light` as `HA_DISCOVERY_COMPONENT_LIGHT` (the `switch` description is gone) with `state_value_template` reading `light.on`, `brightness_value_template` reading `light.brightness`, `command` = `set_light`, `brightness_command` = `set_brightness`, `brightness_command_template` = `{"brightness": {{ value }}}` and `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` (100). `on_command_type` stays at Home Assistant's default `last`. The uptime sensor and the online binary sensor are byte-identical to TASK-026. |
+| Command dispatch | Unchanged in shape: `normalize_payload()` already delivers any `cmd/<name>` payload as a JSON object (`ON`/`OFF` arrive as `{"payload":"ON"}`/`{"payload":"OFF"}`, `{"brightness":42}` unchanged) and `ha_integration_on_message()` already publishes the handler's answer on `.../cmd/<name>/res`. The adapter adds no brightness policy: the range belongs to the application, which answers `REJECTED` with the reason and publishes the state it applied. |
+| Contract | `hq_integration.h` gained a "The platform state document" section (the members of the platform state document, the two light commands and their effect on it) plus the `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` bound; the file header and `hq_integration_publish_state()` point at it. No other integration changed: ThingsBoard ignores the entity set and Node-RED publishes the document as-is. |
+| Example | `smart_home_ha` publishes `light.on` and `light.brightness`, handles `set_brightness` with the documented bounds (a value outside `0..100` is rejected, never clamped; 0 = off, `>0` = on) and `set_light` restoring the default brightness when the lamp was at 0; its README documents the new discovery topic, the state document and the command table. |
+| Tests | `ha_integration_test.c` 25 -> 35 cases (discovery of all entities, the light document's templates/topics/scale, the shared keys per entity, the transport bound, `set_light` and `set_brightness` flows with results, the bounds and the rejection cases, one subscription). New `hq_homeassistant_broker_tests` (3 cases) asserts the same flow on the wire against the harness broker on `127.0.0.1:1889`, exit `77` without one. |
+| Validation | POSIX `ctest -L unit`: `posix.defconfig` 42/42 and `smart_home_ha.defconfig` 40/40 (the profile that enables `CONFIG_HQ_HOMEASSISTANT`, so the HA adapter and broker suites are in it), zero compiler warnings. Broker harness 47 passed / 0 failed / 0 not-run (6 binaries, `hq_homeassistant_broker_tests` included), stable over three consecutive runs of the new suite. `bash scripts/check_profiles.sh` in the plain shell: 18 passed / 0 failed / 6 skipped (the 6 skips are the ESP profiles, `IDF_PATH` unset). `python tools/check_deps.py --strict` clean (26 edges, no violations). ESP builds **run** with ESP-IDF v5.5.5 (`idf.py fullclean && idf.py build`): `examples/esp/wifi_provisioning_demo` and `examples/smart_home_ha/esp`, both exit 0; the only warning is the pre-existing `captive_dns_server.c:34 be16 defined but not used`, so no new warning. `smart_home_ha` built in POSIX from `defconfig/smart_home_ha.defconfig` and its `smart_home_ha_smoke_test` passes. `scripts/format.sh --check` reports only the three pre-existing `hq_net` files (untouched here). The example was also driven against a live Mosquitto: `set_brightness` 77 applied and answered on `.../cmd/set_brightness/res`, 500 rejected with `{"error":"brightness out of range","min":0,"max":100}` and no state change, `set_light` `ON`/`OFF` answered on `.../cmd/set_light/res`, and the routine state publication carried `{"light":{"on":…,"brightness":…},…}`. |
+| Environment note | `check_profiles.sh` never both builds the ESP profiles and passes the POSIX ones in this environment: after `source $IDF_PATH/export.sh` the ESP-IDF virtualenv python is first on `PATH`, and `cmake/codegen.cmake:70` then refuses it for lacking `jsonschema`, so all six POSIX profiles fail at configure. The same failure reproduces on an unmodified `9fe61ad` worktree under the same shell (`git worktree add`, submodule symlinks, identical `cmake/codegen.cmake:70` error), so it is environmental and not a regression of this commit; the ESP profiles pass in that shell. The two runs are therefore reported separately, never mixed into one "18 passed" claim. |
+| Next task | TASK-033 (verified-transport composition, P1 (a)) |

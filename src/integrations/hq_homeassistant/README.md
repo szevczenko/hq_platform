@@ -132,7 +132,7 @@ The state document the platform publishes is described once, in
 
 ```json
 {
-  "light": { "on": true },
+  "light": { "on": true, "brightness": 42 },
   "uptime_ms": 1234,
   "state": "online"
 }
@@ -140,14 +140,29 @@ The state document the platform publishes is described once, in
 
 | Entity | Home Assistant component | Value template | Command |
 | --- | --- | --- | --- |
-| `light` | `switch` | `value_json.light.on` | `set_light` |
+| `light` | `light` (dimmable, `light.on` / `light.brightness`) | `value_json.light.on`, `value_json.light.brightness` | `set_light`, `set_brightness` |
 | `uptime` | `sensor` (ms, `measurement`) | `value_json.uptime_ms` | — |
 | `online` | `binary_sensor` (`connectivity`) | `value_json.state == 'online'` | — |
 
-Home Assistant sends the canonical `ON` / `OFF` payload of the switch on the
-command topic. `hq_integration_command_t::payload_json` is always a JSON object,
-so a payload that is not one is delivered wrapped: `ON` arrives as
-`{"payload":"ON"}`. An empty payload arrives as `{}`.
+The dimmable light is one Home Assistant `light` entity, not a `switch` plus a
+separate brightness widget: Home Assistant shows a single control whose
+brightness range is `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`
+(100), so its own 0..255 brightness is converted to and from the device range in
+both directions. `on_command_type` stays at Home Assistant's default `last`, so
+switching the light on sends `set_brightness` before `set_light`.
+
+Home Assistant sends its own `ON` / `OFF` payload on the `set_light` command
+topic. `hq_integration_command_t::payload_json` is always a JSON object, so a
+payload that is not one is delivered wrapped: `ON` arrives as
+`{"payload":"ON"}`. An empty payload arrives as `{}`. The brightness command
+carries the object of `brightness_command_template`: `{"brightness": 42}`.
+
+The adapter is thin by design: it forwards both payloads to the single
+registered handler and relays its answer on `.../cmd/<name>/res`, so the lamp and
+its range belong to the application. A product with a narrower range (the
+`hq_led_lamp` set of the product plan, for example) answers
+`HQ_INTEGRATION_COMMAND_REJECTED` with the reason in the response instead of
+clamping, and publishes the state it actually applied.
 
 ## Tests
 
@@ -155,6 +170,16 @@ so a payload that is not one is delivered wrapped: `ON` arrives as
   the discovery documents against the reference documents (runs in every
   profile, the builder is pure logic);
 * `tests/hq_homeassistant/ha_integration_test.c` — the contract implementation
-  against the `mqtt_app.h` double (discovery on init and reconnect, state topic,
-  command subscription and result, availability, deinit); built only when
-  `CONFIG_HQ_HOMEASSISTANT` is enabled.
+  against the `mqtt_app.h` double (discovery of the whole entity set on init and
+  reconnect, the light document with both value templates and commands, the
+  state topic, the command subscription and result for `set_light` and
+  `set_brightness`, the out-of-bounds brightness rejection, availability,
+  deinit); built only when `CONFIG_HQ_HOMEASSISTANT` is enabled;
+* `tests/hq_homeassistant/ha_will_broker_test.c` — the availability will against
+  a real broker;
+* `tests/hq_homeassistant/ha_broker_test.c` — the light entity end to end
+  against a real broker (discovery documents, on/off and brightness command
+  flow with the answers on `.../cmd/<name>/res`, rejection of an out-of-bounds
+  brightness); both broker suites are driven by
+  `scripts/validate_broker_integration_tests.sh` and exit `77` when no broker is
+  available.

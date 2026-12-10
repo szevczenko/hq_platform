@@ -35,17 +35,27 @@
  * ---------------------------
  * Once ONLINE the example publishes
  *
- *   {"light":{"on":true},"uptime_ms":1234,"state":"online","reason":"timer"}
+ *   {"light":{"on":true,"brightness":42},"uptime_ms":1234,
+ *    "state":"online","reason":"timer"}
  *
  * on hq/v1/<site_id>/<node_id>/state, and again whenever the light changes and
  * on every publication period. The Home Assistant discovery documents of the
- * integration read the same members (`light.on`, `uptime_ms`, `state`), so the
- * device appears in Home Assistant without a line of discovery code here.
+ * integration read the same members (`light.on`, `light.brightness`,
+ * `uptime_ms`, `state`), so the device appears in Home Assistant without a line
+ * of discovery code here: one dimmable `light` entity, not an on/off switch
+ * plus a separate brightness widget.
  *
- * The `set_light` command of the light switch carries `{"on":true|false}` (the
- * discovery document templates Home Assistant's ON/OFF into that object); the
- * handler updates the light and answers on
- * hq/v1/<site_id>/<node_id>/cmd/set_light/res.
+ * The light has two commands, and both answer on
+ * hq/v1/<site_id>/<node_id>/cmd/<name>/res:
+ *
+ *   - `set_light` carries `{"on":true|false}` (the discovery document templates
+ *     Home Assistant's ON/OFF into that object, and a raw ON/OFF is delivered
+ *     as `{"payload":"ON"}`);
+ *   - `set_brightness` carries `{"brightness":0..100}` (the payload of
+ *     `brightness_command_template`), the documented platform range
+ *     (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX). A brightness of 0 switches the
+ *     lamp off, any other value switches it on; a value outside the range is
+ *     rejected with the reason in the response instead of being clamped.
  *
  * Host (POSIX) build
  * ------------------
@@ -140,12 +150,19 @@
 #define SMART_HOME_HA_DEFAULT_PUBLISH_MS 5000u
 #define SMART_HOME_HA_STATE_DOCUMENT_MAX 256u
 
+/** Brightness range of the lamp: the platform contract value, which is also
+ * what the discovery document of the integration advertises. */
+#define SMART_HOME_HA_BRIGHTNESS_MAX HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX
+/** Brightness a fresh device starts with (and the one `set_light` restores). */
+#define SMART_HOME_HA_DEFAULT_BRIGHTNESS 100
+
 /* ------------------------------------------------------------------------- */
 /* Runtime context                                                           */
 /* ------------------------------------------------------------------------- */
 
 typedef struct smart_home_ha_ctx {
 	bool light_on;
+	int light_brightness;
 	bool became_online;
 	bool publish_requested;
 	uint32_t start_ms;
@@ -214,7 +231,9 @@ static uint32_t smart_home_uptime_ms(void)
  * Publish the complete state document of the device.
  *
  * The document is the whole state: the integration publishes it on the state
- * topic, and the discovery documents of the integration read its members.
+ * topic, and the discovery documents of the integration read its members -
+ * `light.on` and `light.brightness` for the dimmable light, `uptime_ms` for the
+ * uptime sensor and `state` for the online binary sensor.
  */
 static void smart_home_publish_state(const char *reason)
 {
@@ -226,17 +245,19 @@ static void smart_home_publish_state(const char *reason)
 	}
 
 	(void)snprintf(document, sizeof(document),
-		       "{\"light\":{\"on\":%s},\"uptime_ms\":%u,"
-		       "\"state\":\"online\",\"reason\":\"%s\"}",
+		       "{\"light\":{\"on\":%s,\"brightness\":%d},"
+		       "\"uptime_ms\":%u,\"state\":\"online\",\"reason\":\"%s\"}",
 		       s_ctx.light_on ? "true" : "false",
+		       s_ctx.light_brightness,
 		       (unsigned)smart_home_uptime_ms(),
 		       reason != NULL ? reason : "state");
 
 	result = hq_integration_publish_state(document);
 	if (result == HQ_INTEGRATION_OK) {
-		printf("[smart-home-ha] published state (reason=%s, light=%s)\n",
+		printf("[smart-home-ha] published state (reason=%s, light=%s, "
+		       "brightness=%d)\n",
 		       reason != NULL ? reason : "state",
-		       s_ctx.light_on ? "on" : "off");
+		       s_ctx.light_on ? "on" : "off", s_ctx.light_brightness);
 	} else {
 		printf("[smart-home-ha] state publication failed (reason=%s, "
 		       "result=%d)\n",
@@ -251,9 +272,10 @@ static void smart_home_publish_state(const char *reason)
 /**
  * Read the state requested by a `set_light` command.
  *
- * Home Assistant sends the canonical "ON"/"OFF" payload of the switch, which the
- * integration delivers as the JSON object {"payload": "ON"|"OFF"}. A client that
- * publishes the JSON document directly ({"on": true|false}) is accepted as well.
+ * Home Assistant sends Home Assistant's own "ON"/"OFF" payload on the command
+ * topic of the light, which the integration delivers as the JSON object
+ * {"payload": "ON"|"OFF"}. A client that publishes the JSON document directly
+ * ({"on": true|false}) is accepted as well.
  */
 static bool parse_light_command(const char *payload_json, bool *out_on)
 {
@@ -288,12 +310,55 @@ static bool parse_light_command(const char *payload_json, bool *out_on)
 	return parsed;
 }
 
+/**
+ * Read the brightness requested by a `set_brightness` command.
+ *
+ * The payload of `brightness_command_template` is {"brightness": N}, where N is
+ * the device value Home Assistant computed from its own 0..255 brightness. The
+ * result is reported separately from the parse so the caller can tell "no
+ * number" (a malformed command) from "number outside the range" (a rejected
+ * command): both answer with a reason, neither is clamped.
+ */
+typedef enum smart_home_brightness_parse {
+	SMART_HOME_BRIGHTNESS_OK = 0,
+	SMART_HOME_BRIGHTNESS_MISSING,
+	SMART_HOME_BRIGHTNESS_OUT_OF_RANGE
+} smart_home_brightness_parse_t;
+
+static smart_home_brightness_parse_t
+parse_brightness_command(const char *payload_json, int *out_brightness)
+{
+	cJSON *root = cJSON_Parse(payload_json);
+	cJSON *member;
+	double value;
+	smart_home_brightness_parse_t parsed = SMART_HOME_BRIGHTNESS_MISSING;
+
+	if (root == NULL) {
+		return SMART_HOME_BRIGHTNESS_MISSING;
+	}
+
+	member = cJSON_GetObjectItemCaseSensitive(root, "brightness");
+	if (cJSON_IsNumber(member)) {
+		value = member->valuedouble;
+		if (value < 0.0 || value > (double)SMART_HOME_HA_BRIGHTNESS_MAX) {
+			parsed = SMART_HOME_BRIGHTNESS_OUT_OF_RANGE;
+		} else {
+			*out_brightness = (int)value;
+			parsed = SMART_HOME_BRIGHTNESS_OK;
+		}
+	}
+
+	cJSON_Delete(root);
+	return parsed;
+}
+
 static hq_integration_command_result_t
 smart_home_on_command(const hq_integration_command_t *command,
 		      char *response_json, size_t response_size,
 		      void *user_data)
 {
 	bool on = false;
+	int brightness = 0;
 
 	(void)user_data;
 
@@ -309,10 +374,17 @@ smart_home_on_command(const hq_integration_command_t *command,
 		}
 
 		s_ctx.light_on = on;
-		printf("[smart-home-ha] light %s (command)\n",
-		       on ? "on" : "off");
-		(void)snprintf(response_json, response_size, "{\"on\":%s}",
-			       on ? "true" : "false");
+		/* Switching on a lamp that is at 0 restores the default
+		 * brightness: a light that is "on" at 0 would look off, which is
+		 * not a state Home Assistant can show. */
+		if (on && s_ctx.light_brightness == 0) {
+			s_ctx.light_brightness = SMART_HOME_HA_DEFAULT_BRIGHTNESS;
+		}
+		printf("[smart-home-ha] light %s (command, brightness=%d)\n",
+		       on ? "on" : "off", s_ctx.light_brightness);
+		(void)snprintf(response_json, response_size,
+			       "{\"on\":%s,\"brightness\":%d}",
+			       on ? "true" : "false", s_ctx.light_brightness);
 		/* The callback runs in the transport context and must not call
 		 * back into the integration API: the supervisor loop publishes
 		 * the new state as soon as it sees the request. */
@@ -320,11 +392,47 @@ smart_home_on_command(const hq_integration_command_t *command,
 		return HQ_INTEGRATION_COMMAND_ACCEPTED;
 	}
 
+	if (strcmp(command->name, "set_brightness") == 0) {
+		switch (parse_brightness_command(command->payload_json,
+						 &brightness)) {
+		case SMART_HOME_BRIGHTNESS_MISSING:
+			(void)snprintf(response_json, response_size,
+				       "{\"error\":\"missing 'brightness'\"}");
+			return HQ_INTEGRATION_COMMAND_REJECTED;
+
+		case SMART_HOME_BRIGHTNESS_OUT_OF_RANGE:
+			/* The device owns the range of the lamp; the discovery
+			 * document advertises it as `brightness_scale`, so a value
+			 * outside it is a broken client, not a value to clamp. */
+			(void)snprintf(response_json, response_size,
+				       "{\"error\":\"brightness out of range\","
+				       "\"min\":0,\"max\":%d}",
+				       SMART_HOME_HA_BRIGHTNESS_MAX);
+			return HQ_INTEGRATION_COMMAND_REJECTED;
+
+		case SMART_HOME_BRIGHTNESS_OK:
+			break;
+		}
+
+		s_ctx.light_brightness = brightness;
+		/* A brightness of 0 is "off" in Home Assistant, any other value
+		 * switches the lamp on (the documented effect of the command). */
+		s_ctx.light_on = brightness > 0;
+		printf("[smart-home-ha] brightness %d (command, light=%s)\n",
+		       brightness, s_ctx.light_on ? "on" : "off");
+		(void)snprintf(response_json, response_size,
+			       "{\"brightness\":%d,\"on\":%s}", brightness,
+			       s_ctx.light_on ? "true" : "false");
+		s_ctx.publish_requested = true;
+		return HQ_INTEGRATION_COMMAND_ACCEPTED;
+	}
+
 	if (strcmp(command->name, "get_state") == 0) {
 		(void)snprintf(response_json, response_size,
-			       "{\"light\":{\"on\":%s},\"uptime_ms\":%u,"
-			       "\"state\":\"%s\"}",
+			       "{\"light\":{\"on\":%s,\"brightness\":%d},"
+			       "\"uptime_ms\":%u,\"state\":\"%s\"}",
 			       s_ctx.light_on ? "true" : "false",
+			       s_ctx.light_brightness,
 			       (unsigned)smart_home_uptime_ms(),
 			       hq_app_state_is_online() ? "online" : "offline");
 		return HQ_INTEGRATION_COMMAND_ACCEPTED;
@@ -799,6 +907,7 @@ static void smart_home_load_configuration(void)
 	s_ctx.publish_period_ms = env_u32("HQ_SMART_HOME_HA_PUBLISH_MS",
 					  SMART_HOME_HA_DEFAULT_PUBLISH_MS);
 	s_ctx.light_on = false;
+	s_ctx.light_brightness = SMART_HOME_HA_DEFAULT_BRIGHTNESS;
 }
 
 #if defined(CONFIG_HQ_PLATFORM_ESP) && CONFIG_HQ_PLATFORM_ESP

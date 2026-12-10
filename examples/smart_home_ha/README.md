@@ -120,32 +120,53 @@ State document (retained state topic, contract `device_state`):
 
 ```json
 {
-  "light": { "on": true },
+  "light": { "on": true, "brightness": 42 },
   "uptime_ms": 1234,
   "state": "online",
   "reason": "timer"
 }
 ```
 
-Published on `hq/v1/<site_id>/<node_id>/state`; the availability messages
+`light.on` and `light.brightness` are the members the dimmable `light` entity
+of the platform entity set is discovered with (see
+`hq_integration.h`, "The platform state document"); `uptime_ms` and `state`
+belong to the uptime sensor and the online binary sensor. The document is
+published on `hq/v1/<site_id>/<node_id>/state`; the availability messages
 `online` / `offline` go to `hq/v1/<site_id>/<node_id>/availability`.
 
 Discovery documents (one per entity, published by the integration during init
 and on every reconnect):
 
 ```text
-homeassistant/switch/<node_id>/light/config
+homeassistant/light/<node_id>/light/config
 homeassistant/sensor/<node_id>/uptime/config
 homeassistant/binary_sensor/<node_id>/online/config
 ```
+
+The `light` document is the dimmable default-schema light of Home Assistant: it
+reads the state with `state_value_template` and the brightness with
+`brightness_value_template` from the same state document, and it carries
+`brightness_scale` = 100 (`HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`), so Home
+Assistant converts between its own 0..255 brightness and the device range.
 
 Commands arrive on `hq/v1/<site_id>/<node_id>/cmd/<name>`; the example handles
 
 | Command | Payload | Result topic |
 | --- | --- | --- |
-| `set_light` | `{"payload":"ON"}` (Home Assistant) or `{"on":true}` | `.../cmd/set_light/res` |
+| `set_light` | `{"payload":"ON"}` / `{"payload":"OFF"}` (Home Assistant) or `{"on":true}` | `.../cmd/set_light/res` |
+| `set_brightness` | `{"brightness":0..100}` | `.../cmd/set_brightness/res` |
 | `get_state` | `{}` | `.../cmd/get_state/res` |
 | `ping` | `{}` | `.../cmd/ping/res` |
+
+A brightness of `0` switches the lamp off, any other value switches it on, and
+a value outside `0..100` is rejected: the answer on `.../cmd/set_brightness/res`
+carries `{"error":"brightness out of range",...}` and the lamp keeps its state
+instead of applying a clamped value.
+
+The discovery document leaves `on_command_type` at Home Assistant's default
+(`last`, so the key is omitted rather than restated): turning the light on from
+Home Assistant publishes `set_brightness` first and `set_light` last, so the lamp
+ends up on at the requested brightness.
 
 ## Test
 
@@ -157,10 +178,14 @@ no state publication before `ONLINE`.
 The discovery wire format is verified by `tests/hq_homeassistant`
 (`hq_homeassistant_discovery_tests` compares every discovery document with the
 reference document of the Home Assistant format; `hq_homeassistant_tests`
-drives the integration against the MQTT client double). Both run under
-`ctest -L unit`.
+drives the integration against the MQTT client double, including the on/off and
+brightness command flow and the rejection of an out-of-bounds brightness). Both
+run under `ctest -L unit`. The whole light flow on the wire, against a real
+broker, is `hq_homeassistant_broker_tests`
+(`scripts/validate_broker_integration_tests.sh`, plaintext broker on
+`127.0.0.1:1889`).
 
 To exercise the example against a real broker and a real Home Assistant
 installation, run it with `HQ_SMART_HOME_HA_BROKER_URL` pointing at the broker
-Home Assistant listens to; the device appears under the node id with a light
-switch, an uptime sensor and an online binary sensor.
+Home Assistant listens to; the device appears under the node id with a dimmable
+light, an uptime sensor and an online binary sensor.

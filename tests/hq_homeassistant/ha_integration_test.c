@@ -8,12 +8,19 @@
  *   - init validates the configuration and the endpoint scheme,
  *   - init publishes one discovery document per entity of the platform entity
  *     set plus the `online` availability message,
+ *   - the `light` entity is a dimmable light: one `light` document that reads
+ *     both `light.on` and `light.brightness` from the state document and
+ *     commands them on `cmd/set_light` and `cmd/set_brightness`,
  *   - publish_state uses the contract state topic,
  *   - the command subscription uses hq/v1/<site>/<id>/cmd/+ and answers on
- *     hq/v1/<site>/<id>/cmd/<name>/res,
+ *     hq/v1/<site>/<id>/cmd/<name>/res, for the on/off command (raw `ON`/`OFF`
+ *     payloads arrive wrapped as {"payload":"ON"}) and for brightness
+ *     ({"brightness": N}, including the out-of-bounds rejection),
  *   - deinit publishes `offline` and releases the transport.
  *
- * The discovery wire format itself is covered by ha_discovery_test.c.
+ * The discovery wire format itself is covered by ha_discovery_test.c, and the
+ * wire behaviour of the whole flow against a real broker by
+ * ha_broker_test.c.
  */
 
 #include <stdbool.h>
@@ -35,6 +42,9 @@
 #define HA_STATE_TOPIC "hq/v1/default/lamp01/state"
 #define HA_AVAILABILITY_TOPIC "hq/v1/default/lamp01/availability"
 #define HA_COMMAND_FILTER "hq/v1/default/lamp01/cmd/+"
+#define HA_LIGHT_DISCOVERY_TOPIC "homeassistant/light/lamp01/light/config"
+/** The platform brightness range (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX). */
+#define HA_BRIGHTNESS_MAX 100
 
 static const hq_integration_config_t k_config = {
 	.endpoint = "mqtt://broker.local:1883",
@@ -77,6 +87,101 @@ record_command(const hq_integration_command_t *command, char *response_json,
 	return recorder->result;
 }
 
+/**
+ * Command handler of a lamp that owns `light.on` / `light.brightness` and the
+ * documented brightness range, so the suite exercises the documented command
+ * contract end to end (the adapter itself does no brightness policy).
+ */
+typedef struct {
+	bool on;
+	int brightness;
+	unsigned calls;
+	char last_name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1u];
+} lamp_recorder_t;
+
+static lamp_recorder_t s_lamp;
+
+static hq_integration_command_result_t
+lamp_on_command(const hq_integration_command_t *command, char *response_json,
+		size_t response_size, void *user_data)
+{
+	lamp_recorder_t *lamp = user_data;
+	cJSON *root;
+	cJSON *member;
+	bool handled = false;
+
+	lamp->calls++;
+	(void)snprintf(lamp->last_name, sizeof(lamp->last_name), "%s",
+		       command->name);
+
+	root = cJSON_Parse(command->payload_json);
+	TEST_ASSERT_NOT_NULL_MESSAGE(root, command->payload_json);
+
+	if (strcmp(command->name, "set_light") == 0) {
+		member = cJSON_GetObjectItemCaseSensitive(root, "on");
+		if (cJSON_IsBool(member)) {
+			lamp->on = cJSON_IsTrue(member);
+			handled = true;
+		} else {
+			/* What Home Assistant publishes on a raw command topic. */
+			member = cJSON_GetObjectItemCaseSensitive(root, "payload");
+			if (cJSON_IsString(member)) {
+				if (strcmp(member->valuestring, "ON") == 0) {
+					lamp->on = true;
+					handled = true;
+				} else if (strcmp(member->valuestring, "OFF") == 0) {
+					lamp->on = false;
+					handled = true;
+				}
+			}
+		}
+
+		if (!handled) {
+			(void)snprintf(response_json, response_size,
+				       "{\"error\":\"missing on/off payload\"}");
+			cJSON_Delete(root);
+			return HQ_INTEGRATION_COMMAND_REJECTED;
+		}
+
+		(void)snprintf(response_json, response_size,
+			       "{\"on\":%s,\"brightness\":%d}",
+			       lamp->on ? "true" : "false", lamp->brightness);
+		cJSON_Delete(root);
+		return HQ_INTEGRATION_COMMAND_ACCEPTED;
+	}
+
+	if (strcmp(command->name, "set_brightness") == 0) {
+		member = cJSON_GetObjectItemCaseSensitive(root, "brightness");
+		if (!cJSON_IsNumber(member)) {
+			(void)snprintf(response_json, response_size,
+				       "{\"error\":\"missing brightness\"}");
+			cJSON_Delete(root);
+			return HQ_INTEGRATION_COMMAND_REJECTED;
+		}
+
+		if (member->valuedouble < 0.0 ||
+		    member->valuedouble > HA_BRIGHTNESS_MAX) {
+			(void)snprintf(response_json, response_size,
+				       "{\"error\":\"brightness out of "
+				       "range\",\"min\":0,\"max\":%d}",
+				       HA_BRIGHTNESS_MAX);
+			cJSON_Delete(root);
+			return HQ_INTEGRATION_COMMAND_REJECTED;
+		}
+
+		lamp->brightness = member->valueint;
+		lamp->on = lamp->brightness > 0;
+		(void)snprintf(response_json, response_size,
+			       "{\"brightness\":%d,\"on\":%s}", lamp->brightness,
+			       lamp->on ? "true" : "false");
+		cJSON_Delete(root);
+		return HQ_INTEGRATION_COMMAND_ACCEPTED;
+	}
+
+	cJSON_Delete(root);
+	return HQ_INTEGRATION_COMMAND_UNHANDLED;
+}
+
 /** Index of the first publication on @p topic, or -1. */
 static int find_publish(const char *topic, int start)
 {
@@ -112,9 +217,40 @@ static void assert_publish_is_json(const char *topic)
 	cJSON_Delete(document);
 }
 
+/** Parse the discovery document of @p topic; the caller deletes it. */
+static cJSON *discovery_document(const char *topic)
+{
+	int index = find_publish(topic, 0);
+	cJSON *document;
+
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index, topic);
+	document = cJSON_Parse(mock_publishes[index].message);
+	TEST_ASSERT_NOT_NULL_MESSAGE(document, mock_publishes[index].message);
+
+	return document;
+}
+
+/** Assert the string member @p key of @p document equals @p expected. */
+static void assert_string_member(const cJSON *document, const char *key,
+				 const char *expected)
+{
+	const cJSON *member =
+		cJSON_GetObjectItemCaseSensitive(document, key);
+
+	TEST_ASSERT_TRUE_MESSAGE(cJSON_IsString(member), key);
+	TEST_ASSERT_EQUAL_STRING(expected, member->valuestring);
+}
+
 static bool init_integration(void)
 {
 	return hq_integration_init(&k_config) == HQ_INTEGRATION_OK;
+}
+
+/** Register the lamp handler of the documented command contract. */
+static void register_lamp_handler(void)
+{
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(lamp_on_command, &s_lamp));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -175,14 +311,40 @@ static void test_init_rejects_an_unsupported_endpoint(void)
 
 static void test_init_publishes_discovery_for_the_entity_set(void)
 {
+	cJSON *light;
+	cJSON *device;
+	cJSON *identifiers;
+
 	TEST_ASSERT_TRUE(init_integration());
 
 	/* One document per entity of the platform entity set, on the discovery
-	 * topic Home Assistant subscribes to. */
-	assert_publish_is_json("homeassistant/switch/lamp01/light/config");
+	 * topic Home Assistant subscribes to. The light is a `light` (dimmable)
+	 * entity, not a `switch` plus a brightness widget. */
+	assert_publish_is_json(HA_LIGHT_DISCOVERY_TOPIC);
 	assert_publish_is_json("homeassistant/sensor/lamp01/uptime/config");
 	assert_publish_is_json(
 		"homeassistant/binary_sensor/lamp01/online/config");
+
+	/* Nothing is published on the old `switch` domain any more: an on/off
+	 * switch plus a separate brightness widget would be two controls for one
+	 * lamp. */
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on("homeassistant/"
+						    "switch/lamp01/light/"
+						    "config"));
+
+	/* The light document is a complete entity of the device: it names the
+	 * device of the state document and belongs to the same discovery node. */
+	light = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
+	assert_string_member(light, "name", "Light");
+	assert_string_member(light, "unique_id", "lamp01_light");
+	device = cJSON_GetObjectItemCaseSensitive(light, "device");
+	TEST_ASSERT_TRUE(cJSON_IsObject(device));
+	identifiers = cJSON_GetObjectItemCaseSensitive(device, "identifiers");
+	TEST_ASSERT_TRUE(cJSON_IsArray(identifiers));
+	TEST_ASSERT_EQUAL_STRING(
+		"lamp01",
+		cJSON_GetArrayItem(identifiers, 0)->valuestring);
+	cJSON_Delete(light);
 
 	/* The device becomes available together with its description. */
 	TEST_ASSERT_EQUAL_INT(1, count_publishes_on(HA_AVAILABILITY_TOPIC));
@@ -191,39 +353,128 @@ static void test_init_publishes_discovery_for_the_entity_set(void)
 				  .message);
 }
 
-static void test_discovery_document_describes_the_contract_topics(void)
+static void test_every_entity_carries_the_shared_contract_keys(void)
 {
-	int index;
-	cJSON *document;
-	cJSON *member;
+	static const char *const topics[] = {
+		HA_LIGHT_DISCOVERY_TOPIC,
+		"homeassistant/sensor/lamp01/uptime/config",
+		"homeassistant/binary_sensor/lamp01/online/config",
+	};
 
 	TEST_ASSERT_TRUE(init_integration());
 
-	index = find_publish("homeassistant/switch/lamp01/light/config", 0);
-	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	for (size_t index = 0; index < sizeof(topics) / sizeof(topics[0]);
+	     index++) {
+		cJSON *document = discovery_document(topics[index]);
 
-	document = cJSON_Parse(mock_publishes[index].message);
-	TEST_ASSERT_NOT_NULL(document);
+		/* One state document, one availability topic: the entities of the
+		 * set describe the same device and never repeat the payloads the
+		 * availability topic carries. */
+		assert_string_member(document, "state_topic", HA_STATE_TOPIC);
+		assert_string_member(document, "availability_topic",
+				     HA_AVAILABILITY_TOPIC);
+		TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(
+			document, "payload_available"));
+		TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(
+			document, "payload_not_available"));
+		cJSON_Delete(document);
+	}
+}
 
-	member = cJSON_GetObjectItemCaseSensitive(document, "state_topic");
-	TEST_ASSERT_TRUE(cJSON_IsString(member));
-	TEST_ASSERT_EQUAL_STRING(HA_STATE_TOPIC, member->valuestring);
+static void test_discovery_document_describes_the_contract_topics(void)
+{
+	cJSON *document;
 
-	member = cJSON_GetObjectItemCaseSensitive(document, "availability_topic");
-	TEST_ASSERT_TRUE(cJSON_IsString(member));
-	TEST_ASSERT_EQUAL_STRING(HA_AVAILABILITY_TOPIC, member->valuestring);
+	TEST_ASSERT_TRUE(init_integration());
 
-	/* The writable entity is operated on the contract command topic. */
-	member = cJSON_GetObjectItemCaseSensitive(document, "command_topic");
-	TEST_ASSERT_TRUE(cJSON_IsString(member));
-	TEST_ASSERT_EQUAL_STRING("hq/v1/default/lamp01/cmd/set_light",
-				 member->valuestring);
+	document = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
 
-	member = cJSON_GetObjectItemCaseSensitive(document, "unique_id");
-	TEST_ASSERT_TRUE(cJSON_IsString(member));
-	TEST_ASSERT_EQUAL_STRING("lamp01_light", member->valuestring);
+	/* The state of the light is read from the contract state document, and
+	 * the key is the one Home Assistant documents for a light. */
+	assert_string_member(document, "state_topic", HA_STATE_TOPIC);
+	assert_string_member(document, "state_value_template",
+			     "{{ 'ON' if value_json.light.on else 'OFF' }}");
+	assert_string_member(document, "availability_topic",
+			     HA_AVAILABILITY_TOPIC);
+
+	/* Both writable members of the entity are commanded on the contract
+	 * command namespace, never on a Home Assistant specific topic. */
+	assert_string_member(document, "command_topic",
+			     "hq/v1/default/lamp01/cmd/set_light");
+	assert_string_member(document, "brightness_command_topic",
+			     "hq/v1/default/lamp01/cmd/set_brightness");
 
 	cJSON_Delete(document);
+}
+
+static void test_light_document_discovers_the_brightness(void)
+{
+	cJSON *document;
+	cJSON *scale;
+
+	TEST_ASSERT_TRUE(init_integration());
+
+	document = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
+
+	/* `light.brightness` is read from the same state document ... */
+	assert_string_member(document, "brightness_state_topic", HA_STATE_TOPIC);
+	assert_string_member(document, "brightness_value_template",
+			     "{{ value_json.light.brightness }}");
+
+	/* ... and commanded with the platform payload shape. */
+	assert_string_member(document, "brightness_command_template",
+			     "{\"brightness\": {{ value }}}");
+
+	/* The range is the documented platform range, so Home Assistant converts
+	 * between its own 0..255 brightness and 0..brightness_scale. */
+	scale = cJSON_GetObjectItemCaseSensitive(document, "brightness_scale");
+	TEST_ASSERT_TRUE(cJSON_IsNumber(scale));
+	TEST_ASSERT_EQUAL_INT(HA_BRIGHTNESS_MAX, scale->valueint);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX,
+			      scale->valueint);
+
+	/* The on/off command keeps Home Assistant's canonical ON/OFF payload:
+	 * `payload_on`/`payload_off` would repeat the default and are omitted. */
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "payload_on"));
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "payload_off"));
+
+	/* `on_command_type` stays at Home Assistant's default ("last"), which the
+	 * state document supports: the brightness command arrives before the
+	 * on/off command and the last one wins. */
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "on_command_type"));
+
+	cJSON_Delete(document);
+}
+
+static void test_discovery_documents_fit_the_transport_limit(void)
+{
+	static const char *const topics[] = {
+		HA_LIGHT_DISCOVERY_TOPIC,
+		"homeassistant/sensor/lamp01/uptime/config",
+		"homeassistant/binary_sensor/lamp01/online/config",
+	};
+
+	TEST_ASSERT_TRUE(init_integration());
+
+	/* Every document must be one message of the MQTT client. The double keeps
+	 * the client's bound, so a record that were silently truncated would show
+	 * up here as a parse failure or as a document at the bound. */
+	for (size_t index = 0; index < sizeof(topics) / sizeof(topics[0]);
+	     index++) {
+		int publish = find_publish(topics[index], 0);
+		cJSON *document;
+
+		TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, publish, topics[index]);
+		TEST_ASSERT_LESS_OR_EQUAL_size_t(
+			MOCK_MAX_MSG_LEN - 1u,
+			strlen(mock_publishes[publish].message));
+		document = cJSON_Parse(mock_publishes[publish].message);
+		TEST_ASSERT_NOT_NULL_MESSAGE(document, topics[index]);
+		cJSON_Delete(document);
+	}
 }
 
 static void test_status_is_ready_once_discovery_is_published(void)
@@ -252,7 +503,7 @@ static void test_reconnect_republishes_the_discovery(void)
 
 	TEST_ASSERT_TRUE(init_integration());
 	discovery_before =
-		count_publishes_on("homeassistant/switch/lamp01/light/config");
+		count_publishes_on("homeassistant/light/lamp01/light/config");
 	TEST_ASSERT_EQUAL_INT(1, discovery_before);
 
 	mqtt_app_mock_simulate_remote_disconnect();
@@ -261,7 +512,7 @@ static void test_reconnect_republishes_the_discovery(void)
 	/* A new broker session must be described again: discovery documents are
 	 * the only thing Home Assistant knows about the device. */
 	TEST_ASSERT_EQUAL_INT(
-		2, count_publishes_on("homeassistant/switch/lamp01/light/config"));
+		2, count_publishes_on("homeassistant/light/lamp01/light/config"));
 	TEST_ASSERT_EQUAL_INT(2, count_publishes_on(HA_AVAILABILITY_TOPIC));
 }
 
@@ -279,7 +530,7 @@ static void test_site_id_namespaces_the_topics(void)
 	config.site_id = "kitchen";
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
 
-	assert_publish_is_json("homeassistant/switch/lamp01/light/config");
+	assert_publish_is_json("homeassistant/light/lamp01/light/config");
 	TEST_ASSERT_EQUAL_INT(
 		1, count_publishes_on("hq/v1/kitchen/lamp01/availability"));
 
@@ -505,6 +756,203 @@ static void test_command_name_from_another_device_is_ignored(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* The dimmable light: command flow of the platform entity set               */
+/* ------------------------------------------------------------------------- */
+
+static void test_set_light_command_switches_the_lamp_on_and_off(void)
+{
+	int on_index;
+	int off_index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	/* What Home Assistant publishes: its own ON/OFF payload on the command
+	 * topic of the light. The integration delivers it as an object. */
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_light", "ON",
+				      strlen("ON"));
+	TEST_ASSERT_EQUAL_INT(1, s_lamp.calls);
+	TEST_ASSERT_EQUAL_STRING("set_light", s_lamp.last_name);
+	TEST_ASSERT_TRUE(s_lamp.on);
+	on_index = find_publish("hq/v1/default/lamp01/cmd/set_light/res", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, on_index);
+	TEST_ASSERT_EQUAL_STRING("{\"on\":true,\"brightness\":0}",
+				 mock_publishes[on_index].message);
+
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_light",
+				      "OFF", strlen("OFF"));
+	TEST_ASSERT_EQUAL_INT(2, s_lamp.calls);
+	TEST_ASSERT_FALSE(s_lamp.on);
+	off_index = find_publish("hq/v1/default/lamp01/cmd/set_light/res",
+				 on_index + 1);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, off_index);
+	TEST_ASSERT_EQUAL_STRING("{\"on\":false,\"brightness\":0}",
+				 mock_publishes[off_index].message);
+}
+
+static void test_set_light_command_accepts_the_json_document(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	/* A client that publishes the state-document shape directly reaches the
+	 * same handler; the adapter must not rewrite an object payload. */
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_light",
+				      "{\"on\":true}", strlen("{\"on\":true}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_lamp.calls);
+	TEST_ASSERT_TRUE(s_lamp.on);
+}
+
+static void test_set_brightness_command_carries_the_brightness(void)
+{
+	cJSON *response;
+	int result_index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	/* The payload of `brightness_command_template`: {"brightness": 42}. */
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_brightness",
+				      "{\"brightness\": 42}",
+				      strlen("{\"brightness\": 42}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_lamp.calls);
+	TEST_ASSERT_EQUAL_STRING("set_brightness", s_lamp.last_name);
+	TEST_ASSERT_EQUAL_INT(42, s_lamp.brightness);
+	/* A brightness above zero switches the lamp on (the documented effect of
+	 * the command on the state document). */
+	TEST_ASSERT_TRUE(s_lamp.on);
+
+	result_index = find_publish(
+		"hq/v1/default/lamp01/cmd/set_brightness/res", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, result_index);
+	response = cJSON_Parse(mock_publishes[result_index].message);
+	TEST_ASSERT_NOT_NULL(response);
+	TEST_ASSERT_EQUAL_INT(
+		42, cJSON_GetObjectItemCaseSensitive(response, "brightness")
+			    ->valueint);
+	TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+		response, "on")));
+	cJSON_Delete(response);
+}
+
+static void test_set_brightness_accepts_the_bounds(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	/* 0 means "off" for Home Assistant and is a valid brightness. */
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_brightness",
+				      "{\"brightness\":0}",
+				      strlen("{\"brightness\":0}"));
+	TEST_ASSERT_EQUAL_INT(0, s_lamp.brightness);
+	TEST_ASSERT_FALSE(s_lamp.on);
+	TEST_ASSERT_EQUAL_STRING(
+		"{\"brightness\":0,\"on\":false}",
+		mock_publishes[find_publish(
+				   "hq/v1/default/lamp01/cmd/set_brightness/res",
+				   0)]
+			.message);
+
+	/* The upper bound of the platform range is inclusive. */
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_brightness",
+				      "{\"brightness\":100}",
+				      strlen("{\"brightness\":100}"));
+	TEST_ASSERT_EQUAL_INT(HA_BRIGHTNESS_MAX, s_lamp.brightness);
+	TEST_ASSERT_TRUE(s_lamp.on);
+}
+
+static void test_out_of_bounds_brightness_is_rejected(void)
+{
+	static const char *const rejected[] = {
+		"{\"brightness\":101}",
+		"{\"brightness\":-1}",
+		"{\"brightness\":65535}",
+	};
+	int result_index;
+	cJSON *response;
+
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	for (size_t index = 0; index < sizeof(rejected) / sizeof(rejected[0]);
+	     index++) {
+		int publishes_before = mock_publish_count;
+
+		mqtt_app_mock_deliver_message(
+			"hq/v1/default/lamp01/cmd/set_brightness", rejected[index],
+			strlen(rejected[index]));
+
+		/* The handler owns the range, so the adapter delivers the payload
+		 * unchecked and relays the rejection unchanged. */
+		TEST_ASSERT_EQUAL_INT((int)index + 1, s_lamp.calls);
+
+		result_index = find_publish(
+			"hq/v1/default/lamp01/cmd/set_brightness/res",
+			publishes_before);
+		TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+			publishes_before, result_index, rejected[index]);
+
+		response = cJSON_Parse(mock_publishes[result_index].message);
+		TEST_ASSERT_NOT_NULL(response);
+		TEST_ASSERT_TRUE_MESSAGE(
+			cJSON_IsString(cJSON_GetObjectItemCaseSensitive(
+				response, "error")),
+			rejected[index]);
+		cJSON_Delete(response);
+	}
+
+	/* Nothing was applied: every rejected command left the lamp untouched. */
+	TEST_ASSERT_EQUAL_INT(0, s_lamp.brightness);
+	TEST_ASSERT_FALSE(s_lamp.on);
+}
+
+static void test_brightness_command_without_a_number_is_rejected(void)
+{
+	int result_index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_brightness",
+				      "{\"payload\":\"ON\"}",
+				      strlen("{\"payload\":\"ON\"}"));
+
+	result_index = find_publish(
+		"hq/v1/default/lamp01/cmd/set_brightness/res", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, result_index);
+	TEST_ASSERT_EQUAL_STRING("{\"error\":\"missing brightness\"}",
+				 mock_publishes[result_index].message);
+}
+
+static void test_both_light_commands_share_one_subscription(void)
+{
+	hq_integration_status_t status;
+
+	TEST_ASSERT_TRUE(init_integration());
+	register_lamp_handler();
+
+	/* The documented command contract of the set: one wildcard subscription
+	 * covers the on/off and the brightness command of the light. */
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribe_count);
+	TEST_ASSERT_EQUAL_STRING(HA_COMMAND_FILTER, mock_subscribes[0].topic);
+
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_light", "ON",
+				      strlen("ON"));
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_brightness",
+				      "{\"brightness\":7}",
+				      strlen("{\"brightness\":7}"));
+
+	TEST_ASSERT_EQUAL_INT(2, s_lamp.calls);
+	TEST_ASSERT_TRUE(s_lamp.on);
+	TEST_ASSERT_EQUAL_INT(7, s_lamp.brightness);
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_status(&status));
+	TEST_ASSERT_EQUAL_INT(2, status.received_commands);
+}
+
+/* ------------------------------------------------------------------------- */
 /* deinit                                                                    */
 /* ------------------------------------------------------------------------- */
 
@@ -554,14 +1002,14 @@ static void test_reinit_after_deinit_starts_a_new_session(void)
 
 	TEST_ASSERT_TRUE(init_integration());
 	discovery_before =
-		count_publishes_on("homeassistant/switch/lamp01/light/config");
+		count_publishes_on("homeassistant/light/lamp01/light/config");
 	hq_integration_deinit();
 
 	TEST_ASSERT_TRUE(init_integration());
 	/* The new session describes the device again. */
 	TEST_ASSERT_EQUAL_INT(
 		discovery_before + 1,
-		count_publishes_on("homeassistant/switch/lamp01/light/config"));
+		count_publishes_on("homeassistant/light/lamp01/light/config"));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -601,7 +1049,7 @@ static void test_will_matches_the_discovery_availability_configuration(void)
 
 	TEST_ASSERT_TRUE(init_integration());
 
-	index = find_publish("homeassistant/switch/lamp01/light/config", 0);
+	index = find_publish("homeassistant/light/lamp01/light/config", 0);
 	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
 
 	document = cJSON_Parse(mock_publishes[index].message);
@@ -656,6 +1104,7 @@ void setUp(void)
 {
 	mqtt_app_mock_reset();
 	memset(&s_recorder, 0, sizeof(s_recorder));
+	memset(&s_lamp, 0, sizeof(s_lamp));
 }
 
 void tearDown(void)
@@ -669,7 +1118,10 @@ int main(void)
 	RUN_TEST(test_init_rejects_an_incomplete_configuration);
 	RUN_TEST(test_init_rejects_an_unsupported_endpoint);
 	RUN_TEST(test_init_publishes_discovery_for_the_entity_set);
+	RUN_TEST(test_every_entity_carries_the_shared_contract_keys);
 	RUN_TEST(test_discovery_document_describes_the_contract_topics);
+	RUN_TEST(test_light_document_discovers_the_brightness);
+	RUN_TEST(test_discovery_documents_fit_the_transport_limit);
 	RUN_TEST(test_status_is_ready_once_discovery_is_published);
 	RUN_TEST(test_reconnect_republishes_the_discovery);
 	RUN_TEST(test_init_twice_is_rejected);
@@ -685,6 +1137,13 @@ int main(void)
 	RUN_TEST(test_rejected_command_reports_the_reason);
 	RUN_TEST(test_unregistering_the_handler_stops_delivery);
 	RUN_TEST(test_command_name_from_another_device_is_ignored);
+	RUN_TEST(test_set_light_command_switches_the_lamp_on_and_off);
+	RUN_TEST(test_set_light_command_accepts_the_json_document);
+	RUN_TEST(test_set_brightness_command_carries_the_brightness);
+	RUN_TEST(test_set_brightness_accepts_the_bounds);
+	RUN_TEST(test_out_of_bounds_brightness_is_rejected);
+	RUN_TEST(test_brightness_command_without_a_number_is_rejected);
+	RUN_TEST(test_both_light_commands_share_one_subscription);
 	RUN_TEST(test_deinit_publishes_offline_and_releases_the_transport);
 	RUN_TEST(test_deinit_is_idempotent);
 	RUN_TEST(test_reinit_after_deinit_starts_a_new_session);

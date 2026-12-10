@@ -17,11 +17,18 @@
  * The entity set
  * --------------
  * The state document the platform publishes (`hq_integration_publish_state()`)
- * is described once, in s_entities: the light switch, the uptime sensor and the
- * online binary sensor. Those are the entities Home Assistant is told about
+ * is described once, in s_entities: the dimmable light, the uptime sensor and
+ * the online binary sensor. Those are the entities Home Assistant is told about
  * during init(); the value templates read the members of the state document, so
  * a product that publishes the documented state document is fully described
  * without a line of discovery code.
+ *
+ * The light is the writable entity of the set and carries two commands,
+ * `set_light` and `set_brightness` (see the comment above s_entities). Both are
+ * delivered to the single handler registered with hq_integration_on_command()
+ * with the same bounds and response semantics as every other command: the
+ * payload as a JSON object, and the handler's answer published on
+ * `hq/v1/<site>/<id>/cmd/<name>/res`.
  *
  * Nothing outside this component includes a ha_* header: the discovery wire
  * format lives in ha_discovery.h and is used here and by the unit tests only.
@@ -88,6 +95,19 @@
 #define HA_DEFAULT_RECONNECT_INITIAL_DELAY_MS 30000u
 #define HA_DEFAULT_RECONNECT_MAX_DELAY_MS 300000u
 
+/**
+ * Brightness scale the platform entity set advertises for the dimmable light
+ * (`brightness_scale` of the discovery document), and therefore the range of
+ * the `light.brightness` member of the state document.
+ *
+ * It is the platform contract value (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX), so
+ * the discovered range equals the documented one. The adapter does not enforce
+ * it - the handler owns the lamp - and a product with a narrower range answers
+ * with HQ_INTEGRATION_COMMAND_REJECTED, which Home Assistant shows as a failed
+ * command and the next state publication corrects.
+ */
+#define HA_BRIGHTNESS_SCALE HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX
+
 #define HA_TOPIC_STATE_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
 #define HA_TOPIC_COMMAND_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
 
@@ -97,28 +117,48 @@
 
 /*
  * The entities below describe the state document of the platform
- * (hq_integration.h, "publish_state"):
+ * (hq_integration.h, "The platform state document"):
  *
  *   {
- *     "light": { "on": true },
+ *     "light": { "on": true, "brightness": 42 },
  *     "uptime_ms": 1234,
  *     "state": "online"
  *   }
  *
  * Every value template reads one member of that document, so Home Assistant
- * receives the value without a second topic. `light` is writable: its command
- * topic is hq/v1/<site>/<id>/cmd/set_light, and Home Assistant sends the
- * canonical "ON"/"OFF" payload of the switch, which the integration delivers to
- * the handler as the JSON object {"payload": "ON"|"OFF"}.
+ * receives the value without a second topic.
+ *
+ * `light` is a dimmable light in Home Assistant's *default* schema: the state
+ * and the brightness are two templates over the same state document, and both
+ * commands stay on the `cmd/<name>` namespace of the contract:
+ *
+ *   - set_light      hq/v1/<site>/<id>/cmd/set_light
+ *                    Home Assistant's own "ON"/"OFF" payload, delivered to the
+ *                    handler as {"payload": "ON"|"OFF"} (or as {"on": true} for
+ *                    a client that publishes the object directly);
+ *   - set_brightness hq/v1/<site>/<id>/cmd/set_brightness
+ *                    {"brightness": 0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX},
+ *                    templated from the 1..brightness_scale value Home
+ *                    Assistant sends.
+ *
+ * The adapter does no brightness policy of its own: it forwards both payloads
+ * to the registered handler and relays its answer, so the application owns the
+ * lamp and its range (see HA_BRIGHTNESS_SCALE and the hq_integration.h
+ * contract).
  */
 static const ha_discovery_entity_t s_entities[] = {
 	{
 		.object_id = "light",
 		.name = "Light",
-		.component = HA_DISCOVERY_COMPONENT_SWITCH,
+		.component = HA_DISCOVERY_COMPONENT_LIGHT,
 		.value_template =
 			"{{ 'ON' if value_json.light.on else 'OFF' }}",
 		.command = "set_light",
+		.brightness_value_template =
+			"{{ value_json.light.brightness }}",
+		.brightness_command = "set_brightness",
+		.brightness_command_template = "{\"brightness\": {{ value }}}",
+		.brightness_scale = HA_BRIGHTNESS_SCALE,
 	},
 	{
 		.object_id = "uptime",
@@ -409,8 +449,12 @@ static bool copy_payload(const char *message, size_t message_len, char *buffer,
  *
  * The contract of hq_integration_command_t promises a JSON object. Home
  * Assistant publishes whatever the entity command template produced, which is
- * a JSON object for the platform entity set; a product that maps a raw payload
- * ("ON", "42") still gets an object: {"payload": <raw string>}.
+ * a JSON object for the platform entity set - `{"brightness": 42}` for
+ * `set_brightness`, and either its own raw `ON`/`OFF` on the `set_light`
+ * command topic or a `{"on": true}` object from a client that publishes the
+ * document directly. A payload that is not an object is therefore delivered
+ * wrapped as {"payload": <raw string>}, which is how the light switch's
+ * `ON`/`OFF` reaches the handler.
  *
  * @return The JSON document to hand to the handler; @p owned is set to true
  *         when the caller must release it with cJSON_free().

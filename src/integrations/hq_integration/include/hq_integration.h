@@ -57,6 +57,16 @@
  * what lets the profile swap ThingsBoard for Home Assistant or Node-RED
  * without touching the application.
  *
+ * The platform entity set and its state document
+ * ---------------------------------------------
+ * The broker integrations describe the same three entities - a dimmable
+ * `light`, an `uptime` sensor and an `online` binary sensor - and read their
+ * values from the state document of "The platform state document"
+ * (`light.on`, `light.brightness`, `uptime_ms`, `state`). Publishing that
+ * document is all an application has to do to be fully described; the two
+ * commands of the light (`set_light`, `set_brightness`) arrive through
+ * hq_integration_on_command() like any other command.
+ *
  * Threading and lifetime
  * ----------------------
  * The API is called from the application context. Command callbacks run in
@@ -103,6 +113,18 @@ extern "C" {
 
 /** Size of the response buffer an adapter passes to the command callback. */
 #define HQ_INTEGRATION_RESPONSE_MAX_BYTES 256u
+
+/**
+ * Upper bound (inclusive) of the `light.brightness` member of the platform
+ * state document, and therefore the brightness scale the broker integrations
+ * advertise for the light entity (see "The platform state document").
+ *
+ * A product whose lamp has another range publishes its own state document and
+ * describes its own entity set; the value here is what the platform entity set
+ * of the broker integrations (Home Assistant MQTT discovery, Node-RED) is
+ * documented and discovered with.
+ */
+#define HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX 100
 
 /* ------------------------------------------------------------------------- */
 /* Result codes                                                              */
@@ -304,6 +326,68 @@ typedef struct hq_integration_status {
 } hq_integration_status_t;
 
 /* ------------------------------------------------------------------------- */
+/* The platform state document                                               */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The state document of the platform entity set
+ * ---------------------------------------------
+ *
+ * A broker integration (Home Assistant MQTT discovery, Node-RED) tells its
+ * broker how to read the device *before* the application publishes anything:
+ * the discovery documents of the light, the uptime sensor and the online
+ * binary sensor carry value templates into the state document below. A product
+ * that uses that entity set publishes this shape, so the members the templates
+ * read exist and Home Assistant shows the real device instead of an `unknown`
+ * value:
+ *
+ *     {
+ *       "light": { "on": true, "brightness": 42 },
+ *       "uptime_ms": 1234,
+ *       "state": "online"
+ *     }
+ *
+ * | Member | Type | Entity | Meaning |
+ * | --- | --- | --- | --- |
+ * | `light.on` | boolean | `light` (dimmable) | lamp switched on |
+ * | `light.brightness` | number, `0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` | `light` (dimmable) | brightness, 0 = off |
+ * | `uptime_ms` | number | `uptime` sensor | milliseconds since boot |
+ * | `state` | string, `"online"`/`"offline"` | `online` binary sensor | reachability as the device sees it |
+ *
+ * The document is the whole state, so a member omitted from it is reported as
+ * unknown by Home Assistant until the next publication carries it. The members
+ * are read-only for the integration: nothing in the state document commands
+ * the device.
+ *
+ * Commands travel the other way, one command topic per writable entity of the
+ * platform entity set (`hq/v1/<site>/<id>/cmd/<name>`), and arrive in the
+ * callback of hq_integration_on_command() as a JSON object:
+ *
+ * | Command | Payload | Effect on the state document |
+ * | --- | --- | --- |
+ * | `set_light` | `{"payload":"ON"}` / `{"payload":"OFF"}` (Home Assistant's own payload) or `{"on":true\|false}` | `light.on` |
+ * | `set_brightness` | `{"brightness":0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX}` | `light.brightness`, and `light.on` = brightness > 0 |
+ *
+ * A payload outside the brightness range is a rejected command: the integration
+ * is thin, so the handler answers HQ_INTEGRATION_COMMAND_REJECTED with the
+ * reason in the response buffer and the integration publishes it on
+ * `.../cmd/<name>/res`. The device must not clamp silently - Home Assistant
+ * would show the brightness it asked for and the next state publication would
+ * correct it.
+ *
+ * The bundle (the discovery documents of the light, the uptime sensor and the
+ * online binary sensor) is registered by the broker integrations; the concrete
+ * Home Assistant mapping of the members above is documented in
+ * src/integrations/hq_homeassistant/ha_integration.c.
+ *
+ * @note The platform entity set is a convenience, not a restriction.
+ *       hq_integration_publish_state() accepts any JSON object and Home
+ *       Assistant only reads the members its discovery documents template, so
+ *       a product with a different document describes its own entity set (see
+ *       ha_discovery.h) or simply adds members.
+ */
+
+/* ------------------------------------------------------------------------- */
 /* API                                                                       */
 /* ------------------------------------------------------------------------- */
 
@@ -347,6 +431,12 @@ void hq_integration_deinit(void);
  * topic). Publication requires a usable transport; an integration that
  * buffers offline state documents may accept them, but the shipped adapters
  * return #HQ_INTEGRATION_ERR_NOT_CONNECTED instead of losing data silently.
+ *
+ * The broker integrations discover the members of the *platform entity set*
+ * and read them with value templates, so an application that uses it publishes
+ * `light.on` and `light.brightness` (both required by the dimmable `light`),
+ * `uptime_ms` and `state`; see "The platform state document" for the document
+ * and the commands of the set.
  *
  * @param[in] state_json JSON object; NULL is rejected. The adapter copies or
  *                       publishes it synchronously.

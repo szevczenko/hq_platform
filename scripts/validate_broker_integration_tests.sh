@@ -19,6 +19,14 @@
 #                                   availability topic (retained), while a
 #                                   clean hq_integration_deinit() publishes
 #                                   `offline` itself
+#   * hq_homeassistant_broker_tests
+#                                   plaintext Mosquitto on 127.0.0.1:1889;
+#                                   asserts the dimmable light of the platform
+#                                   entity set end to end: the discovery
+#                                   documents of all entities, the on/off and
+#                                   brightness command flow with the answers on
+#                                   .../cmd/<name>/res, and the rejection of an
+#                                   out-of-bounds brightness
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -162,6 +170,7 @@ cmake --build "$BUILD_DIR" > "$BUILD_DIR/build_529.log" 2>&1
 FUNC_BIN="$TESTS_DIR/mqtt_functional_tests"
 WILL_BIN="$TESTS_DIR/mqtt_will_broker_tests"
 HA_WILL_BIN="$TESTS_DIR/hq_homeassistant_will_broker_tests"
+HA_BROKER_BIN="$TESTS_DIR/hq_homeassistant_broker_tests"
 RECON_BIN="$TESTS_DIR/tb_reconnect_integration_tests"
 TLS_BIN="$TESTS_DIR/tb_tls_integration_tests"
 
@@ -324,6 +333,61 @@ EOF
             fi
         fi
         docker rm -f "$HA_WILL_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1d) hq_homeassistant_broker_tests — the dimmable light of the entity set.
+#
+# The light entity end to end on the wire: the discovery documents of all three
+# entities, the on/off and brightness commands of the light with their answers
+# on .../cmd/<name>/res, and the rejection of an out-of-bounds brightness.  Its
+# own plaintext listener keeps the suite independent of the generated
+# certificate set; the mTLS case is TASK-034.  The binary exits 77 when no
+# broker answers, which is reported as NOT RUN and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_homeassistant_broker_tests — dimmable light on 127.0.0.1:1889"
+HA_BROKER="hq_t532_ha_light"
+if [ ! -x "$HA_BROKER_BIN" ]; then
+    skip "executable missing: $HA_BROKER_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1889 not started"
+else
+    HAB_WORKDIR="$BUILD_DIR/t532_ha_light"
+    mkdir -p "$HAB_WORKDIR"
+    cat > "$HAB_WORKDIR/mosquitto.conf" <<EOF
+listener 1889 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$HA_BROKER" >/dev/null 2>&1
+    # Keep Docker's own diagnosis: the usual cause is a foreign listener on 1889
+    # (a container left behind by an aborted run, or a local broker), and a bare
+    # "failed to start" would hide that. Docker's last line is only the
+    # "see --help" hint, so the error line is picked out by its prefix.
+    if ! docker run -d --name "$HA_BROKER" \
+        -p 1889:1889 \
+        -v "$HAB_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" > "$BUILD_DIR/t532_ha_light.run.log" 2>&1; then
+        habwhy=$(grep -m1 -E '^docker: Error|Bind for' \
+            "$BUILD_DIR/t532_ha_light.run.log" 2>/dev/null)
+        skip "broker container failed to start, port 1889 taken? ${habwhy:-see $BUILD_DIR/t532_ha_light.run.log}"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$HA_BROKER"; then
+            skip "broker did not stay up; hq_homeassistant_broker_tests not run"
+        else
+            hablog="$BUILD_DIR/ha.light.log"
+            (cd "$PROJECT_DIR" && HQ_HA_LIGHT_BROKER_URL="mqtt://127.0.0.1:1889" \
+                timeout 180 "$HA_BROKER_BIN") > "$hablog" 2>&1
+            habrc=$?
+            if [ "$habrc" -eq 77 ]; then
+                skip "hq_homeassistant_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_homeassistant_broker_tests" \
+                    "$HA_BROKER_BIN" "$habrc" "$hablog" 3
+            fi
+        fi
+        docker rm -f "$HA_BROKER" >/dev/null 2>&1
     fi
 fi
 
