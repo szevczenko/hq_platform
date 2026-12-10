@@ -1611,6 +1611,61 @@ if(NOT ESP_PLATFORM)
     )
 
     message(STATUS "Tests: Building Home Assistant dimmable light broker test (hq_homeassistant_broker_tests)")
+
+    # ---- Home Assistant adapter over mutual TLS against a real broker ----
+    # (TASK-034) The mTLS end-to-end case: the adapter connects through the
+    # verified-transport composition of TASK-033 (mqtts:// + CA + client
+    # certificate/key) to a TLS Mosquitto that demands a client certificate.
+    # The certificates come from scripts/generate_mqtt_test_certs.sh (and the
+    # harness-generated unknown-CA/hostname-mismatch set under the gitignored
+    # build/ha_mtls_certs/), handed over through environment variables; no
+    # certificate
+    # or key is committed and the suite prints none.  Discovery, state and
+    # availability publications are asserted on the wire, the availability
+    # will (TASK-030) is observed on an unclean kill, and the negative cases
+    # (unknown client CA, hostname mismatch, plaintext against the TLS port)
+    # run with verification never bypassed.
+    #
+    # The binary is not registered with ctest: it needs the harness brokers,
+    # so scripts/validate_broker_integration_tests.sh (section 1e) runs it and
+    # reports NOT RUN when no broker or no certificates are available (the
+    # binary then exits with 77).
+    add_executable(hq_homeassistant_mtls_broker_tests
+      ${HA_BROKER_TEST_DIR}/ha_mtls_broker_test.c
+      ${HA_BROKER_SRC_DIR}/ha_discovery.c
+      ${HA_BROKER_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_mtls_broker_tests
+      PRIVATE ${HA_BROKER_SRC_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_mtls_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_mtls_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_mtls_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Home Assistant mTLS broker test (hq_homeassistant_mtls_broker_tests)")
   endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
