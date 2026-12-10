@@ -974,16 +974,20 @@ re-pin instruction for `hq_led_lamp`.
 
 | Item | Value |
 | --- | --- |
-| Plan commits | `a9d8615` TASK-027 → `35436f6` TASK-028 → `2e552b2` TASK-029 → `224767f` TASK-030 → `9fe61ad` TASK-031 → `d500eee` TASK-032 → `1d0df98` TASK-033 → `094395f` TASK-034 → the TASK-035 commit |
+| Plan commits | `a9d8615` TASK-027 → `35436f6` TASK-028 → `2e552b2` TASK-029 → `224767f` TASK-030 → `9fe61ad` TASK-031 → `d500eee` TASK-032 → `1d0df98` TASK-033 → `094395f` TASK-034 → `4438042` TASK-035 |
 | HEAD before TASK-035 | `094395f` (`TASK-034: Add an mTLS broker integration test for the HA adapter`, clean worktree) |
-| **Revision to pin** | **the TASK-035 commit itself** — the one that carries this record (its hash is in the "Task record (TASK-035)" row below and in `git log -1 --format=%H` on the branch) |
+| **Revision to pin** | **`4438042`** (`TASK-035: Finalize HA platform documentation and CI (G1-G3 closeout)`), annotated tag **`ha-enablement-closeout`** |
+| How to verify the pin | `git rev-parse ha-enablement-closeout^{commit}` → `44380424befbee5e2fec9d6dd5556de7a575adeb`; `git log -1 --format=%s 4438042` → the TASK-035 subject above |
 | Previous product pin | `0726ba9` (TASK-026), the revision the audit was performed against |
 
-The product re-pins to *this* commit, not to a later one, because this commit is
-the last of the plan and the only one whose documentation, negative
-configurations and recorded checks describe the tree it sits in. A descendant is
-acceptable only if it is reviewed as a platform change of its own (see the
-re-pin instruction below).
+`4438042` is the last commit of the plan and the one whose documentation,
+negative configurations and recorded checks describe the tree it sits in: it
+carries this record, the two new negative configurations and the README/docs
+update, and every number in the table below was measured on it. The annotated
+tag `ha-enablement-closeout` names the same commit, so the product can pin by
+tag and still resolve an immutable hash. A descendant is acceptable only if it
+is reviewed as a platform change of its own (see the re-pin instruction below);
+this record does not move to a later commit by itself.
 
 ### Checks run / not run on the closeout commit
 
@@ -1053,9 +1057,9 @@ none of it:
 
 ### Instruction for `hq_led_lamp` (product TASK-502)
 
-> **Re-pin the `hq_platform` submodule gitlink to this revision in TASK-502**
-> (or to a reviewed descendant of it), and do not edit any tracked file inside
-> the submodule.
+> **Re-pin the `hq_platform` submodule gitlink to `4438042`** (tag
+> `ha-enablement-closeout`) **in TASK-502**, or to a reviewed descendant of it,
+> and do not edit any tracked file inside the submodule.
 
 What the product does after the re-pin:
 
@@ -1101,10 +1105,10 @@ What the product does after the re-pin:
 | Item | Value |
 | --- | --- |
 | HEAD before | `094395f` (TASK-034 commit, clean worktree) |
-| HEAD after | this commit — **the revision `hq_led_lamp` re-pins in TASK-502** |
+| HEAD after | `4438042` — **the revision `hq_led_lamp` re-pins in TASK-502** (tag `ha-enablement-closeout`) |
 | Files touched | `README.md` (Home Assistant integration contract section, `CONFIG_MQTT_APP_MESSAGE_MAX_LEN`, public header table, verification/CI section), `docs/ARCHITECTURE.md` (integration composition, gate counts), `docs/CONTRACTS.md` (availability birth/will semantics), `docs/KCONFIG_GUIDE.md` (MQTT client options, negative test table), `docs/adr/0002-ha-product-enablement.md` (this closeout), `examples/smart_home_ha/README.md` (verified-transport composition, availability/will table, broker suites), `src/integrations/hq_homeassistant/README.md` (the light document no longer claims an overridden `on_command_type`; the mTLS suite), `tests/config_negative/README.md`, two new negative configurations, this record |
 | New negative configurations | `tests/config_negative/homeassistant_without_mqtt.defconfig` (`HQ_INTEGRATION_HOMEASSISTANT` without `HQ_MQTT`) and `tests/config_negative/mqtt_message_bound_too_small.defconfig` (`MQTT_APP_MESSAGE_MAX_LEN` outside `512..65536`). `MQTT_APP_MESSAGE_MAX_LEN` is the only Kconfig symbol this plan introduced, so it is the only one that needed a new negative case; the Home Assistant case mirrors the existing ThingsBoard one for the second option of the same choice. Both are picked up automatically by `scripts/check_profiles.sh` and by `tests/tools/test_kconfig_symbols.py` (which is why `pytest tests/tools` reports 132 instead of 130). |
 | Documentation vs. implementation | Every claim added to the documentation was checked against the tree: the `mqtts://`-requires-CA / no-TLS-on-`mqtt://` matrix is `configure_transport()` in `ha_integration.c`; the will registration is `register_availability_will()` (`offline`, QoS 1, retained, cleared on deinit); the light document is `s_entities[]` (`state_value_template`, `brightness_value_template`, `brightness_command_template`, `brightness_scale = 100`, `on_command_type` left at HA's default so the key is omitted — the previous component README showed it as `"brightness"`, which the entity set never emits, and that is corrected here); the payload bound is `HA_DISCOVERY_PAYLOAD_MAX_BYTES` = `MQTT_APP_MESSAGE_MAX_LEN` = 1536; the `hq_integration_config_t` example matches the fields of `hq_integration.h` and the environment knobs of `examples/smart_home_ha`. No unsupported claim is left: the plan does not promise an "external transport owner" mode (P1 (b)/(c) are rejected and the documentation says so), does not promise OTA (P4 is deferred and the documentation says so), and does not promise a brightness policy in the adapter (the application owns the range). |
 | CI coverage | `.github/workflows/build.yml` already runs `scripts/check_profiles.sh` (which now includes the two new negative cases) and `python3 tools/check_deps.py --strict`; `.github/workflows/thingsboard-posix.yml` runs `scripts/validate_broker_integration_tests.sh`, which now includes the three Home Assistant broker suites. No workflow file needed a change: the new coverage is picked up by the existing entry points, and the README documents both. |
 | Validation | See "Checks run / not run on the closeout commit" above; every number there was produced on this tree. |
-| Next task | none — this is the last task of the plan. `hq_led_lamp` TASK-502 re-pins to this revision. |
+| Next task | none — this is the last task of the plan. `hq_led_lamp` TASK-502 re-pins to `4438042` (tag `ha-enablement-closeout`). |

@@ -578,10 +578,12 @@ its command handler. It does **not** call `mqtt_config_apply_verified()`,
 adapter, and a second owner would fight the adapter's snapshot.
 
 The `hq_led_lamp` product plan (TASK-500–TASK-517) re-pins its `hq_platform`
-submodule to the revision recorded at the end of
-[docs/adr/0002-ha-product-enablement.md](docs/adr/0002-ha-product-enablement.md)
-in its TASK-502, and passes the three `/cert` paths above instead of keeping
-its own `mqtt_cfg` verified apply for the Home Assistant profile.
+submodule to **`4438042`** (annotated tag `ha-enablement-closeout`, the TASK-035
+closeout of this plan) in its TASK-502, and passes the three `/cert` paths above
+instead of keeping its own `mqtt_cfg` verified apply for the Home Assistant
+profile. The full record — the run/not-run checks, the deferred OTA decision and
+the re-pin instruction — is at the end of
+[docs/adr/0002-ha-product-enablement.md](docs/adr/0002-ha-product-enablement.md).
 
 ## Configuration
 
