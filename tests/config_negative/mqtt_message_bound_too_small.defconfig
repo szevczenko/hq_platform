@@ -1,0 +1,21 @@
+# MQTT_APP_MESSAGE_MAX_LEN (src/connectivity/hq_mqtt/Kconfig, added for the
+# dimmable Home Assistant light document) is a bounded buffer size: the
+# command queue and the transport state multiply it, and a message bound below
+# its documented minimum cannot carry a discovery document. The Kconfig range
+# is 512..65536, so a defconfig that asks for less must be rejected instead of
+# being silently replaced by the default (genconfig would drop the assignment
+# and build an image whose bound is not the one the defconfig asked for).
+#
+# expect: CONFIG_MQTT_APP_MESSAGE_MAX_LEN=256
+# expect: CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+# expect: MQTT_APP_MESSAGE_MAX_LEN
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+CONFIG_MQTT_APP_MESSAGE_MAX_LEN=256

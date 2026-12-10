@@ -4,16 +4,25 @@ Date: 2026-12-09
 
 ## Status
 
-Accepted (TASK-027 audit, TASK-028 decision checkpoint). The gap evidence is
-re-verified at `b8cee80` and the designs are approved: **P1 option (a)**,
-**P2 yes**, **P3 yes**, **P4 deferred** — the decision record with approver
-and date, and the scope it narrows, is in "Decision record (TASK-028)".
+Accepted (TASK-027 audit, TASK-028 decision checkpoint, **closed by TASK-035**).
+The gap evidence is re-verified at `b8cee80` and the designs are approved:
+**P1 option (a)**, **P2 yes**, **P3 yes**, **P4 deferred** — the decision record
+with approver and date, and the scope it narrows, is in "Decision record
+(TASK-028)".
 
-Scope of this record: evidence, design and decision. TASK-027 and TASK-028
-change no source file; the implementation lands in TASK-029 (will), TASK-030
-(HA will), TASK-031 (light component), TASK-032 (platform light entity),
-TASK-033 (verified transport composition), TASK-034 (mTLS broker test) and
-TASK-035 (closeout).
+**Closed.** G1 is closed by TASK-033, G2 by TASK-029/030 and G3 by TASK-031/032;
+each gap section keeps its audit text and gained a "Closed by" block that quotes
+the current code, so the evidence stays re-verifiable against the tree. The
+closeout record — the revision the product pins, the run/not-run summary, the
+deferred P4 decision and the `hq_led_lamp` re-pin instruction — is
+"Closeout (TASK-035)" at the end of this record.
+
+Scope of this record: evidence, design, decision and closeout. TASK-027 and
+TASK-028 change no source file; the implementation lands in TASK-029 (will),
+TASK-030 (HA will), TASK-031 (light component), TASK-032 (platform light
+entity), TASK-033 (verified transport composition), TASK-034 (mTLS broker test)
+and TASK-035 (closeout: documentation, negative configurations, CI, recorded
+revision).
 
 Audited revision: `b8cee80` (merge of `c52438e`, the TASK-027 plan commit);
 the source tree is identical to the plan's evidence pin `0726ba9` — the only
@@ -954,3 +963,148 @@ audit or the decision record.
 | Validation | `bash scripts/validate_broker_integration_tests.sh build`: **54 passed, 0 failed, 0 not-run** (the mTLS section reports the 5 Unity cases of the new binary; the six pre-existing sections unchanged). Skip path verified: with the brokers stopped the binary prints `SKIP: no mTLS MQTT broker at …` and exits `77`, and the harness reports NOT RUN. `ctest --test-dir build -L unit`: 42/42 green. `bash scripts/posix_build.sh`: exit 0. `bash scripts/check_profiles.sh`: 18 passed / 0 failed / 6 skipped (six ESP profiles, `IDF_PATH` unset). `python tools/check_deps.py --strict`: clean (the suite is a test, no new source registration). ESP build **not run** for this commit: no component in an ESP profile changed (test + script only), so no IDF result is claimed. |
 | Secrets | No certificate or key material is added by this commit: the test certificate set under `cert/` is the pre-existing tracked development fixture (commit `d022904`, SAN `DNS:localhost, IP:127.0.0.1`), and the newly generated harness material (the second CA and the identities it signed) lives only in the gitignored `build/ha_mtls_certs/` (`git check-ignore` confirms). `git status` after a full harness run shows no new untracked certificate. Nothing is printed: the suite logs endpoints and paths, never PEM bytes. |
 | Next task | TASK-035 (closeout) |
+
+## Closeout (TASK-035)
+
+Final record of the plan. It states the revision the product pins, the checks
+that were run and the ones that were not, the deferred P4 decision and the
+re-pin instruction for `hq_led_lamp`.
+
+### The revision the product pins
+
+| Item | Value |
+| --- | --- |
+| Plan commits | `a9d8615` TASK-027 → `35436f6` TASK-028 → `2e552b2` TASK-029 → `224767f` TASK-030 → `9fe61ad` TASK-031 → `d500eee` TASK-032 → `1d0df98` TASK-033 → `094395f` TASK-034 → the TASK-035 commit |
+| HEAD before TASK-035 | `094395f` (`TASK-034: Add an mTLS broker integration test for the HA adapter`, clean worktree) |
+| **Revision to pin** | **the TASK-035 commit itself** — the one that carries this record (its hash is in the "Task record (TASK-035)" row below and in `git log -1 --format=%H` on the branch) |
+| Previous product pin | `0726ba9` (TASK-026), the revision the audit was performed against |
+
+The product re-pins to *this* commit, not to a later one, because this commit is
+the last of the plan and the only one whose documentation, negative
+configurations and recorded checks describe the tree it sits in. A descendant is
+acceptable only if it is reviewed as a platform change of its own (see the
+re-pin instruction below).
+
+### Checks run / not run on the closeout commit
+
+| Check | Result |
+| --- | --- |
+| `cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON` + `cmake --build build` | **run, pass** (exit 0, zero compiler warnings) |
+| `ctest --test-dir build -L unit --output-on-failure` (`posix` profile) | **run, pass**: 42/42 tests, 0 failures |
+| `ctest --test-dir build_profiles/smart_home_ha -L unit` (the Home Assistant profile) | **run, pass**: 41/41 tests, 0 failures, including `hq_homeassistant_discovery_tests` (23 cases), `hq_homeassistant_tests` (42 cases) and `hq_homeassistant_verified_transport_tests` (8 cases) |
+| `bash scripts/validate_broker_integration_tests.sh build` | **run, pass**: 54 passed / 0 failed / 0 not-run — the seven broker binaries (`mqtt_functional_tests` 1, `mqtt_will_broker_tests` 2, `hq_homeassistant_will_broker_tests` 2, `hq_homeassistant_broker_tests` 3, `hq_homeassistant_mtls_broker_tests` 5, `tb_reconnect_integration_tests` 2, `tb_tls_integration_tests` 3) plus the setup-failure case |
+| `python tools/check_deps.py --strict` | **run, pass**: 26 edges, 0 cycles, 0 undeclared includes, 0 layer violations (`tools/layers.yml` unchanged by this plan — no new component or source registration was needed) |
+| `bash scripts/posix_build.sh` | **run, pass** (exit 0) |
+| `bash scripts/check_profiles.sh` **without** `IDF_PATH` | **run, pass**: 20 passed / 0 failed / 6 skipped (the five ESP profiles and the ESP `core_cli` project, `IDF_PATH` unset — recorded as *not run*, never as a pass). 20 because the two new negative configurations are now part of the gate |
+| `bash scripts/check_profiles.sh` **with** `IDF_PATH` (ESP-IDF v5.5.5) | **run, pass**: 26 passed / 0 failed / 0 skipped — the five ESP profiles, the ESP `core_cli` project and the same POSIX/negative checks in one shell (see the environment note below) |
+| `bash scripts/esp_build.sh` equivalent — `source $IDF_PATH/export.sh`, `examples/esp/wifi_provisioning_demo`, `rm -f sdkconfig`, `idf.py fullclean && idf.py build` | **run, pass** (exit 0); the only warning is the pre-existing `captive_dns_server.c:34: 'be16' defined but not used` |
+| `pytest tests/tools -q` | **run, pass**: 132 passed (the 130 of TASK-026 plus the two parameterized cases of the two new negative configurations, which the suite picks up automatically) |
+| `scripts/format.sh --check` | **run**: only the three pre-existing `hq_net` files (`hq_net.c`, `backends/wifi/hq_net_backend_wifi.c`, `backends/eth/hq_net_backend_eth.c`) report violations — none is touched by this plan, and every file this plan changed is clang-format clean |
+| HIL / on-device validation | **not run**: no board is attached in this environment. The on-device half of the Home Assistant migration is the product's HIL stages (product TASK-512–TASK-515), not a platform check |
+| OTA under the HA profile (P4) | **not implemented, by decision**: see "P4 — OTA for the HA profile" and the deferred-decision note below |
+
+### Environment note (the two shell modes of the profile gate)
+
+`scripts/check_profiles.sh` builds the POSIX profiles with the host toolchain and
+the ESP profiles with ESP-IDF. The two halves have a tooling prerequisite that
+differed between shells until this closeout:
+
+* **without `IDF_PATH`** the gate builds the POSIX profiles, the core-only tests,
+  the `core_cli` POSIX binary and every negative configuration, and reports the
+  five ESP profiles and the ESP `core_cli` project as skipped. Result on this
+  commit: **20 passed / 0 failed / 6 skipped** (20 = the 18 of TASK-026 plus
+  the two negative configurations added here). This is the mode a CI runner
+  without ESP-IDF uses.
+* **with `IDF_PATH`** `export.sh` puts the ESP-IDF virtualenv first on `PATH`,
+  and the vendored mbedtls generator (`third_party/mbedtls/tf-psa-crypto`, needs
+  `jsonschema` and `jinja2`) and `cmake/codegen.cmake` (needs `jsonschema`) then
+  run under that interpreter. On the pre-closeout tree that venv had neither
+  module, so the POSIX profiles failed at generate time in mbedtls while the ESP
+  profiles passed — an environment prerequisite, not a tree regression (the same
+  failure reproduces on an unmodified `9fe61ad` worktree). Installing the two
+  modules into the venv
+  (`python3 -m pip install jsonschema jinja2` after `source $IDF_PATH/export.sh`;
+  a machine-local tooling step, no repository change) removes the split, and the
+  gate then passes **26 passed / 0 failed / 0 skipped** in a single shell with
+  both halves.
+
+Both numbers are reported because both were measured: `20/0/6` for the ESP-less
+shell, `26/0/0` for the complete run. No check is claimed that was not executed.
+
+### Deferred decision (P4, OTA under the HA profile)
+
+P4 stays **deferred**, exactly as approved in TASK-028, and this plan implements
+none of it:
+
+* the HA profile has **no OTA trigger**: `tb_ota_manager` needs a ThingsBoard
+  session and is absent from `HQ_INTEGRATION_HOMEASSISTANT`; the platform
+  transport `hq_ota_http` is compiled into the profile (`CONFIG_HQ_OTA_HTTP`)
+  but has no caller outside its own tests;
+* the *outcome* is owned by the product decision **D3** ("OTA under the HA
+  profile", options (a) enable `HQ_OTA_HTTP`, (b) serial/`idf.py flash` only,
+  (c) defer). D3 was still open at TASK-028 and is still open here; if it
+  selects (a), that becomes a **new platform task in a product-plan revision**,
+  never a silent extension of this plan;
+* the invariant that holds meanwhile is unchanged: `osal_ota` boot confirmation
+  (L5) is retained in every profile,
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` stays in every
+  `sdkconfig.defaults*`, and a manual `idf.py flash` is the documented path
+  (product TASK-507).
+
+### Instruction for `hq_led_lamp` (product TASK-502)
+
+> **Re-pin the `hq_platform` submodule gitlink to this revision in TASK-502**
+> (or to a reviewed descendant of it), and do not edit any tracked file inside
+> the submodule.
+
+What the product does after the re-pin:
+
+1. **Transport.** Stop relying on its own `mqtt_cfg` verified apply being
+   preserved across `hq_integration_init()` (that composition is the rejected
+   P1 option (b)). Pass the three `/cert` paths the product already resolves
+   through `hq_integration_config_t`
+   (`ca_path`, `client_cert_path`, `client_key_path`) and let the adapter own
+   the verified snapshot, the configuration-owner gate and the reconnect
+   re-validation. The `mqtt_cfg` verified apply remains valid for the product's
+   ThingsBoard profile only.
+2. **Availability.** Do not register a will of its own: the adapter registers
+   the availability last will (`offline`, retained, QoS 1) on
+   `hq/v1/<site>/<id>/availability` before the transport starts and clears it on
+   deinit. Product decision **D4** (the missing LWT) is satisfied by TASK-030.
+3. **Brightness.** Publish the platform state document
+   (`{"light":{"on":…,"brightness":…}, "uptime_ms":…, "state":…}`) and answer
+   `set_light` / `set_brightness` in the single command handler. The platform
+   discovers the dimmable `light` (G3 closed), so the product's **D2** option
+   (a) — publishing its own discovery documents — would now duplicate the
+   platform's documents; option (c) ("extend the platform entity set") is what
+   actually happened. That is a product-plan edit, reported here and in
+   "Product-plan impact", not applied in this repository.
+4. **OTA.** Follow D3; nothing in this platform revision changes the OTA story.
+
+### What this plan did not change
+
+* `hq_thingsboard` and the ThingsBoard profile are untouched; every ThingsBoard
+  suite and the `tb_*` examples still build and pass.
+* `tools/layers.yml` and `tools/check_deps.py` are unchanged: the plan added no
+  component, no layer edge and no new source file to a component — the new code
+  lives in `hq_mqtt`, `hq_homeassistant` and the header-only `hq_integration`.
+* `contracts/mqtt.asyncapi.yaml` is unchanged: the availability channel already
+  described a last will (`x-hq-retained: true`, `x-hq-qos: 1`); TASK-030
+  implemented what the contract said.
+* No secret material is added or printed anywhere: the test certificates under
+  `cert/` are the pre-existing tracked development fixture, and every generated
+  key or certificate lives in a gitignored path (`cert/tls_it/`,
+  `build/ha_mtls_certs/`).
+
+## Task record (TASK-035)
+
+| Item | Value |
+| --- | --- |
+| HEAD before | `094395f` (TASK-034 commit, clean worktree) |
+| HEAD after | this commit — **the revision `hq_led_lamp` re-pins in TASK-502** |
+| Files touched | `README.md` (Home Assistant integration contract section, `CONFIG_MQTT_APP_MESSAGE_MAX_LEN`, public header table, verification/CI section), `docs/ARCHITECTURE.md` (integration composition, gate counts), `docs/CONTRACTS.md` (availability birth/will semantics), `docs/KCONFIG_GUIDE.md` (MQTT client options, negative test table), `docs/adr/0002-ha-product-enablement.md` (this closeout), `examples/smart_home_ha/README.md` (verified-transport composition, availability/will table, broker suites), `src/integrations/hq_homeassistant/README.md` (the light document no longer claims an overridden `on_command_type`; the mTLS suite), `tests/config_negative/README.md`, two new negative configurations, this record |
+| New negative configurations | `tests/config_negative/homeassistant_without_mqtt.defconfig` (`HQ_INTEGRATION_HOMEASSISTANT` without `HQ_MQTT`) and `tests/config_negative/mqtt_message_bound_too_small.defconfig` (`MQTT_APP_MESSAGE_MAX_LEN` outside `512..65536`). `MQTT_APP_MESSAGE_MAX_LEN` is the only Kconfig symbol this plan introduced, so it is the only one that needed a new negative case; the Home Assistant case mirrors the existing ThingsBoard one for the second option of the same choice. Both are picked up automatically by `scripts/check_profiles.sh` and by `tests/tools/test_kconfig_symbols.py` (which is why `pytest tests/tools` reports 132 instead of 130). |
+| Documentation vs. implementation | Every claim added to the documentation was checked against the tree: the `mqtts://`-requires-CA / no-TLS-on-`mqtt://` matrix is `configure_transport()` in `ha_integration.c`; the will registration is `register_availability_will()` (`offline`, QoS 1, retained, cleared on deinit); the light document is `s_entities[]` (`state_value_template`, `brightness_value_template`, `brightness_command_template`, `brightness_scale = 100`, `on_command_type` left at HA's default so the key is omitted — the previous component README showed it as `"brightness"`, which the entity set never emits, and that is corrected here); the payload bound is `HA_DISCOVERY_PAYLOAD_MAX_BYTES` = `MQTT_APP_MESSAGE_MAX_LEN` = 1536; the `hq_integration_config_t` example matches the fields of `hq_integration.h` and the environment knobs of `examples/smart_home_ha`. No unsupported claim is left: the plan does not promise an "external transport owner" mode (P1 (b)/(c) are rejected and the documentation says so), does not promise OTA (P4 is deferred and the documentation says so), and does not promise a brightness policy in the adapter (the application owns the range). |
+| CI coverage | `.github/workflows/build.yml` already runs `scripts/check_profiles.sh` (which now includes the two new negative cases) and `python3 tools/check_deps.py --strict`; `.github/workflows/thingsboard-posix.yml` runs `scripts/validate_broker_integration_tests.sh`, which now includes the three Home Assistant broker suites. No workflow file needed a change: the new coverage is picked up by the existing entry points, and the README documents both. |
+| Validation | See "Checks run / not run on the closeout commit" above; every number there was produced on this tree. |
+| Next task | none — this is the last task of the plan. `hq_led_lamp` TASK-502 re-pins to this revision. |

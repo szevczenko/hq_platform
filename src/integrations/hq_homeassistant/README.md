@@ -93,7 +93,9 @@ Home Assistant discovers an entity from one JSON document on
 homeassistant/<component>/<node_id>/<object_id>/config
 ```
 
-For the light switch of the platform entity set (node `lamp01`, site `default`):
+For a `switch` description (node `lamp01`, site `default`) — this is the
+generic builder example, *not* the platform entity set, which describes the
+dimmable `light` of "The platform entity set" below:
 
 ```json
 {
@@ -149,11 +151,15 @@ document, and both commands stay on `hq/v1/<site>/<id>/cmd/<name>`:
   "brightness_value_template": "{{ value_json.light.brightness }}",
   "brightness_command_topic": "hq/v1/default/lamp01/cmd/set_brightness",
   "brightness_command_template": "{\"brightness\": {{ value }}}",
-  "on_command_type": "brightness",
   "brightness_scale": 100,
   "device": { "identifiers": ["lamp01"], "...": "..." }
 }
 ```
+
+(The document above is a description that overrides every optional key; the
+platform entity set itself leaves `on_command_type` at Home Assistant's default
+`last`, so that key is omitted from the published document — see "The platform
+entity set" below.)
 
 * `state_value_template` is the key name Home Assistant documents for a light;
   the switch/sensor `value_template` stays as it is for those components.
@@ -222,9 +228,15 @@ clamping, and publishes the state it actually applied.
 * `tests/hq_homeassistant/ha_broker_test.c` — the light entity end to end
   against a real broker (discovery documents, on/off and brightness command
   flow with the answers on `.../cmd/<name>/res`, rejection of an out-of-bounds
-  brightness); both broker suites are driven by
+  brightness); all three broker suites are driven by
   `scripts/validate_broker_integration_tests.sh` and exit `77` when no broker is
   available;
+* `tests/hq_homeassistant/ha_mtls_broker_test.c` — the adapter over **mutual
+  TLS** against a broker whose listener demands a client certificate: the
+  TASK-033 composition (discovery/state/availability on the wire), the
+  availability will on an unclean kill, and the negative cases (a client signed
+  by an unknown CA, a hostname-mismatch endpoint, a plaintext CONNECT against
+  the TLS port) with verification never bypassed;
 * `tests/hq_homeassistant/ha_verified_transport_test.c` — the verified-TLS
   contract against the **real** `mqtt_config` codec with the `mqtt_app.h`
   double (`MQTT_APP_MOCK_REAL_CONFIG`): an `mqtts://` init with CA and client

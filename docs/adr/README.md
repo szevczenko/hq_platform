@@ -11,7 +11,7 @@ a file/line audit of this tree.
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0002](0002-ha-product-enablement.md) | Home Assistant product enablement: verified transport, last will, dimmable light | Accepted: P1 (a), P2 and P3 approved, P4 deferred (outcome open, owner product D3) in TASK-028; TASK-029–TASK-035 unblocked |
+| [0002](0002-ha-product-enablement.md) | Home Assistant product enablement: verified transport, last will, dimmable light | **Closed** (TASK-035): G1/G2/G3 implemented by TASK-029–TASK-034, P1 (a), P2, P3 delivered, P4 deferred (owner product D3); the recorded revision and the `hq_led_lamp` re-pin instruction are in "Closeout (TASK-035)" |
 
 Conventions:
 

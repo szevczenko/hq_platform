@@ -253,6 +253,30 @@ Commands are idempotent (QoS1 may deliver a duplicate), never retained, and a
 command that arrives after `expires_at` is rejected. State, meta, availability
 and the puzzle/screen state are retained; events and commands are not.
 
+### 4.3.1 Availability: birth message and broker last will
+
+The availability channel is the one channel with two producers:
+
+| Producer | When | Payload |
+| --- | --- | --- |
+| the device (birth message) | on every successful (re)connect | `online`, retained, QoS 1 |
+| the device (clean shutdown) | `hq_integration_deinit()`, before the MQTT DISCONNECT | `offline`, retained, QoS 1 |
+| the broker (last will) | the session ends **without** an MQTT DISCONNECT (power cut, panic, RF loss, keepalive expiry) | `offline`, retained, QoS 1 |
+
+The will is registered by the integration that owns the topic before the
+transport starts, through `mqtt_app_set_will()` (`src/connectivity/hq_mqtt/
+include/mqtt_app.h`); the Home Assistant adapter registers it for
+`hq/v1/<site>/<id>/availability`. A clean shutdown suppresses the will (MQTT
+3.1.1 §3.1.2.5) and publishes `offline` itself, so the two paths never
+double-publish and a device that restarts cleanly is never reported offline
+after it is back. The will is consumer state, not broker configuration: it is
+deliberately absent from `mqtt_config` and `mqtt_config_snapshot_t`, so the
+verified-TLS gate keeps comparing exactly the transport values it compared
+before. Both paths are covered by broker-backed tests
+(`mqtt_will_broker_tests`, `hq_homeassistant_will_broker_tests` and
+`hq_homeassistant_mtls_broker_tests` in
+`scripts/validate_broker_integration_tests.sh`).
+
 ### 4.4 Validation rules
 
 `tools/codegen/asyncapi.py` checks:

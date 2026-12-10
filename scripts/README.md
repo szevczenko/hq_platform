@@ -243,6 +243,41 @@ Notes:
 
 ---
 
+### validate_broker_integration_tests.sh
+
+**Purpose:** Broker-backed integration gate for the MQTT contract — the
+binary-level half of the verification that `ctest` cannot do (it needs real
+brokers, TLS endpoints and an unclean client kill).
+
+```bash
+bash scripts/generate_mqtt_test_certs.sh          # cert/ (gitignored)
+bash scripts/validate_broker_integration_tests.sh build
+```
+
+- Configures and builds the POSIX test tree itself, then runs the seven broker
+  binaries and validates each run against the expected Unity case count, the
+  zero-failure summary, the `OK` verdict and the per-test `PASS` lines.
+- Cases and their infrastructure: `mqtt_functional_tests` (TLS broker on
+  `127.0.0.1:8883`), `mqtt_will_broker_tests` (plaintext will on `:1887`),
+  `hq_homeassistant_will_broker_tests` (HA availability will on `:1888`),
+  `hq_homeassistant_broker_tests` (dimmable light on the wire, `:1889`),
+  `hq_homeassistant_mtls_broker_tests` (mutual TLS on `:8890` plus a
+  hostname-mismatch endpoint on `:8891`), `tb_reconnect_integration_tests`
+  (`:1884` with broker stop/start) and `tb_tls_integration_tests` (TLS
+  endpoints `:8885`/`:8886`).
+- **Never passes silently**: a binary that cannot reach its broker or
+  certificates prints the reason and exits `77`, and the harness reports the
+  case as `NOT RUN` — it is not counted as a pass. The final summary separates
+  `passed`, `failed` and `not-run`.
+- The mTLS negative material (a second CA, the client identity it signed and a
+  `wronghost.local` server certificate) is generated with `openssl` into the
+  gitignored `build/ha_mtls_certs/`; no certificate or key is committed and
+  nothing is printed.
+- Requires Docker (`eclipse-mosquitto:2`) and `openssl`; `TASK529_BROKER_IMAGE`
+  overrides the broker image. Run by `.github/workflows/thingsboard-posix.yml`.
+
+---
+
 ### menuconfig.sh
 
 **Purpose:** Open the project Kconfig menu on Linux using Python `kconfiglib`

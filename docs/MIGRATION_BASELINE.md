@@ -787,3 +787,96 @@ does not depend on the network stack.
 | `smart_home_wifi` image | `hq_platform.bin` 995 968 B (delta 765 984 B, 4.33x) |
 | `osal_tests` size | 171 000 B |
 | Layer layout | `core`, `hal`, `io`, `domain`, `connectivity`, `integrations`, `tools` (fieldbus deferred) |
+
+# Home Assistant enablement (TASK-027–TASK-035)
+
+The Home Assistant product-enablement plan (`docs/adr/0002-ha-product-enablement.md`)
+landed on top of the M6 tree and closed the three gaps that blocked the
+`hq_led_lamp` migration: the verified-mTLS transport composition (G1), the
+broker last will (G2) and the dimmable light entity (G3). This section records
+the checks the closeout (TASK-035) ran, so the numbers above stay the M6
+baseline and this section is the HA baseline the product pins.
+
+## Environment
+
+| Item | Value |
+| --- | --- |
+| Git commit | the TASK-035 commit (see `docs/adr/0002-ha-product-enablement.md`, "Closeout (TASK-035)") |
+| Host | `Linux 7.2.10-200.fc44.x86_64` |
+| Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
+| CMake / CTest | 4.3.0 / 4.3.0 |
+| Python | 3.12.14 (`.venv`), `kconfiglib` 14.1.0, `pyyaml` 6.0.3 |
+| ESP-IDF | v5.5.5 (`/home/dima/projects/esp-idf`), target `esp32` |
+| Docker | available; `eclipse-mosquitto:2` for the broker suites |
+
+## Dependency graph (`tools/check_deps.py --strict`)
+
+Unchanged by the plan: `tools/layers.yml` gained no component and no edge,
+because the new code lives in the existing `hq_mqtt` and `hq_homeassistant`
+components and in the header-only `hq_integration`.
+
+| Item | Value |
+| --- | --- |
+| Components | 17 |
+| Dependency edges | 26 |
+| Cycles / undeclared includes / layer violations | 0 / 0 / 0 |
+| Result | `Strict mode: no violations.` (exit `0`) |
+
+## Configuration gate (`scripts/check_profiles.sh`)
+
+The plan added two negative configurations (`homeassistant_without_mqtt`,
+`mqtt_message_bound_too_small`), so the gate has two more cases than the M6
+baseline:
+
+| Mode | Result |
+| --- | --- |
+| without `IDF_PATH` | **20 passed, 0 failed, 6 skipped** (the five ESP profiles and the ESP `core_cli` project skipped, never passed) |
+| with `IDF_PATH` (ESP-IDF v5.5.5) | **26 passed, 0 failed, 0 skipped** |
+
+## Unit tests
+
+| Profile | Result |
+| --- | --- |
+| `posix` (`ctest -L unit`) | 42/42 passed, 0 failed |
+| `smart_home_ha` (`ctest -L unit`) | 41/41 passed, 0 failed |
+| `hq_homeassistant_discovery_tests` | 23 cases |
+| `hq_homeassistant_tests` | 42 cases |
+| `hq_homeassistant_verified_transport_tests` | 8 cases |
+| `pytest tests/tools -q` | 132 passed |
+
+## Broker integration harness (`scripts/validate_broker_integration_tests.sh`)
+
+**54 passed, 0 failed, 0 not-run.** The plan added three binaries to the four of
+the M6 baseline:
+
+| Binary | Cases | Infrastructure |
+| --- | --- | --- |
+| `mqtt_functional_tests` | 1 | TLS broker `127.0.0.1:8883` |
+| `mqtt_will_broker_tests` | 2 | plaintext Mosquitto `127.0.0.1:1887` |
+| `hq_homeassistant_will_broker_tests` | 2 | plaintext Mosquitto `127.0.0.1:1888` |
+| `hq_homeassistant_broker_tests` | 3 | plaintext Mosquitto `127.0.0.1:1889` |
+| `hq_homeassistant_mtls_broker_tests` | 5 | mutual-TLS Mosquitto `127.0.0.1:8890` + hostname mismatch `:8891` |
+| `tb_reconnect_integration_tests` | 2 | Mosquitto `127.0.0.1:1884` with stop/start |
+| `tb_tls_integration_tests` | 3 | TLS endpoints `localhost:8885` / `:8886` |
+
+## ESP builds
+
+| Target | Result |
+| --- | --- |
+| `examples/esp/wifi_provisioning_demo` (`idf.py fullclean && idf.py build`) | exit `0`; only the pre-existing `captive_dns_server.c:34: 'be16' defined but not used` warning |
+| five ESP profiles + the ESP `core_cli` project (in `check_profiles.sh`) | pass (part of the `26 passed` run above) |
+
+## Summary (HA enablement closeout)
+
+| Check | Result |
+| --- | --- |
+| `tools/check_deps.py --strict` | exit `0`, 0 violations (26 edges) |
+| `scripts/check_profiles.sh` (no `IDF_PATH`) | 20 passed, 0 failed, 6 skipped |
+| `scripts/check_profiles.sh` (ESP-IDF v5.5.5) | 26 passed, 0 failed, 0 skipped |
+| `posix` build + `ctest -L unit` | success, 42/42 |
+| `smart_home_ha` build + `ctest -L unit` | success, 41/41 |
+| `validate_broker_integration_tests.sh` | 54 passed, 0 failed, 0 not-run |
+| `pytest tests/tools` | 132 passed |
+| ESP `wifi_provisioning_demo` build | exit `0`, no new warning |
+| HIL / on-device | **not run** (no board attached; product HIL stages own it) |
+| OTA under the HA profile (P4) | **deferred by decision** (owner product D3) |

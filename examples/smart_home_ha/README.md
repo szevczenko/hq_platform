@@ -124,6 +124,17 @@ an `mqtts://` endpoint without a trust anchor (`HQ_INTEGRATION_ERR_INVALID_ARGUM
 an encrypted but unverified session is not a supported mode) and never lowers
 hostname/CA verification. The paths have the transport's `/cert/...` store form.
 
+The example passes those three values straight into
+`hq_integration_config_t` (`ca_path`, `client_cert_path`, `client_key_path`) and
+does nothing else about TLS: the adapter composes the verified session with
+`mqtt_config_apply_verified()`, keeps the configuration-owner gate for every
+reconnect and releases the snapshot on `hq_integration_deinit()`. The example
+never calls `mqtt_config_apply_verified()`, `mqtt_config_set_*()` or
+`mqtt_app_set_will()` itself — a second transport owner is a documented reject
+(see [docs/adr/0002-ha-product-enablement.md](../../docs/adr/0002-ha-product-enablement.md)
+and the platform README, "Home Assistant integration contract"). This is the
+same composition `hq_led_lamp` uses in its TASK-502.
+
 ## Published topics and payloads
 
 State document (retained state topic, contract `device_state`):
@@ -143,6 +154,24 @@ of the platform entity set is discovered with (see
 belong to the uptime sensor and the online binary sensor. The document is
 published on `hq/v1/<site_id>/<node_id>/state`; the availability messages
 `online` / `offline` go to `hq/v1/<site_id>/<node_id>/availability`.
+
+### Availability: birth message, clean shutdown and last will
+
+The example never publishes the availability topic itself — the adapter owns it:
+
+| Event | Who publishes `hq/v1/<site_id>/<node_id>/availability` | Payload |
+| --- | --- | --- |
+| the broker session comes up (and on every reconnect) | the adapter, as the birth message | `online`, retained, QoS 1 |
+| the example stops cleanly (`hq_integration_deinit()`) | the adapter, before the MQTT DISCONNECT | `offline`, retained, QoS 1 |
+| the example dies without a DISCONNECT (power cut, panic, `SIGKILL`) | the **broker**, through the registered last will | `offline`, retained, QoS 1 |
+
+The last will is why Home Assistant shows the device unavailable immediately
+after an unclean loss instead of waiting for its own availability timeout. The
+adapter registers it (`mqtt_app_set_will()`) before the transport starts and
+clears it on deinit, so a later session never inherits the topic. Both paths are
+asserted against a real broker by
+`hq_homeassistant_will_broker_tests` and `hq_homeassistant_mtls_broker_tests`
+(`scripts/validate_broker_integration_tests.sh`).
 
 Discovery documents (one per entity, published by the integration during init
 and on every reconnect):
@@ -190,10 +219,19 @@ The discovery wire format is verified by `tests/hq_homeassistant`
 reference document of the Home Assistant format; `hq_homeassistant_tests`
 drives the integration against the MQTT client double, including the on/off and
 brightness command flow and the rejection of an out-of-bounds brightness). Both
-run under `ctest -L unit`. The whole light flow on the wire, against a real
-broker, is `hq_homeassistant_broker_tests`
-(`scripts/validate_broker_integration_tests.sh`, plaintext broker on
-`127.0.0.1:1889`).
+run under `ctest -L unit`.
+
+The broker-backed suites (`scripts/validate_broker_integration_tests.sh`, run by
+the `thingsboard-posix` CI job) cover the same contracts on the wire:
+
+| Suite | Broker | What it asserts |
+| --- | --- | --- |
+| `hq_homeassistant_broker_tests` | plaintext Mosquitto, `127.0.0.1:1889` | the discovery documents of the whole entity set, the on/off and brightness command flow with the answers on `.../cmd/<name>/res`, and the rejection of an out-of-bounds brightness |
+| `hq_homeassistant_will_broker_tests` | plaintext Mosquitto, `127.0.0.1:1888` | the availability last will: an uncleanly killed adapter session makes the broker publish `offline` (retained), a clean `hq_integration_deinit()` publishes `offline` itself |
+| `hq_homeassistant_mtls_broker_tests` | mutual-TLS Mosquitto, `127.0.0.1:8890` / `8891` | the verified mTLS composition of this README (discovery/state/availability on the wire, the will on an unclean kill) plus the negative cases: unknown client CA, hostname mismatch, plaintext against a TLS port |
+
+A suite whose broker or certificates are unavailable prints the reason and
+exits `77`, which the harness reports as NOT RUN — never as a pass.
 
 To exercise the example against a real broker and a real Home Assistant
 installation, run it with `HQ_SMART_HOME_HA_BROKER_URL` pointing at the broker
