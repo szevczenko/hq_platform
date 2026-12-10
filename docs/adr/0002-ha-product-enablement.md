@@ -989,6 +989,12 @@ tag and still resolve an immutable hash. A descendant is acceptable only if it
 is reviewed as a platform change of its own (see the re-pin instruction below);
 this record does not move to a later commit by itself.
 
+`4438042` could not name its own hash, so the hash is recorded in the
+documentation-only follow-up `4b0469a` (`TASK-035: Record the pinned revision
+(4438042) in the ADR and README`). That follow-up changes no code, test or
+configuration, so the pin stays `4438042`; pinning the follow-up instead would
+only add a commit whose own text names a different revision.
+
 ### Checks run / not run on the closeout commit
 
 | Check | Result |
