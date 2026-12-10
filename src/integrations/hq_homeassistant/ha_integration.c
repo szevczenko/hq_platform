@@ -191,6 +191,8 @@ typedef struct ha_integration_state {
 	bool connected;
 	bool command_subscribed;
 	bool discovery_published;
+	/* Is the verified transport snapshot of this session applied by init()? */
+	bool verified_applied;
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
 	int32_t last_error;
@@ -201,6 +203,9 @@ typedef struct ha_integration_state {
 	char credential[HQ_INTEGRATION_CREDENTIAL_MAX_LEN + 1u];
 	char device_name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	char site_id[HQ_INTEGRATION_SITE_MAX_LEN + 1u];
+	char ca_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
+	char client_cert_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
+	char client_key_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
 	char state_topic[HA_TOPIC_STATE_MAX_LEN];
 	char availability_topic[HA_TOPIC_STATE_MAX_LEN];
 	char command_filter[HA_TOPIC_COMMAND_MAX_LEN];
@@ -268,6 +273,124 @@ static bool endpoint_is_supported(const char *endpoint)
 {
 	return strncmp(endpoint, "mqtt://", strlen("mqtt://")) == 0 ||
 	       strncmp(endpoint, "mqtts://", strlen("mqtts://")) == 0;
+}
+
+static bool endpoint_is_tls(const char *endpoint)
+{
+	return strncmp(endpoint, "mqtts://", strlen("mqtts://")) == 0;
+}
+
+/**
+ * Does the configuration carry TLS material at all?
+ *
+ * A CA or a client identity is only meaningful to a TLS endpoint, and an
+ * `mqtts://` endpoint is only usable with a CA (see the "Verified TLS
+ * transport" contract in hq_integration.h), so both directions of the check
+ * below exist to keep the two session kinds apart instead of guessing.
+ */
+static bool tls_material_given(const hq_integration_config_t *config)
+{
+	return !is_blank(config->ca_path) ||
+	       !is_blank(config->client_cert_path) ||
+	       !is_blank(config->client_key_path);
+}
+
+/**
+ * Validate the endpoint/TLS matrix of the configuration.
+ *
+ * Runs before any state is touched, so a rejected combination never leaves a
+ * half-configured transport behind.
+ *
+ * @return true when the combination is usable.
+ */
+static bool transport_config_is_valid(const hq_integration_config_t *config)
+{
+	if (!endpoint_is_tls(config->endpoint)) {
+		/* A plaintext session cannot use a CA or an mTLS identity; a
+		 * caller that passes one has a misconfiguration, not a no-op. */
+		return !tls_material_given(config);
+	}
+
+	/* TLS without a trust anchor would be an unverified session. */
+	if (is_blank(config->ca_path)) {
+		osal_log_error("[ha] 'mqtts://' endpoint without a CA");
+		return false;
+	}
+
+	/* The client identity is all-or-nothing. */
+	if (is_blank(config->client_cert_path) !=
+	    is_blank(config->client_key_path)) {
+		osal_log_error("[ha] half-specified client identity");
+		return false;
+	}
+
+	return true;
+}
+
+/**
+ * Configure the broker session.
+ *
+ * A plaintext endpoint keeps the historical setter sequence. A TLS endpoint
+ * goes through the verified apply, which is what makes the session verified
+ * rather than merely encrypted: it turns TLS on, clears skip-verify, resolves
+ * the CA and the optional client identity from the paths and registers the
+ * configuration-owner validation callback, so every reconnect is re-validated
+ * against this same snapshot instead of rereading the mutable config.
+ *
+ * @return The init result of the transport configuration.
+ */
+static hq_integration_result_t configure_transport(void)
+{
+	mqtt_verified_config_t verified;
+	mqtt_verified_config_status_t status;
+
+	if (!endpoint_is_tls(s_integration.endpoint)) {
+		/* The adapter is not the verified owner of a plaintext session:
+		 * close any snapshot/gate a previous verified apply (this adapter's
+		 * or a product's) left behind, so a stale fail-closed gate cannot
+		 * later block the session's own apply-config path. */
+		mqtt_config_invalidate_verified();
+		mqtt_config_init();
+		mqtt_config_set_string(s_integration.endpoint,
+				       MQTT_CONFIG_VALUE_ADDRESS);
+		mqtt_config_set_string(s_integration.integration_id,
+				       MQTT_CONFIG_VALUE_CLIENT_ID);
+		mqtt_config_set_string(s_integration.integration_id,
+				       MQTT_CONFIG_VALUE_USERNAME);
+		mqtt_config_set_string(s_integration.credential,
+				       MQTT_CONFIG_VALUE_PASSWORD);
+		mqtt_config_set_bool(false, MQTT_CONFIG_VALUE_SSL);
+		return HQ_INTEGRATION_OK;
+	}
+
+	memset(&verified, 0, sizeof(verified));
+	verified.address = s_integration.endpoint;
+	verified.client_id = s_integration.integration_id;
+	verified.username = s_integration.integration_id;
+	verified.password = s_integration.credential;
+	verified.ca_path = s_integration.ca_path;
+	verified.client_cert_path = is_blank(s_integration.client_cert_path) ?
+					    NULL :
+					    s_integration.client_cert_path;
+	verified.client_key_path = is_blank(s_integration.client_key_path) ?
+					   NULL :
+					   s_integration.client_key_path;
+
+	status = mqtt_config_apply_verified(&verified);
+	if (status == MQTT_VERIFIED_CONFIG_OK) {
+		s_integration.verified_applied = true;
+		return HQ_INTEGRATION_OK;
+	}
+
+	/* A rejected snapshot is a configuration error (bad path, unreadable
+	 * material); a failure after the values were accepted is the transport
+	 * refusing the apply. Neither leaves a verified session behind. */
+	osal_log_error("[ha] verified transport apply rejected (status=%d)",
+		       (int)status);
+	if (status == MQTT_VERIFIED_CONFIG_APPLY_ERROR) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+	return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -637,6 +760,7 @@ hq_integration_result_t
 hq_integration_init(const hq_integration_config_t *config)
 {
 	mqtt_connection_policy_t policy;
+	hq_integration_result_t transport;
 
 	if (config == NULL || is_blank(config->endpoint) ||
 	    is_blank(config->integration_id)) {
@@ -650,6 +774,10 @@ hq_integration_init(const hq_integration_config_t *config)
 	if (!endpoint_is_supported(config->endpoint)) {
 		osal_log_error("[ha] unsupported endpoint '%s'",
 			       config->endpoint);
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (!transport_config_is_valid(config)) {
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
@@ -670,7 +798,15 @@ hq_integration_init(const hq_integration_config_t *config)
 				 config->integration_id :
 				 config->device_name) ||
 	    !copy_string(s_integration.site_id, sizeof(s_integration.site_id),
-			 config->site_id)) {
+			 config->site_id) ||
+	    !copy_string(s_integration.ca_path, sizeof(s_integration.ca_path),
+			 config->ca_path) ||
+	    !copy_string(s_integration.client_cert_path,
+			 sizeof(s_integration.client_cert_path),
+			 config->client_cert_path) ||
+	    !copy_string(s_integration.client_key_path,
+			 sizeof(s_integration.client_key_path),
+			 config->client_key_path)) {
 		reset_state();
 		bind_discovery_description();
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
@@ -694,19 +830,15 @@ hq_integration_init(const hq_integration_config_t *config)
 	}
 
 	/* Broker session: the integration id is both the MQTT client id and the
-	 * user name (hq_integration.h), the credential is the password. */
-	mqtt_config_init();
-	mqtt_config_set_string(s_integration.endpoint,
-			       MQTT_CONFIG_VALUE_ADDRESS);
-	mqtt_config_set_string(s_integration.integration_id,
-			       MQTT_CONFIG_VALUE_CLIENT_ID);
-	mqtt_config_set_string(s_integration.integration_id,
-			       MQTT_CONFIG_VALUE_USERNAME);
-	mqtt_config_set_string(s_integration.credential,
-			       MQTT_CONFIG_VALUE_PASSWORD);
-	mqtt_config_set_bool(strncmp(s_integration.endpoint, "mqtts://",
-				     strlen("mqtts://")) == 0,
-			     MQTT_CONFIG_VALUE_SSL);
+	 * user name (hq_integration.h), the credential is the password. A TLS
+	 * endpoint goes through the verified apply, which keeps verification on
+	 * and registers the reconnect gate; see configure_transport(). */
+	transport = configure_transport();
+	if (transport != HQ_INTEGRATION_OK) {
+		reset_state();
+		bind_discovery_description();
+		return transport;
+	}
 
 	memset(&policy, 0, sizeof(policy));
 	policy.keepalive_sec = config->keepalive_sec != 0u ?
@@ -764,6 +896,14 @@ void hq_integration_deinit(void)
 		 * topic, which would report a foreign device offline. */
 		(void)mqtt_app_set_will(NULL);
 		mqtt_app_deinit();
+	}
+
+	/* The verified snapshot (and its reconnect gate) is the transport state
+	 * this session installed, so it is released with the session: a later
+	 * init() applies its own configuration instead of inheriting a snapshot
+	 * of a device that is no longer running. */
+	if (s_integration.verified_applied) {
+		mqtt_config_invalidate_verified();
 	}
 
 	reset_state();

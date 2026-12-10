@@ -46,6 +46,26 @@ typedef struct {
     bool retain;
 } mock_will_record_t;
 
+/* Observation of the verified-TLS apply (mqtt_config_apply_verified()).  The
+ * double keeps an owned copy of the last request, the number of applies and the
+ * status it answered with, so a test can assert both the contract values the
+ * integration handed to the transport and that a second init() re-applied the
+ * same material instead of dropping it. */
+#define MOCK_VERIFIED_PATH_LEN 160
+
+typedef struct {
+    bool called;
+    int apply_count;
+    mqtt_verified_config_status_t status;
+    char address[MOCK_MAX_TOPIC_LEN];
+    char client_id[MOCK_MAX_TOPIC_LEN];
+    char username[MOCK_MAX_TOPIC_LEN];
+    char password[MOCK_MAX_TOPIC_LEN];
+    char ca_path[MOCK_VERIFIED_PATH_LEN];
+    char client_cert_path[MOCK_VERIFIED_PATH_LEN];
+    char client_key_path[MOCK_VERIFIED_PATH_LEN];
+} mock_verified_record_t;
+
 /* Globals for test inspection */
 extern mock_publish_record_t mock_publishes[];
 extern int mock_publish_count;
@@ -61,6 +81,8 @@ extern mock_will_record_t mock_will;
 extern int mock_will_set_count;
 extern int mock_will_clear_count;
 extern mock_will_record_t mock_will_at_init;
+extern mock_verified_record_t mock_verified;
+extern mqtt_config_validation_callback_t mock_config_validator;
 
 /* Reset all mock state */
 void mqtt_app_mock_reset(void);
@@ -82,5 +104,6 @@ void mqtt_app_mock_set_auto_suback(bool enabled, uint32_t delay_ms);
 void mqtt_app_mock_set_auto_puback(bool enabled, uint32_t delay_ms);
 void mqtt_app_mock_set_replay_subscriptions_on_connect(bool enabled);
 void mqtt_app_mock_set_verified_config(bool current);
+void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t status);
 
 #endif /* MQTT_APP_MOCK_H */

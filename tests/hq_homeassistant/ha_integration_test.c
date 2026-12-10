@@ -46,6 +46,12 @@
 /** The platform brightness range (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX). */
 #define HA_BRIGHTNESS_MAX 100
 
+/* TLS material of a verified session: the form the transport accepts (a path
+ * inside the device certificate store). The values never leave the mock. */
+#define HA_TEST_CA_PATH "/cert/test_ca.pem"
+#define HA_TEST_CLIENT_CERT_PATH "/cert/test_client.crt"
+#define HA_TEST_CLIENT_KEY_PATH "/cert/test_client.key"
+
 static const hq_integration_config_t k_config = {
 	.endpoint = "mqtt://broker.local:1883",
 	.integration_id = HA_NODE_ID,
@@ -305,8 +311,260 @@ static void test_init_rejects_an_unsupported_endpoint(void)
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
 			      hq_integration_init(&config));
 
+	/* An `mqtts://` endpoint without a CA has no trust anchor and is
+	 * refused: the adapter never starts an unverified TLS session. */
 	config.endpoint = "mqtts://broker.local:8883";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+	TEST_ASSERT_FALSE(mock_verified.called);
+	TEST_ASSERT_NULL(mock_config_validator);
+
+	/* With the TLS material of the contract it is a valid session. */
+	config.ca_path = HA_TEST_CA_PATH;
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+}
+
+static void test_mqtts_without_a_ca_is_rejected(void)
+{
+	hq_integration_config_t config = k_config;
+	hq_integration_status_t status;
+
+	config.endpoint = "mqtts://broker.local:8883";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* The refusal happens before any transport state is touched: nothing was
+	 * applied and no reconnect gate was registered. */
+	TEST_ASSERT_FALSE(mock_verified.called);
+	TEST_ASSERT_NULL(mock_config_validator);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_status(&status));
+	TEST_ASSERT_FALSE(status.initialized);
+	TEST_ASSERT_EQUAL_INT(0, mock_deinit_count);
+}
+
+static void test_tls_material_on_a_plaintext_endpoint_is_rejected(void)
+{
+	hq_integration_config_t config = k_config;
+
+	/* A CA the plaintext session cannot use. */
+	config.ca_path = HA_TEST_CA_PATH;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* ... and a client identity without a TLS endpoint, complete or not. */
+	config.ca_path = NULL;
+	config.client_cert_path = HA_TEST_CLIENT_CERT_PATH;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config.client_cert_path = NULL;
+	config.client_key_path = HA_TEST_CLIENT_KEY_PATH;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_FALSE(mock_verified.called);
+}
+
+static void test_mqtts_with_half_a_client_identity_is_rejected(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.endpoint = "mqtts://broker.local:8883";
+	config.ca_path = HA_TEST_CA_PATH;
+
+	/* A certificate without its key (and vice versa) is a half-specified
+	 * identity the transport cannot use. */
+	config.client_cert_path = HA_TEST_CLIENT_CERT_PATH;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config.client_cert_path = NULL;
+	config.client_key_path = HA_TEST_CLIENT_KEY_PATH;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_FALSE(mock_verified.called);
+}
+
+static void test_mqtts_init_applies_a_verified_transport(void)
+{
+	hq_integration_config_t config = k_config;
+	bool ssl_enabled = false;
+	bool skip_verify = true;
+	mqtt_cert_source_t source = MQTT_CERT_SOURCE_NONE;
+	const char *value = NULL;
+
+	config.endpoint = "mqtts://broker.local:8883";
+	config.ca_path = HA_TEST_CA_PATH;
+	config.client_cert_path = HA_TEST_CLIENT_CERT_PATH;
+	config.client_key_path = HA_TEST_CLIENT_KEY_PATH;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	/* The endpoint, identity and TLS material reach the transport through
+	 * the verified apply, never through the raw setter sequence. */
+	TEST_ASSERT_TRUE(mock_verified.called);
+	TEST_ASSERT_EQUAL_INT(1, mock_verified.apply_count);
+	TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+			      (int)mock_verified.status);
+	TEST_ASSERT_EQUAL_STRING("mqtts://broker.local:8883",
+				 mock_verified.address);
+	TEST_ASSERT_EQUAL_STRING(HA_NODE_ID, mock_verified.client_id);
+	TEST_ASSERT_EQUAL_STRING(HA_NODE_ID, mock_verified.username);
+	TEST_ASSERT_EQUAL_STRING("secret", mock_verified.password);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CA_PATH, mock_verified.ca_path);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CLIENT_CERT_PATH,
+				 mock_verified.client_cert_path);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CLIENT_KEY_PATH,
+				 mock_verified.client_key_path);
+
+	/* The result is a *verified* session: TLS on, verification on, and every
+	 * certificate of the contract installed. */
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl_enabled,
+					      MQTT_CONFIG_VALUE_SSL));
+	TEST_ASSERT_TRUE(ssl_enabled);
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&skip_verify,
+					      MQTT_CONFIG_VALUE_SKIP_VERIFY));
+	TEST_ASSERT_FALSE(skip_verify);
+
+	TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source, &value,
+						     MQTT_CONFIG_VALUE_CERT));
+	TEST_ASSERT_EQUAL_INT((int)MQTT_CERT_SOURCE_FILE_PATH, (int)source);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CA_PATH, value);
+	TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source, &value,
+						     MQTT_CONFIG_VALUE_CLIENT_CERT));
+	TEST_ASSERT_EQUAL_INT((int)MQTT_CERT_SOURCE_FILE_PATH, (int)source);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CLIENT_CERT_PATH, value);
+	TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source, &value,
+						     MQTT_CONFIG_VALUE_CLIENT_KEY));
+	TEST_ASSERT_EQUAL_INT((int)MQTT_CERT_SOURCE_FILE_PATH, (int)source);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CLIENT_KEY_PATH, value);
+
+	/* Reconnects reuse that snapshot through the configuration-owner gate. */
+	TEST_ASSERT_NOT_NULL(mock_config_validator);
+}
+
+static void test_mqtts_without_client_identity_is_a_verified_session(void)
+{
+	hq_integration_config_t config = k_config;
+	mqtt_cert_source_t source = MQTT_CERT_SOURCE_FILE_PATH;
+	bool ssl_enabled = false;
+	bool skip_verify = true;
+
+	config.endpoint = "mqtts://broker.local:8883";
+	config.ca_path = HA_TEST_CA_PATH;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	TEST_ASSERT_TRUE(mock_verified.called);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CA_PATH, mock_verified.ca_path);
+	TEST_ASSERT_EQUAL_STRING("", mock_verified.client_cert_path);
+	TEST_ASSERT_EQUAL_STRING("", mock_verified.client_key_path);
+
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl_enabled,
+					      MQTT_CONFIG_VALUE_SSL));
+	TEST_ASSERT_TRUE(ssl_enabled);
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&skip_verify,
+					      MQTT_CONFIG_VALUE_SKIP_VERIFY));
+	TEST_ASSERT_FALSE(skip_verify);
+
+	/* Server-only TLS: the CA is installed and the client identity is not. */
+	TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source, NULL,
+						     MQTT_CONFIG_VALUE_CERT));
+	TEST_ASSERT_EQUAL_INT((int)MQTT_CERT_SOURCE_FILE_PATH, (int)source);
+	TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source, NULL,
+						     MQTT_CONFIG_VALUE_CLIENT_CERT));
+	TEST_ASSERT_EQUAL_INT((int)MQTT_CERT_SOURCE_NONE, (int)source);
+	TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source, NULL,
+						     MQTT_CONFIG_VALUE_CLIENT_KEY));
+	TEST_ASSERT_EQUAL_INT((int)MQTT_CERT_SOURCE_NONE, (int)source);
+
+	TEST_ASSERT_NOT_NULL(mock_config_validator);
+}
+
+static void test_mqtt_init_keeps_the_tls_material_of_a_previous_apply(void)
+{
+	hq_integration_config_t config = k_config;
+	mqtt_verified_config_t external;
+	bool ssl_enabled = false;
+	bool skip_verify = true;
+
+	/* A consumer that applied the verified transport itself (the rejected
+	 * "external owner" composition) ...
+	 */
+	memset(&external, 0, sizeof(external));
+	external.address = "mqtts://broker.local:8883";
+	external.client_id = HA_NODE_ID;
+	external.username = HA_NODE_ID;
+	external.password = "secret";
+	external.ca_path = HA_TEST_CA_PATH;
+	external.client_cert_path = HA_TEST_CLIENT_CERT_PATH;
+	external.client_key_path = HA_TEST_CLIENT_KEY_PATH;
+	TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+			      (int)mqtt_config_apply_verified(&external));
+	TEST_ASSERT_TRUE(mock_config_validator != NULL);
+
+	/* ... then initializes the integration with the same contract values. */
+	config.endpoint = "mqtts://broker.local:8883";
+	config.ca_path = HA_TEST_CA_PATH;
+	config.client_cert_path = HA_TEST_CLIENT_CERT_PATH;
+	config.client_key_path = HA_TEST_CLIENT_KEY_PATH;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	/* The adapter owns the snapshot, so the second apply re-establishes
+	 * exactly the same verified session: TLS material, verification and the
+	 * gate all survive. */
+	TEST_ASSERT_EQUAL_INT(2, mock_verified.apply_count);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CA_PATH, mock_verified.ca_path);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CLIENT_CERT_PATH,
+				 mock_verified.client_cert_path);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CLIENT_KEY_PATH,
+				 mock_verified.client_key_path);
+
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl_enabled,
+					      MQTT_CONFIG_VALUE_SSL));
+	TEST_ASSERT_TRUE(ssl_enabled);
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&skip_verify,
+					      MQTT_CONFIG_VALUE_SKIP_VERIFY));
+	TEST_ASSERT_FALSE(skip_verify);
+	TEST_ASSERT_EQUAL_STRING(HA_TEST_CA_PATH,
+				 mqtt_config_get_cert(MQTT_CONFIG_VALUE_CERT));
+	TEST_ASSERT_EQUAL_STRING(
+		HA_TEST_CLIENT_CERT_PATH,
+		mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_CERT));
+	TEST_ASSERT_EQUAL_STRING(
+		HA_TEST_CLIENT_KEY_PATH,
+		mqtt_config_get_cert(MQTT_CONFIG_VALUE_CLIENT_KEY));
+	TEST_ASSERT_NOT_NULL(mock_config_validator);
+}
+
+static void test_mqtt_init_does_not_touch_the_verified_apply(void)
+{
+	bool ssl_enabled = true;
+	bool skip_verify = true;
+
+	/* The plaintext session must not go through the verified apply ... */
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_FALSE(mock_verified.called);
+	TEST_ASSERT_NULL(mock_config_validator);
+
+	/* ... and keeps every historical transport value of the contract. */
+	TEST_ASSERT_EQUAL_STRING("mqtt://broker.local:1883",
+				 mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS));
+	TEST_ASSERT_EQUAL_STRING(
+		HA_NODE_ID, mqtt_config_get_string(MQTT_CONFIG_VALUE_CLIENT_ID));
+	TEST_ASSERT_EQUAL_STRING(
+		HA_NODE_ID, mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME));
+	TEST_ASSERT_EQUAL_STRING(
+		"secret", mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD));
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl_enabled,
+					      MQTT_CONFIG_VALUE_SSL));
+	TEST_ASSERT_FALSE(ssl_enabled);
+	/* A plaintext session never lowers or raises verification. */
+	TEST_ASSERT_TRUE(mqtt_config_get_bool(&skip_verify,
+					      MQTT_CONFIG_VALUE_SKIP_VERIFY));
+	TEST_ASSERT_FALSE(skip_verify);
 }
 
 static void test_init_publishes_discovery_for_the_entity_set(void)
@@ -1117,6 +1375,13 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_init_rejects_an_incomplete_configuration);
 	RUN_TEST(test_init_rejects_an_unsupported_endpoint);
+	RUN_TEST(test_mqtts_without_a_ca_is_rejected);
+	RUN_TEST(test_tls_material_on_a_plaintext_endpoint_is_rejected);
+	RUN_TEST(test_mqtts_with_half_a_client_identity_is_rejected);
+	RUN_TEST(test_mqtts_init_applies_a_verified_transport);
+	RUN_TEST(test_mqtts_without_client_identity_is_a_verified_session);
+	RUN_TEST(test_mqtt_init_keeps_the_tls_material_of_a_previous_apply);
+	RUN_TEST(test_mqtt_init_does_not_touch_the_verified_apply);
 	RUN_TEST(test_init_publishes_discovery_for_the_entity_set);
 	RUN_TEST(test_every_entity_carries_the_shared_contract_keys);
 	RUN_TEST(test_discovery_document_describes_the_contract_topics);

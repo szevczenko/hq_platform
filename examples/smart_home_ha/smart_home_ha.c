@@ -69,9 +69,16 @@
  *   HQ_SMART_HOME_HA_BROKER_URL    broker URL (default mqtt://127.0.0.1:1883)
  *   HQ_SMART_HOME_HA_NODE_ID       integration id / discovery node id
  *   HQ_SMART_HOME_HA_SITE_ID       site namespace of the topic contract
+ *   HQ_SMART_HOME_HA_CA_PATH       PEM CA path, required for an mqtts:// URL
+ *   HQ_SMART_HOME_HA_CLIENT_CERT   PEM client certificate (mutual TLS, optional)
+ *   HQ_SMART_HOME_HA_CLIENT_KEY    PEM client key (mutual TLS, optional)
  *   HQ_SMART_HOME_HA_RUN_MS        exit after N ms (0 = run forever)
  *   HQ_SMART_HOME_HA_NETWORK_UP_MS simulated link-up delay (host build)
  *   HQ_SMART_HOME_HA_PUBLISH_MS    state publication period (default 5000)
+ *
+ * The three TLS knobs are empty by default, so the example keeps its plaintext
+ * behaviour; setting an `mqtts://` broker URL without a CA is rejected by the
+ * integration (an encrypted but unverified session is not a supported mode).
  */
 
 #include <stdbool.h>
@@ -134,6 +141,21 @@
 #define SMART_HOME_HA_SITE_ID "default"
 #endif
 
+/* TLS material of a verified session, empty by default: the example stays a
+ * plaintext device unless the operator points it at a TLS broker and supplies
+ * the certificate store paths. */
+#ifndef SMART_HOME_HA_CA_PATH
+#define SMART_HOME_HA_CA_PATH ""
+#endif
+
+#ifndef SMART_HOME_HA_CLIENT_CERT_PATH
+#define SMART_HOME_HA_CLIENT_CERT_PATH ""
+#endif
+
+#ifndef SMART_HOME_HA_CLIENT_KEY_PATH
+#define SMART_HOME_HA_CLIENT_KEY_PATH ""
+#endif
+
 /* Provisioning access-point identity of this example. A product MUST set its
  * own identity before the Wi-Fi manager starts; the platform ships no default
  * AP password in any public header. */
@@ -173,6 +195,9 @@ typedef struct smart_home_ha_ctx {
 	char broker_url[128];
 	char node_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 	char site_id[HQ_INTEGRATION_SITE_MAX_LEN + 1u];
+	char ca_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
+	char client_cert_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
+	char client_key_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
 } smart_home_ha_ctx_t;
 
 static smart_home_ha_ctx_t s_ctx;
@@ -643,6 +668,11 @@ static bool smart_home_integration_start(void)
 	config.device_name = SMART_HOME_HA_DEVICE_NAME;
 	config.site_id = s_ctx.site_id;
 	config.keepalive_sec = 30;
+	/* Empty unless the runtime knobs supply them: a plaintext profile passes
+	 * no TLS material at all, a TLS one passes its certificate store paths. */
+	config.ca_path = s_ctx.ca_path;
+	config.client_cert_path = s_ctx.client_cert_path;
+	config.client_key_path = s_ctx.client_key_path;
 
 	result = hq_integration_init(&config);
 	if (result != HQ_INTEGRATION_OK) {
@@ -771,6 +801,8 @@ static int smart_home_run(void)
 	printf("=========================================================\n");
 	printf("  broker : %s\n", s_ctx.broker_url);
 	printf("  node   : %s (site %s)\n", s_ctx.node_id, s_ctx.site_id);
+	printf("  tls    : %s\n",
+	       s_ctx.ca_path[0] != '\0' ? s_ctx.ca_path : "none (plaintext)");
 	printf("=========================================================\n\n");
 
 	osal_ota_init();
@@ -901,6 +933,16 @@ static void smart_home_load_configuration(void)
 	copy_config_string(s_ctx.broker_url, sizeof(s_ctx.broker_url), broker);
 	copy_config_string(s_ctx.node_id, sizeof(s_ctx.node_id), node);
 	copy_config_string(s_ctx.site_id, sizeof(s_ctx.site_id), site);
+	copy_config_string(s_ctx.ca_path, sizeof(s_ctx.ca_path),
+			   env_or("HQ_SMART_HOME_HA_CA_PATH",
+				  SMART_HOME_HA_CA_PATH));
+	copy_config_string(s_ctx.client_cert_path,
+			   sizeof(s_ctx.client_cert_path),
+			   env_or("HQ_SMART_HOME_HA_CLIENT_CERT",
+				  SMART_HOME_HA_CLIENT_CERT_PATH));
+	copy_config_string(s_ctx.client_key_path, sizeof(s_ctx.client_key_path),
+			   env_or("HQ_SMART_HOME_HA_CLIENT_KEY",
+				  SMART_HOME_HA_CLIENT_KEY_PATH));
 
 	s_ctx.run_ms = env_u32("HQ_SMART_HOME_HA_RUN_MS", 0u);
 	s_ctx.network_up_ms = env_u32("HQ_SMART_HOME_HA_NETWORK_UP_MS", 250u);

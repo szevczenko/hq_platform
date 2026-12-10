@@ -1448,6 +1448,58 @@ if(NOT ESP_PLATFORM)
       LABELS "unit;integrations;homeassistant")
 
     message(STATUS "Tests: Building Home Assistant integration test application (hq_homeassistant_tests)")
+
+    # ---- Home Assistant verified-TLS transport composition (TASK-033) ----
+    # Drives the real adapter against the REAL mqtt_config codec (the one that
+    # resolves `/cert/...` paths, keeps the verified snapshot and registers the
+    # configuration-owner gate) while mqtt_app stays the recording double
+    # (MQTT_APP_MOCK_REAL_CONFIG compiles the mqtt_config stand-in of the double
+    # out, so exactly one definition of the codec is linked). Certificates are
+    # generated into the mounted test filesystem; nothing leaves the process.
+    add_executable(hq_homeassistant_verified_transport_tests
+      ${HA_TEST_DIR}/ha_verified_transport_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard/mqtt_app_mock.c
+      ${HA_SRC_DIR}/ha_discovery.c
+      ${HA_SRC_DIR}/ha_integration.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/mqtt_config.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_verified_transport_tests
+      PRIVATE ${HA_SRC_DIR}/include
+      PRIVATE ${HA_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_verified_transport_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_definitions(hq_homeassistant_verified_transport_tests
+      PRIVATE MQTT_APP_MOCK_REAL_CONFIG)
+
+    target_compile_options(hq_homeassistant_verified_transport_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_verified_transport_tests
+      hq_osal
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_homeassistant_verified_transport_tests
+      COMMAND hq_homeassistant_verified_transport_tests)
+    set_tests_properties(hq_homeassistant_verified_transport_tests PROPERTIES
+      LABELS "unit;integrations;homeassistant")
+
+    message(STATUS "Tests: Building Home Assistant verified transport test application (hq_homeassistant_verified_transport_tests)")
   endif() # CONFIG_HQ_HOMEASSISTANT
 
   # ---- Home Assistant availability will against a real broker ----

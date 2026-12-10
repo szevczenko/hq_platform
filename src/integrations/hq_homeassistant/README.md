@@ -21,6 +21,48 @@ entity set and the `online` availability message. The documents are published
 again on every reconnect, so a broker restart or a Home Assistant restart finds
 the device.
 
+### Verified TLS transport
+
+An `mqtts://` endpoint is only accepted together with the TLS material of the
+contract (`hq_integration.h`, "Verified TLS transport"):
+
+| Configuration field | Meaning |
+| --- | --- |
+| `ca_path` | PEM CA bundle that verifies the broker; **required** for `mqtts://` |
+| `client_cert_path` | PEM client certificate (mutual TLS); optional, together with `client_key_path` |
+| `client_key_path` | PEM client key (mutual TLS); optional, together with `client_cert_path` |
+
+The adapter configures that session with `mqtt_config_apply_verified()` (never
+with the raw `mqtt_config_init()` + setter sequence), which
+
+* turns TLS on and clears skip-verify, so the broker certificate is always
+  verified against the caller's CA and its host name - the contract has no knob
+  that could lower verification;
+* resolves the CA/cert/key from their paths (the transport's `/cert/...` store
+  form) and refuses an unreadable one;
+* records the values as the *verified snapshot* and registers the
+  configuration-owner validation callback, so every later reconnect is
+  re-validated against that same snapshot.
+
+Consequences enforced during init, all as `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`:
+
+* `mqtts://` without `ca_path` (an encrypted but unverified session is not a
+  supported mode);
+* a half-specified client identity (a certificate without its key, or the
+  reverse);
+* any TLS material on an `mqtt://` endpoint, whose plaintext session cannot use
+  it.
+
+The adapter is the single owner of the snapshot: a second init re-applies the
+values of its own configuration, and an external verified apply made *before*
+init (the rejected "external transport owner" composition) is replaced by the
+adapter's snapshot. A product therefore passes its certificate paths through
+`hq_integration_config_t` instead of applying them itself. `deinit()` releases
+the snapshot with the session.
+
+`mqtt://` sessions are unchanged: they keep the plaintext setter sequence, apply
+no TLS material and register no gate.
+
 | Operation (`hq_integration.h`) | Home Assistant mapping |
 | --- | --- |
 | `hq_integration_init()` | broker session, discovery documents, `online` availability |
@@ -182,4 +224,11 @@ clamping, and publishes the state it actually applied.
   flow with the answers on `.../cmd/<name>/res`, rejection of an out-of-bounds
   brightness); both broker suites are driven by
   `scripts/validate_broker_integration_tests.sh` and exit `77` when no broker is
-  available.
+  available;
+* `tests/hq_homeassistant/ha_verified_transport_test.c` — the verified-TLS
+  contract against the **real** `mqtt_config` codec with the `mqtt_app.h`
+  double (`MQTT_APP_MOCK_REAL_CONFIG`): an `mqtts://` init with CA and client
+  certificate/key produces SSL on, skip-verify off and the CA/cert/key installed
+  with their resolved PEM, a missing CA / unreadable certificate / TLS material
+  on `mqtt://` is rejected, a second init after an external verified apply keeps
+  the material, and `deinit()` leaves no snapshot behind.

@@ -37,84 +37,72 @@ implementation tasks (TASK-029 onward) are mechanical.
 
 ## Gap evidence (re-verified at `b8cee80` / `0726ba9`)
 
+> **Implementation status.** G1 is closed by TASK-033, G2 by TASK-029/030 and
+> G3 by TASK-031/032; each gap section keeps its audit text and gains a
+> "Closed by" block that quotes the current code, so the evidence stays
+> re-verifiable against the tree.
+
 ### G1 — `hq_integration_init()` clobbers the verified transport config
 
-`src/integrations/hq_homeassistant/ha_integration.c`:
+*At the audited revision* `src/integrations/hq_homeassistant/ha_integration.c`
+had the defect below; the "Closed by TASK-033" block at the end of this
+section quotes the code that replaced it.
 
-* `hq_integration_init()` starts at line 549. After validating the endpoint
-  scheme (`endpoint_is_supported()`, lines 222–226: `mqtt://` and `mqtts://`
-  only) it configures the broker session with a raw setter sequence at lines
-  **608–621**:
+`hq_integration_init()` (line 549 at the audit) validated the endpoint scheme
+(`endpoint_is_supported()`, `mqtt://` and `mqtts://` only) and then configured
+the broker session by writing `MQTT_CONFIG_VALUE_ADDRESS`, `_CLIENT_ID`,
+`_USERNAME`, `_PASSWORD` and `_SSL` directly into `mqtt_config` - the raw
+setter path, with no TLS material and no configuration-owner validation
+callback.
 
-  ```
-  608:  /* Broker session: the integration id is both the MQTT client id and the
-  609:   * user name (hq_integration.h), the credential is the password. */
-  610:  mqtt_config_init();
-  611:  mqtt_config_set_string(s_integration.endpoint,
-  612:                         MQTT_CONFIG_VALUE_ADDRESS);
-  613:  mqtt_config_set_string(s_integration.integration_id,
-  614:                         MQTT_CONFIG_VALUE_CLIENT_ID);
-  615:  mqtt_config_set_string(s_integration.integration_id,
-  616:                         MQTT_CONFIG_VALUE_USERNAME);
-  617:  mqtt_config_set_string(s_integration.credential,
-  618:                         MQTT_CONFIG_VALUE_PASSWORD);
-  619:  mqtt_config_set_bool(strncmp(s_integration.endpoint, "mqtts://",
-  620:                               strlen("mqtts://")) == 0,
-  621:                       MQTT_CONFIG_VALUE_SSL);
-  ```
-
-* Those are *all* the transport values it writes. A case-insensitive search
+* Those were *all* the transport values it wrote. A case-insensitive search
   of the file for `CERT`, `CLIENT_KEY`, `ca_path`, `apply_verified` and
-  `validation_callback` returns **no match**: the adapter never calls
-  `mqtt_config_apply_verified()`, never calls
-  `mqtt_app_set_config_validation_callback()` (registered only by
-  `mqtt_config.c:752`, inside the verified apply), and never touches
-  `MQTT_CONFIG_VALUE_CERT`, `_CLIENT_CERT` or `_CLIENT_KEY`.
+  `validation_callback` returned **no match**: the adapter never called
+  `mqtt_config_apply_verified()`, never called
+  `mqtt_app_set_config_validation_callback()` (registered only by the verified
+  apply inside `mqtt_config.c`), and never touched `MQTT_CONFIG_VALUE_CERT`,
+  `_CLIENT_CERT` or `_CLIENT_KEY`.
 
 Consequences for a verified-transport product (exactly `hq_led_lamp`'s
 `mqtt_cfg`):
 
-1. `mqtt_config_init()` is idempotent (`mqtt_config.c:420–428`: it returns
-   early when `config_initialized` is set), so it does *not* clear the CA/
+1. `mqtt_config_init()` is idempotent (`mqtt_config.c`: it returns early when
+   `config_initialized` is set), so it does *not* clear the CA/
    client-cert/client-key entries that a prior `mqtt_config_apply_verified()`
-   installed. The adapter then overwrites `ADDRESS`, `CLIENT_ID`, `USERNAME`,
+   installed. The adapter then overwrote `ADDRESS`, `CLIENT_ID`, `USERNAME`,
    `PASSWORD` and `SSL` with its own values, while the verified snapshot
-   (`verified_config_state_t`, `mqtt_config.c:68–79`) keeps the values of the
-   apply. Whether the snapshot survives is therefore decided by values the
-   *product* cannot pass through the integration contract:
-   `mqtt_config_verified_is_current()` (`mqtt_config.c:759–790`) requires
-   `SSL == true` (so any `mqtt://` endpoint breaks it), the exact same
-   `address` and `client_id` as the apply, and the exact CA/client-cert/
-   client-key sources and PEM text. A product whose `mqtt_cfg` client id or
-   address differs from `integration_id`/`endpoint`, or that reaches the
-   adapter with a plaintext endpoint, silently loses the verified session.
-2. The gate itself stays registered (`mqtt_config.c:752`) once a snapshot is
-   no longer current: the next apply-config reconnect hits
-   `verified_candidate_matches()` (`mqtt_config.c:621–655`) → false →
+   (`verified_config_state_t`) kept the values of the apply. Whether the
+   snapshot survived was therefore decided by values the *product* could not
+   pass through the integration contract:
+   `mqtt_config_verified_is_current()` requires `SSL == true` (so any
+   `mqtt://` endpoint breaks it), the exact same `address` and `client_id` as
+   the apply, and the exact CA/client-cert/client-key sources and PEM text. A
+   product whose `mqtt_cfg` client id or address differed from
+   `integration_id`/`endpoint`, or that reached the adapter with a plaintext
+   endpoint, silently lost the verified session.
+2. The gate itself stayed registered once a snapshot was no longer current:
+   the next apply-config reconnect hit `verified_candidate_matches()` → false →
    `MQTT_CONNECT_FAILURE_REASON_CONFIG_REJECTED` (the fail-closed path
    documented in `mqtt_app.h` and tested in
-   `tests/mqtt/mqtt_safety_gate_test.c`). The device stops reconnecting, and
-   the only recovery is a fresh `mqtt_config_apply_verified()` from the
-   product — which the adapter's init has no way to trigger.
-3. On a product that applies the verified config *after* init (the order
+   `tests/mqtt/mqtt_safety_gate_test.c`). The device stopped reconnecting, and
+   the only recovery was a fresh `mqtt_config_apply_verified()` from the
+   product — which the adapter's init had no way to trigger.
+3. On a product that applied the verified config *after* init (the order
    `mqtt_cfg` would use if it started after the integration), the adapter's
-   `mqtts://` branch sets `SSL` without a CA. `mqtt_config_apply_verified()`
-   rejects a CA-less apply (`MQTT_VERIFIED_CONFIG_INVALID`,
-   `mqtt_config.c:668–678`), so the connect either fails or — for the plain
-   `mqtts://` endpoint the adapter accepts — runs without a pinned trust
-   anchor: `backend_apply_tls()` passes no `ca`
-   (`backends/mongoose/mqtt_backend_mongoose.c:69–92`) and the mbedTLS
-   backend then selects `MBEDTLS_SSL_VERIFY_OPTIONAL` / `_VERIFY_NONE`
-   whenever `opts->ca.len == 0` (`hq_mongoose/mongoose.c:20923–20931`), i.e.
-   the session is not certificate-verified even though it looks encrypted.
-4. A consumer that simply passes `mqtts://` today gets an **unverified**
-   TLS session: nothing in the contract forces a CA, and
-   `MQTT_CONFIG_VALUE_SKIP_VERIFY` is never written by the adapter — it is
-   whatever `mqtt.json` says (`mqtt_config.c:337–339`).
+   `mqtts://` branch set `SSL` without a CA. `mqtt_config_apply_verified()`
+   rejects a CA-less apply (`MQTT_VERIFIED_CONFIG_INVALID`), so the connect
+   either failed or — for the plain `mqtts://` endpoint the adapter accepted —
+   ran without a pinned trust anchor: `backend_apply_tls()` passed no `ca`
+   (`backends/mongoose/mqtt_backend_mongoose.c`) and the mbedTLS backend then
+   selected `MBEDTLS_SSL_VERIFY_OPTIONAL` / `_VERIFY_NONE` whenever
+   `opts->ca.len == 0` (`hq_mongoose/mongoose.c`), i.e. the session was not
+   certificate-verified even though it looked encrypted.
+4. A consumer that simply passed `mqtts://` got an **unverified** TLS session:
+   nothing in the contract forced a CA, and `MQTT_CONFIG_VALUE_SKIP_VERIFY` was
+   never written by the adapter — it was whatever `mqtt.json` said.
 
-So "the product owns a verified mTLS session and the adapter keeps it" is not
-expressible with today's `hq_integration_config_t`: the struct
-(`src/integrations/hq_integration/include/hq_integration.h:147–193`) has
+So "the product owns a verified mTLS session and the adapter keeps it" was not
+expressible with the audited `hq_integration_config_t`: the struct had
 `endpoint`, `integration_id`, `credential`, `device_name`, `site_id`,
 `keepalive_sec` only.
 
@@ -128,6 +116,49 @@ and therefore the verification guarantee, the reconnect gate and the
 points 1–2, and a plain `mqtts://` init installs no CA at all (points 3–4).
 The gap is therefore real and it is a verification gap rather than only a
 "material disappeared" gap; the fix in P1 closes both.
+
+**Closed by TASK-033.** The raw setter block quoted above no longer exists in
+`hq_integration_init()`; the broker session is configured by
+`configure_transport()` (`ha_integration.c`), which
+
+* keeps the setter sequence only for an `mqtt://` endpoint - and adds
+  `mqtt_config_invalidate_verified()` in front of it, so a plaintext session
+  can neither inherit nor leave behind a stale verified snapshot and its
+  fail-closed gate;
+* routes an `mqtts://` endpoint through `mqtt_config_apply_verified()` with the
+  `ca_path`/`client_cert_path`/`client_key_path` of the configuration, which
+  turns TLS on, clears skip-verify, resolves the PEM material and registers the
+  configuration-owner gate (`verified_config_gate()` in `mqtt_config.c`), so
+  every reconnect is re-validated against that same snapshot;
+* maps a rejected apply to `HQ_INTEGRATION_ERR_INVALID_ARGUMENT` (bad or
+  unreadable material) or `HQ_INTEGRATION_ERR_TRANSPORT` (transport refusal)
+  and aborts init after `reset_state()`, leaving nothing registered.
+
+The shape of the TLS branch is:
+
+```c
+	memset(&verified, 0, sizeof(verified));
+	verified.address = s_integration.endpoint;
+	verified.client_id = s_integration.integration_id;
+	verified.username = s_integration.integration_id;
+	verified.password = s_integration.credential;
+	verified.ca_path = s_integration.ca_path;
+	verified.client_cert_path = ...;   /* NULL when absent */
+	verified.client_key_path = ...;    /* NULL when absent */
+
+	status = mqtt_config_apply_verified(&verified);
+	if (status == MQTT_VERIFIED_CONFIG_OK) {
+		s_integration.verified_applied = true;
+		return HQ_INTEGRATION_OK;
+	}
+```
+
+The three TLS fields and the endpoint/TLS matrix (`mqtts://` requires a CA, a
+half-specified client identity is refused, TLS material on `mqtt://` is refused)
+are documented in `hq_integration.h` ("Verified TLS transport"); the contract
+gains no `skip_verify`-like knob. `hq_integration_deinit()` releases the snapshot
+it applied (`mqtt_config_invalidate_verified()`), so a later session starts from
+its own configuration.
 
 ### G2 — no broker last will anywhere in `hq_mqtt`
 
@@ -688,7 +719,7 @@ resolved above and needs no product-plan change:
 | Suite | Now | Extend in |
 | --- | --- | --- |
 | `ha_discovery_test.c` (17 cases, `hq_homeassistant_discovery_tests`, every profile) | component names, topics, switch/sensor/binary_sensor payloads, bounds, escaping, `test_payload_fits_the_transport_limit` | TASK-031: `HA_DISCOVERY_COMPONENT_LIGHT` name/topic; exact light payload reference document (all keys above); brightness-pair validation (half-specified → `INVALID_ARGUMENT`); `on_command_type`/`brightness_scale` validation and default omission; unchanged switch/sensor references; raised payload bound + worst-case size |
-| `ha_integration_test.c` (22 cases at audit → 35 today: 25 after TASK-030, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030 (done): will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032 (done): discovery topic is `homeassistant/light/lamp01/light/config` (and nothing on the old `switch` domain), the light document carries `state_value_template`, `brightness_state_topic`, `brightness_value_template`, `brightness_command_topic`, `brightness_command_template` and `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`, every entity carries the shared state/availability topics without repeating Home Assistant's defaults, all documents fit the transport bound, `set_light` (`ON` / `OFF` from Home Assistant and the `{"on":…}` object) and `set_brightness` (`{"brightness":N}`) reach one handler over one subscription and answer on `.../cmd/<name>/res`, the bounds 0 and 100 are accepted and 101 / -1 / 65535 are rejected with the reason, a non-numeric brightness is rejected, and no rejected command changes the lamp. TASK-033: `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply; `mqtts://` without CA rejected; a second init after an external verified apply keeps the adapter as the single snapshot owner (the mock records the second `mqtt_config_apply_verified()` call) — option (b)/(c) rejected in TASK-028, so no "external owner" case (see below) |
+| `ha_integration_test.c` (22 cases at audit → 42 today: 25 after TASK-030, 35 after TASK-032, `hq_homeassistant_tests`, `CONFIG_HQ_HOMEASSISTANT` + the `mqtt_app_mock` double) | init validation, discovery set (the switch document of line 183: `homeassistant/switch/lamp01/light/config`), availability, state topic, command flow, deinit | TASK-030 (done): will registered with the exact availability topic/payload/qos/retain, will cleared on deinit, clean disconnect still publishes `offline` itself. TASK-032 (done): discovery topic is `homeassistant/light/lamp01/light/config` (and nothing on the old `switch` domain), the light document carries `state_value_template`, `brightness_state_topic`, `brightness_value_template`, `brightness_command_topic`, `brightness_command_template` and `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`, every entity carries the shared state/availability topics without repeating Home Assistant's defaults, all documents fit the transport bound, `set_light` (`ON` / `OFF` from Home Assistant and the `{"on":…}` object) and `set_brightness` (`{"brightness":N}`) reach one handler over one subscription and answer on `.../cmd/<name>/res`, the bounds 0 and 100 are accepted and 101 / -1 / 65535 are rejected with the reason, a non-numeric brightness is rejected, and no rejected command changes the lamp. TASK-033 (done): `mqtts://` init with CA (+ optional client cert/key) goes through the verified apply (request values, SSL on, skip-verify off, CA/cert/key sources, registered gate); `mqtts://` without CA rejected; TLS material on `mqtt://` rejected; a half-specified client identity rejected; a second init after an external verified apply re-applies the same material (the mock records the second `mqtt_config_apply_verified()` call); a plaintext init never touches the verified apply — option (b)/(c) rejected in TASK-028, so no "external owner" case (see below) |
 
 Test double gap: `tests/thingsboard/mqtt_app_mock.c` implements the
 `mqtt_app.h`/`mqtt_config.h` surface manually (no `mqtt_config_apply_verified`,
@@ -699,6 +730,18 @@ no `mqtt_app_set_config_validation_callback` recording beyond a stub at line
 `mqtt_verified_config_t` and its status), and an accessor for the registered
 validation callback. `tests/hq_homeassistant` CMake registration lives in
 `tests/CMakeLists.txt` (discovery: lines 1344–1370; integration: 1378–1421).
+
+**All three extensions are done** (TASK-029/030/033): the double records the
+will, records the verified apply (`mock_verified`: last request, apply count,
+status) and exposes the registered validation callback as
+`mock_config_validator`. The double's `mqtt_config` stand-in is compiled out by
+`MQTT_APP_MOCK_REAL_CONFIG`, which the TASK-033 suite
+(`hq_homeassistant_verified_transport_tests`, 8 cases, `tests/CMakeLists.txt`)
+defines so the **real** `mqtt_config.c` codec is linked instead: that suite
+asserts the verified configuration (`SSL` on, skip-verify off, CA/cert/key
+sources with their resolved PEM), `mqtt_config_verified_is_current()` and the
+registered gate against the codec that will actually run on the device,
+generating its certificates into the mounted test filesystem.
 
 ### `tests/mqtt` — 6 + 4 + 1 Unity cases today
 
@@ -883,3 +926,17 @@ audit or the decision record.
 | Validation | POSIX `ctest -L unit`: `posix.defconfig` 42/42 and `smart_home_ha.defconfig` 40/40 (the profile that enables `CONFIG_HQ_HOMEASSISTANT`, so the HA adapter and broker suites are in it), zero compiler warnings. Broker harness 47 passed / 0 failed / 0 not-run (6 binaries, `hq_homeassistant_broker_tests` included), stable over three consecutive runs of the new suite. `bash scripts/check_profiles.sh` in the plain shell: 18 passed / 0 failed / 6 skipped (the 6 skips are the ESP profiles, `IDF_PATH` unset). `python tools/check_deps.py --strict` clean (26 edges, no violations). ESP builds **run** with ESP-IDF v5.5.5 (`idf.py fullclean && idf.py build`): `examples/esp/wifi_provisioning_demo` and `examples/smart_home_ha/esp`, both exit 0; the only warning is the pre-existing `captive_dns_server.c:34 be16 defined but not used`, so no new warning. `smart_home_ha` built in POSIX from `defconfig/smart_home_ha.defconfig` and its `smart_home_ha_smoke_test` passes. `scripts/format.sh --check` reports only the three pre-existing `hq_net` files (untouched here). The example was also driven against a live Mosquitto: `set_brightness` 77 applied and answered on `.../cmd/set_brightness/res`, 500 rejected with `{"error":"brightness out of range","min":0,"max":100}` and no state change, `set_light` `ON`/`OFF` answered on `.../cmd/set_light/res`, and the routine state publication carried `{"light":{"on":…,"brightness":…},…}`. |
 | Environment note | `check_profiles.sh` never both builds the ESP profiles and passes the POSIX ones in this environment: after `source $IDF_PATH/export.sh` the ESP-IDF virtualenv python is first on `PATH`, and `cmake/codegen.cmake:70` then refuses it for lacking `jsonschema`, so all six POSIX profiles fail at configure. The same failure reproduces on an unmodified `9fe61ad` worktree under the same shell (`git worktree add`, submodule symlinks, identical `cmake/codegen.cmake:70` error), so it is environmental and not a regression of this commit; the ESP profiles pass in that shell. The two runs are therefore reported separately, never mixed into one "18 passed" claim. |
 | Next task | TASK-033 (verified-transport composition, P1 (a)) |
+
+## Task record (TASK-033)
+
+| Item | Value |
+| --- | --- |
+| HEAD before | `d500eee` (TASK-032 commit, clean worktree) |
+| HEAD after | this commit |
+| Files touched | `src/integrations/hq_integration/include/hq_integration.h` (three TLS fields, `HQ_INTEGRATION_CERT_PATH_MAX_LEN`, "Verified TLS transport" contract), `src/integrations/hq_homeassistant/ha_integration.c` (`configure_transport()`, the endpoint/TLS matrix, the verified apply, snapshot release on deinit), `examples/smart_home_ha/smart_home_ha.c` (+ its README), `tests/hq_homeassistant/{ha_integration_test.c,ha_verified_transport_test.c}` (new suite), `tests/thingsboard/mqtt_app_mock.{c,h}` (verified-apply records, `MQTT_APP_MOCK_REAL_CONFIG`), `tests/CMakeLists.txt` (new target), this record |
+| Contract | `hq_integration_config_t` gained `ca_path`, `client_cert_path` and `client_key_path` (caller-owned, bounded by the new `HQ_INTEGRATION_CERT_PATH_MAX_LEN`, copied during init like every other field). No `skip_verify`-like field exists: the contract can only *raise* the session to a verified one. A new "Verified TLS transport" section states the rules (`mqtts://` requires a CA; a half-specified client identity, or any TLS material on `mqtt://`, is `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`; a missing/unreadable certificate is a configuration error; the integration is the single owner of the snapshot and the rejected "external transport owner" composition is named as such). |
+| Adapter | The raw `mqtt_config_init()` + setter block in `hq_integration_init()` is gone. `configure_transport()` keeps the setter sequence for `mqtt://` (preceded by `mqtt_config_invalidate_verified()` so a plaintext session can neither inherit nor leave a fail-closed gate) and calls `mqtt_config_apply_verified()` for `mqtts://`, which turns TLS on, clears skip-verify, resolves CA/cert/key and registers the configuration-owner gate for every later reconnect. `MQTT_VERIFIED_CONFIG_APPLY_ERROR` maps to `HQ_INTEGRATION_ERR_TRANSPORT`, every other rejection to `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`, and both abort init after `reset_state()`. `hq_integration_deinit()` releases the snapshot it applied. |
+| Behavior preserved | `mqtt://` sessions keep address/client id/user name/password/SSL=false byte-for-byte (no verified apply, no gate); a consumer that passes no TLS material is unchanged; keepalive, discovery, availability (will), command flow, state topic and status are untouched; `hq_thingsboard` is not modified. |
+| Tests | `ha_integration_test.c` 35 -> 42 cases (the `mqtts://`-without-CA rejection, TLS material on a plaintext endpoint, the half-specified identity, the verified apply with CA + client cert/key, server-only TLS, a second init after an external verified apply, and "a plaintext init does not touch the verified apply"). New `hq_homeassistant_verified_transport_tests` (8 cases) links the **real** `mqtt_config` codec (the double is compiled with `MQTT_APP_MOCK_REAL_CONFIG`, so exactly one definition is linked) and asserts SSL on, skip-verify off, the CA/cert/key sources and their resolved PEM, `mqtt_config_verified_is_current()` and the registered gate; certificates are generated into the mounted test filesystem. The `mqtt_app_mock` double gained `mqtt_config_apply_verified()` (request record + status), the registered-validation-callback observation and the gate stand-in. |
+| Validation | POSIX `ctest -L unit`: `posix.defconfig` 42/42 and `smart_home_ha.defconfig` 41/41, zero compiler warnings; `hq_homeassistant_tests` 42 cases and `hq_homeassistant_verified_transport_tests` 8 cases, both green. Broker harness 47 passed / 0 failed / 0 not-run. `bash scripts/check_profiles.sh`: 18 passed / 0 failed / 6 skipped (six ESP profiles, `IDF_PATH` unset). `bash scripts/posix_build.sh`: exit 0. `python tools/check_deps.py --strict`: clean. `scripts/format.sh --check`: only the three pre-existing `hq_net` files. ESP build **run** with ESP-IDF v5.5.5 (`examples/esp/wifi_provisioning_demo`, `idf.py fullclean && idf.py build`, exit 0) with only the pre-existing `captive_dns_server.c:34 be16 defined but not used` warning. |
+| Next task | TASK-034 (mTLS broker test) |

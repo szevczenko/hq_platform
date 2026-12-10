@@ -104,6 +104,8 @@ extern "C" {
 #define HQ_INTEGRATION_CREDENTIAL_MAX_LEN 128u
 #define HQ_INTEGRATION_NAME_MAX_LEN 64u
 #define HQ_INTEGRATION_SITE_MAX_LEN 64u
+/** Maximum length (without NUL) of one TLS material path. */
+#define HQ_INTEGRATION_CERT_PATH_MAX_LEN 128u
 
 /** Recommended upper bound of one state document accepted by the adapters. */
 #define HQ_INTEGRATION_STATE_MAX_BYTES 4096u
@@ -212,7 +214,94 @@ typedef struct hq_integration_config {
 	 * default (60 s), which is what every shipped adapter uses.
 	 */
 	uint16_t keepalive_sec;
+
+	/**
+	 * Path of the PEM CA bundle that verifies the broker.
+	 *
+	 * Required for an `mqtts://` endpoint and rejected for an `mqtt://` one
+	 * (`HQ_INTEGRATION_ERR_INVALID_ARGUMENT`); NULL/empty means "no TLS
+	 * material", which is what a plaintext session needs. The integration
+	 * hands the path to the verified-transport apply, so the trust anchor
+	 * is always the caller's CA and hostname verification always runs - the
+	 * contract has no way to lower verification.
+	 *
+	 * The form of the path is the transport's: the verified apply accepts a
+	 * `/cert/...` path inside the device certificate store (it rejects a
+	 * relative path or one containing `..`). See "Verified TLS transport".
+	 */
+	const char *ca_path;
+
+	/**
+	 * Path of the PEM client certificate (mutual TLS). Optional, and only
+	 * valid together with @ref client_key_path; a half-specified pair, or
+	 * client material on an `mqtt://` endpoint, is rejected with
+	 * `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`.
+	 */
+	const char *client_cert_path;
+
+	/**
+	 * Path of the PEM client private key (mutual TLS). Optional, and only
+	 * valid together with @ref client_cert_path. The integration copies the
+	 * path (never the key material) into the transport configuration.
+	 */
+	const char *client_key_path;
 } hq_integration_config_t;
+
+/* ------------------------------------------------------------------------- */
+/* Verified TLS transport                                                    */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * The broker integrations of this platform run over a *verified* TLS session
+ * or over plaintext - never over an unverified TLS session. An integration
+ * that speaks TLS (Home Assistant, Node-RED, ThingsBoard) applies
+ *
+ *     endpoint      -> the broker address,
+ *     integration_id-> the MQTT client id (and, for the HQ topic contract,
+ *                      the MQTT user name),
+ *     credential    -> the MQTT password,
+ *     ca_path       -> the trust anchor,
+ *     client_cert_path / client_key_path -> the mTLS identity (optional),
+ *
+ * through the transport's verified-apply path, which
+ *
+ *   1. turns TLS on and clears any "skip verification" setting, so hostname
+ *      and CA verification of the broker certificate always run;
+ *   2. resolves the CA and (optional) client certificate/key from the paths
+ *      and rejects the apply when any of them cannot be read;
+ *   3. records the applied values as the *verified snapshot* and registers the
+ *      configuration-owner validation callback with the transport, so every
+ *      later reconnect is re-validated against that same snapshot and a
+ *      generic config mutation can never put the session back on an
+ *      unverified transport.
+ *
+ * Consequences of that contract:
+ *
+ *   - `mqtts://` without `ca_path` is `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`.
+ *     There is no "encrypted but unverified" mode: an endpoint that asks for
+ *     TLS without a trust anchor is a misconfiguration, not a fallback.
+ *   - TLS material on an `mqtt://` endpoint is `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`
+ *     as well (a CA or a client identity that the session cannot use).
+ *   - A missing, unreadable or invalid certificate is a *configuration* error
+ *     and is reported as `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`; init fails
+ *     without leaving a half-applied transport or a registered gate behind.
+ *   - An `mqtt://` endpoint keeps the plaintext behaviour exactly as before:
+ *     address, client id, user name and password are applied and TLS stays
+ *     off. A consumer that passes no TLS material at all therefore behaves
+ *     unchanged, whatever the scheme. Such a session is not a verified owner,
+ *     so it also closes any verified snapshot a previous session left behind
+ *     (including its fail-closed reconnect gate): a plaintext session must not
+ *     inherit a snapshot of a device that is no longer running, and a stale
+ *     gate would otherwise refuse the session's own apply-config reconnect.
+ *
+ * The integration is the single owner of that snapshot: the values it applies
+ * come from the configuration above, and a second init() re-applies them. A
+ * caller that installed a verified snapshot of its own *before* init() (the
+ * product-side "external transport owner" composition) is replaced by the
+ * adapter's snapshot; that composition is a documented reject, so a product
+ * must pass its certificate paths through this configuration instead of
+ * applying them itself.
+ */
 
 /* ------------------------------------------------------------------------- */
 /* Commands                                                                  */
@@ -401,10 +490,16 @@ typedef struct hq_integration_status {
  * is subscribed as soon as the transport becomes usable.
  *
  * @param[in] config Non-NULL configuration; @c endpoint and
- *                   @c integration_id are required.
+ *                   @c integration_id are required. For an `mqtts://`
+ *                   endpoint @c ca_path is required as well, and the three
+ *                   TLS fields must be absent on an `mqtt://` endpoint (see
+ *                   "Verified TLS transport").
  *
  * @return #HQ_INTEGRATION_OK on success,
  *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for a missing/too long field,
+ *         for TLS material the endpoint cannot use, for an `mqtts://`
+ *         endpoint without a CA, or for a certificate the transport could
+ *         not resolve,
  *         #HQ_INTEGRATION_ERR_ALREADY_INITIALIZED when already started,
  *         #HQ_INTEGRATION_ERR_TRANSPORT when the transport rejected the
  *         connection request.

@@ -110,9 +110,19 @@ with the ESP platform and the OTA rollback requirement).
 | `HQ_SMART_HOME_HA_BROKER_URL` | `mqtt://127.0.0.1:1883` | broker endpoint |
 | `HQ_SMART_HOME_HA_NODE_ID` | `smart_home_ha` | integration id, discovery node id and `<device_id>` topic part |
 | `HQ_SMART_HOME_HA_SITE_ID` | `default` | site namespace of the `hq/v1/<site>/<id>/...` topics |
+| `HQ_SMART_HOME_HA_CA_PATH` | empty | PEM CA bundle of a verified `mqtts://` session (required for an `mqtts://` broker URL) |
+| `HQ_SMART_HOME_HA_CLIENT_CERT` | empty | PEM client certificate for mutual TLS (optional, needs the key) |
+| `HQ_SMART_HOME_HA_CLIENT_KEY` | empty | PEM client key for mutual TLS (optional, needs the certificate) |
 | `HQ_SMART_HOME_HA_RUN_MS` | `0` (forever) | exit after N ms (test harness) |
 | `HQ_SMART_HOME_HA_NETWORK_UP_MS` | `250` | simulated Wi-Fi link-up delay |
 | `HQ_SMART_HOME_HA_PUBLISH_MS` | `5000` | state publication period |
+
+The three TLS knobs are empty by default, so the example keeps a plaintext
+session and needs no certificate. Pointing `HQ_SMART_HOME_HA_BROKER_URL` at an
+`mqtts://` broker requires `HQ_SMART_HOME_HA_CA_PATH`; the integration refuses
+an `mqtts://` endpoint without a trust anchor (`HQ_INTEGRATION_ERR_INVALID_ARGUMENT`,
+an encrypted but unverified session is not a supported mode) and never lowers
+hostname/CA verification. The paths have the transport's `/cert/...` store form.
 
 ## Published topics and payloads
 
