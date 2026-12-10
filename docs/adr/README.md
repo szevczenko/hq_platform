@@ -11,7 +11,7 @@ a file/line audit of this tree.
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0002](0002-ha-product-enablement.md) | Home Assistant product enablement: verified transport, last will, dimmable light | **Closed** (TASK-035): G1/G2/G3 implemented by TASK-029–TASK-034, P1 (a), P2, P3 delivered, P4 deferred (owner product D3); the revision to pin is **`4438042`** (tag `ha-enablement-closeout`), recorded with the run/not-run summary and the `hq_led_lamp` re-pin instruction in "Closeout (TASK-035)" |
+| [0002](0002-ha-product-enablement.md) | Home Assistant product enablement: verified transport, last will, dimmable light | **Closed** (TASK-035): G1/G2/G3 implemented by TASK-029–TASK-034, P1 (a), P2, P3 delivered, P4 deferred (owner product D3); the revision to pin is **`1f9cdc7`** (the last commit of the plan — not the `ha-enablement-closeout` tag, which names the superseded `4438042`), recorded with the run/not-run summary and the `hq_led_lamp` re-pin instruction in "Closeout (TASK-035)" |
 
 Conventions:
 
