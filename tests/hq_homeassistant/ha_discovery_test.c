@@ -1075,6 +1075,7 @@ static void test_payload_fits_the_transport_limit(void)
 	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
 	char node_id[HA_TEST_ID_MAX_LEN + 1u];
 	char device_name[HA_TEST_ID_MAX_LEN + 1u];
+	char site_id[HA_TEST_ID_MAX_LEN + 1u];
 	ha_discovery_device_t device = {
 		.node_id = "smart_home_ha",
 		.device_name = "Smart Home HA",
@@ -1101,12 +1102,22 @@ static void test_payload_fits_the_transport_limit(void)
 	/* The reason the bound is 1536 and not 512: even the leanest dimmable
 	 * light document (no command template, no scale override, HA's default
 	 * on_command_type) does not fit the historical 512-byte message. Without
-	 * this proof the raised bound would be an unexplained relaxation. */
+	 * this proof the raised bound would be an unexplained relaxation. The
+	 * exact size is pinned because the Kconfig help of
+	 * MQTT_APP_MESSAGE_MAX_LEN and docs/KCONFIG_GUIDE.md quote it, on this
+	 * typical identity. */
+	device.node_id = "lamp01";
+	device.device_name = "Lamp";
+
 	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
 			      ha_discovery_payload(&device,
 						   &k_dimmable_light_defaults,
 						   payload, sizeof(payload)));
+	TEST_ASSERT_EQUAL_size_t(560u, strlen(payload) + 1u);
 	TEST_ASSERT_TRUE(strlen(payload) + 1u > 512u);
+
+	device.node_id = "smart_home_ha";
+	device.device_name = "Smart Home HA";
 
 	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
 			      ha_discovery_payload(&device, &worst, payload,
@@ -1115,24 +1126,43 @@ static void test_payload_fits_the_transport_limit(void)
 			 HA_DISCOVERY_PAYLOAD_MAX_BYTES);
 
 	/* The contract bounds of the device identity
-	 * (HQ_INTEGRATION_ID_MAX_LEN and HQ_INTEGRATION_NAME_MAX_LEN, both 64):
-	 * every topic repeats the id, so this is the largest document the
-	 * platform can produce. */
+	 * (HQ_INTEGRATION_ID_MAX_LEN, HQ_INTEGRATION_NAME_MAX_LEN and
+	 * HQ_INTEGRATION_SITE_MAX_LEN, all 64): every topic repeats the id, so
+	 * this is the largest document the platform adapter can produce. Its
+	 * entity set emits this key shape (no command_template, Home Assistant's
+	 * default on_command_type) and its device block carries no sw_version. */
 	(void)memset(node_id, 'n', sizeof(node_id) - 1u);
 	node_id[sizeof(node_id) - 1u] = '\0';
 	(void)memset(device_name, 'd', sizeof(device_name) - 1u);
 	device_name[sizeof(device_name) - 1u] = '\0';
+	(void)memset(site_id, 's', sizeof(site_id) - 1u);
+	site_id[sizeof(site_id) - 1u] = '\0';
+
+	ha_discovery_entity_t platform_light = k_dimmable_light;
+
+	platform_light.on_command_type = NULL;
 
 	device.node_id = node_id;
 	device.device_name = device_name;
-	device.sw_version = "0123456789abcdef";
+	device.site_id = site_id;
 
 	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
+			      ha_discovery_payload(&device, &platform_light, payload,
+						   sizeof(payload)));
+	/* Pinned: this size is quoted by the Kconfig help of
+	 * MQTT_APP_MESSAGE_MAX_LEN and by docs/KCONFIG_GUIDE.md. */
+	TEST_ASSERT_EQUAL_size_t(1396u, strlen(payload) + 1u);
+
+	/* A product that describes its own entity set with the same maximum
+	 * identities *and* every optional key is the case the bound cannot
+	 * carry; the builder refuses it instead of truncating a document Home
+	 * Assistant would reject. */
+	device.sw_version = "0123456789abcdef";
+	worst.name = device_name;
+
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_ERR_BUFFER_TOO_SMALL,
 			      ha_discovery_payload(&device, &worst, payload,
 						   sizeof(payload)));
-	/* Measured: 1287 bytes for these ids with every key present. */
-	TEST_ASSERT_TRUE(strlen(payload) + 1u <=
-			 HA_DISCOVERY_PAYLOAD_MAX_BYTES);
 }
 
 /* ------------------------------------------------------------------------- */

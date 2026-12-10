@@ -93,9 +93,15 @@ extern "C" {
  * dimmable `light` (the default schema of Home Assistant, see
  * ha_discovery_entity_t) carries more topics and templates than a switch, and
  * every topic repeats the device id. Measured with the contract-maximum
- * @c node_id and @c device_name (64 characters each) and every optional light
- * key present, the document is 1287 bytes; a document that fits here also fits
- * the MQTT message limit.
+ * @c node_id, @c device_name and @c site_id (64 characters each) and the key
+ * shape the platform adapter emits, the document is 1396 bytes including the
+ * NUL, so it fits both this buffer and the MQTT message limit. A description
+ * that adds every optional light key at those maximum identities is larger; the
+ * builder then reports #HA_DISCOVERY_ERR_BUFFER_TOO_SMALL rather than emitting
+ * a truncated document Home Assistant would reject. Both pinned numbers are
+ * asserted by test_payload_fits_the_transport_limit() in
+ * tests/hq_homeassistant/ha_discovery_test.c, so this comment cannot drift from
+ * the builder.
  */
 #define HA_DISCOVERY_PAYLOAD_MAX_BYTES 1536u
 

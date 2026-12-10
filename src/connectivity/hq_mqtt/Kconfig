@@ -45,9 +45,16 @@ config MQTT_APP_MESSAGE_MAX_LEN
     The Home Assistant discovery documents are the largest messages the
     platform publishes: a dimmable light in Home Assistant's default schema
     carries a state and a brightness template plus two command topics that
-    each repeat hq/v1/<site>/<id>, so the narrowest dimmable document no
-    longer fits the historical 512-byte message and the worst case over the
-    integration contract ids (64 + 64 characters) is about 1.1 KiB.
+    each repeat hq/v1/<site>/<id>. The leanest such document - a typical
+    device identity (lamp01/Lamp) with no optional light key - is 560 bytes
+    including the NUL, so it no longer fits the historical 512-byte message.
+    The largest document the platform adapter emits, with the contract-maximum
+    integration id, device name and site id (64 characters each), is
+    1396 bytes including the NUL, which leaves headroom below the default.
+    A description that adds every optional light key at those maximum
+    identities produces a larger document; the builder then reports
+    HA_DISCOVERY_ERR_BUFFER_TOO_SMALL instead of emitting a truncated
+    document.
 
     The default matches HA_DISCOVERY_PAYLOAD_MAX_BYTES
     (src/integrations/hq_homeassistant/include/ha_discovery.h): a discovery

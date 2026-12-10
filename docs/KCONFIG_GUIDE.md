@@ -313,8 +313,17 @@ added:
 (`src/integrations/hq_homeassistant/include/ha_discovery.h`) because the Home
 Assistant discovery documents are the largest messages the platform publishes:
 a dimmable `light` in the default schema carries a state and a brightness
-template plus two command topics that each repeat `hq/v1/<site>/<id>`, and the
-worst case over the integration id bounds (64 + 64 characters) is about 1.3 KiB.
+template plus two command topics that each repeat `hq/v1/<site>/<id>`. Measured
+with the builder, the leanest such document — a typical device identity
+(`lamp01`/`Lamp`) with no optional light key — is 560 bytes including the NUL,
+so it no longer fits the historical 512-byte bound, and the largest document the
+platform adapter emits, with the contract-maximum integration id, device name
+and site id of 64 characters each, is 1396 bytes including the NUL. That leaves
+headroom below the 1536-byte default; a product that describes its own entity
+set at those maximum identities with every optional key present produces a larger
+document, and the builder then reports `HA_DISCOVERY_ERR_BUFFER_TOO_SMALL`
+rather than emitting a truncated document.
+
 The bound multiplies through the command queue (`COMMAND_QUEUE_SIZE`) and the
 transport state, so a RAM-constrained profile may lower it — but not below the
 largest document it publishes. A value outside the range is rejected at
