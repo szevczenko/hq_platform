@@ -296,6 +296,44 @@ Consequences of the closure:
   `HQ_MQTT` explicitly (see `defconfig/posix_no_net.defconfig`); the component
   list then contains none of the connectivity components.
 
+### MQTT client options
+
+The MQTT client is configured per image; the transport backend is a choice and
+the message bound is the only size limit the Home Assistant integration plan
+added:
+
+| Symbol | Meaning | Range / default |
+|--------|---------|-----------------|
+| `HQ_MQTT_BACKEND_MONGOOSE` | MQTT transport backend (choice `HQ_MQTT_BACKEND`) | `y` (the only backend today) |
+| `MQTT_APP_MESSAGE_MAX_LEN` | Bound of one published/received MQTT message, including the NUL | `512..65536`, default `1536` |
+| `MQTT_DEFAULT_ADDRESS` | Broker URL used when `mqtt.json` is absent | string |
+| `MQTT_DEFAULT_SSL` | TLS mode used when `mqtt.json` is absent | `n` |
+
+`MQTT_APP_MESSAGE_MAX_LEN` defaults to `HA_DISCOVERY_PAYLOAD_MAX_BYTES`
+(`src/integrations/hq_homeassistant/include/ha_discovery.h`) because the Home
+Assistant discovery documents are the largest messages the platform publishes:
+a dimmable `light` in the default schema carries a state and a brightness
+template plus two command topics that each repeat `hq/v1/<site>/<id>`. Measured
+with the builder, the leanest such document — a typical device identity
+(`lamp01`/`Lamp`) with no optional light key — is 560 bytes including the NUL,
+so it no longer fits the historical 512-byte bound, and the largest document the
+platform adapter emits, with the contract-maximum integration id, device name
+and site id of 64 characters each, is 1396 bytes including the NUL. That leaves
+headroom below the 1536-byte default; a product that describes its own entity
+set at those maximum identities with every optional key present produces a larger
+document, and the builder then reports `HA_DISCOVERY_ERR_BUFFER_TOO_SMALL`
+rather than emitting a truncated document.
+
+The bound multiplies through the command queue (`COMMAND_QUEUE_SIZE`) and the
+transport state, so a RAM-constrained profile may lower it — but not below the
+largest document it publishes. A value outside the range is rejected at
+configure time (`tests/config_negative/mqtt_message_bound_too_small.defconfig`),
+never silently replaced by the default.
+
+The broker last will is **not** a Kconfig option: it is consumer state of the
+MQTT client (`mqtt_app_set_will()` in `mqtt_app.h`), registered by the
+integration that owns the availability topic.
+
 ### Lifecycle gates
 
 The application state machine (`hq_app_state`, later `core/hq_lifecycle`) only
@@ -391,11 +429,13 @@ the message declared on its `# expect:` lines:
 | `two_integrations_non_thingsboard.defconfig` | two non-ThingsBoard options of the `HQ_INTEGRATION` choice |
 | `mqtt_without_net.defconfig` | `HQ_MQTT` without `HQ_NET` |
 | `integration_without_mqtt.defconfig` | an integration without `HQ_MQTT` |
+| `homeassistant_without_mqtt.defconfig` | `HQ_INTEGRATION_HOMEASSISTANT` without `HQ_MQTT` |
 | `provisioning_without_net_wifi.defconfig` | `HQ_WIFI_PROVISIONING` without `HQ_NET_WIFI` |
 | `network_without_wifi.defconfig` | `HQ_NET` without any network backend |
 | `eth_backend_without_wifi.defconfig` | the ESP-only Ethernet backend requested on a POSIX profile |
 | `gate_tls_without_mqtt.defconfig` | `HQ_APP_GATE_TLS` without `HQ_MQTT` |
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration |
+| `mqtt_message_bound_too_small.defconfig` | `MQTT_APP_MESSAGE_MAX_LEN` below its documented range (`512..65536`) |
 
 ## Naming conventions
 

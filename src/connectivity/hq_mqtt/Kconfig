@@ -35,6 +35,34 @@ config HQ_MQTT
 
 if HQ_MQTT
 
+config MQTT_APP_MESSAGE_MAX_LEN
+  int "MQTT message size limit (bytes)"
+  default 1536
+  range 512 65536
+  help
+    Bound of one published or received MQTT message, including the NUL.
+
+    The Home Assistant discovery documents are the largest messages the
+    platform publishes: a dimmable light in Home Assistant's default schema
+    carries a state and a brightness template plus two command topics that
+    each repeat hq/v1/<site>/<id>. The leanest such document - a typical
+    device identity (lamp01/Lamp) with no optional light key - is 560 bytes
+    including the NUL, so it no longer fits the historical 512-byte message.
+    The largest document the platform adapter emits, with the contract-maximum
+    integration id, device name and site id (64 characters each), is
+    1396 bytes including the NUL, which leaves headroom below the default.
+    A description that adds every optional light key at those maximum
+    identities produces a larger document; the builder then reports
+    HA_DISCOVERY_ERR_BUFFER_TOO_SMALL instead of emitting a truncated
+    document.
+
+    The default matches HA_DISCOVERY_PAYLOAD_MAX_BYTES
+    (src/integrations/hq_homeassistant/include/ha_discovery.h): a discovery
+    document that the transport cannot carry would not be publishable. A
+    profile may lower this value to save RAM (the command queue and the
+    transport state multiply it), but it must then stay above the largest
+    document it actually publishes.
+
 config MQTT_DEFAULT_ADDRESS
   string "MQTT default broker address"
   default "mqtt://192.168.1.169:1883"

@@ -85,7 +85,14 @@ Consequences visible in the current tree:
 * `hq_thingsboard` and `hq_homeassistant` are the two integration
   implementations of the same contract (`hq_integration`, header-only and
   dependency-free). The `HQ_INTEGRATION` choice makes them mutually exclusive,
-  so an image contains exactly one implementation.
+  so an image contains exactly one implementation. Both sit above
+  `hq_mqtt`, which owns the two transport capabilities they compose: the
+  verified-TLS apply (`mqtt_config_apply_verified()`) and the broker last will
+  (`mqtt_app_set_will()`). The Home Assistant adapter is the single owner of
+  both — it applies the `hq_integration_config_t` TLS material itself and
+  registers the availability will — so an application publishes only its state
+  document and answers commands (see the platform README, "Home Assistant
+  integration contract", and `docs/adr/0002-ha-product-enablement.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph
@@ -163,9 +170,13 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-gate result is **24 passed, 0 failed, 0 skipped** with ESP-IDF
-(`18 passed, 0 failed, 6 skipped` without it); the recorded results are in
-`docs/MIGRATION_BASELINE.md`.
+gate result is **26 passed, 0 failed, 0 skipped** with ESP-IDF
+(`20 passed, 0 failed, 6 skipped` without it); the recorded results are in
+`docs/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
+`scripts/validate_broker_integration_tests.sh`, which runs the seven broker
+binaries (MQTT functional, the two will suites, the Home Assistant light suite,
+the Home Assistant mTLS suite and the two ThingsBoard suites) against local
+containers and reports missing infrastructure as NOT RUN.
 
 ### Image sizes
 

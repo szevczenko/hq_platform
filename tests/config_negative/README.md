@@ -25,11 +25,19 @@ test below requires the configure step to fail with its expected message.
 | `two_integrations_non_thingsboard.defconfig` | `HQ_INTEGRATION_HOMEASSISTANT` + `HQ_INTEGRATION_NODERED` |
 | `mqtt_without_net.defconfig` | `HQ_MQTT` without `HQ_NET` |
 | `integration_without_mqtt.defconfig` | `HQ_INTEGRATION_THINGSBOARD` without `HQ_MQTT` |
+| `homeassistant_without_mqtt.defconfig` | `HQ_INTEGRATION_HOMEASSISTANT` without `HQ_MQTT` |
 | `provisioning_without_net_wifi.defconfig` | `HQ_WIFI_PROVISIONING` without `HQ_NET_WIFI` |
 | `network_without_wifi.defconfig` | `HQ_NET` without any network backend |
 | `eth_backend_without_wifi.defconfig` | the ESP-only Ethernet backend requested on a POSIX profile |
 | `gate_tls_without_mqtt.defconfig` | `HQ_APP_GATE_TLS` without `HQ_MQTT` |
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration (`HQ_THINGSBOARD`) |
+| `mqtt_message_bound_too_small.defconfig` | `MQTT_APP_MESSAGE_MAX_LEN` below its documented minimum (512), so the message bound could not carry a discovery document |
+
+The last two were added by TASK-035 for the Kconfig surface of the Home
+Assistant plan: `MQTT_APP_MESSAGE_MAX_LEN` is the only Kconfig symbol that plan
+introduced (raised in lock-step with `HA_DISCOVERY_PAYLOAD_MAX_BYTES` for the
+dimmable light document), and `homeassistant_without_mqtt.defconfig` mirrors the
+existing ThingsBoard case for the second integration of the same choice.
 
 Adding a test: add the defconfig with its `# expect:` lines; the script picks
 it up automatically.

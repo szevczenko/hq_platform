@@ -472,6 +472,36 @@ if(NOT ESP_PLATFORM)
   )
 
   message(STATUS "Tests: Building MQTT functional test application (mqtt_functional_tests)")
+
+  # ---- MQTT broker last-will integration test (real broker, plaintext 1887) ----
+  # Drives the real mqtt_app against a plaintext Mosquitto the broker harness
+  # starts: a clean mqtt_app_deinit() must not publish the will, while a
+  # client process that dies without an MQTT DISCONNECT must make the broker
+  # publish the retained will to an observer connected to the same broker.
+  # A plaintext listener keeps this suite independent of the generated
+  # certificate set; the will, not the PKI, is what it verifies.
+  # The binary is not registered with ctest: it needs a broker, so the harness
+  # (scripts/validate_broker_integration_tests.sh) runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  add_executable(mqtt_will_broker_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_will_broker_test.c
+  )
+
+  target_include_directories(mqtt_will_broker_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_link_libraries(mqtt_will_broker_tests
+    hq_mqtt
+    hq_mongoose
+    unity
+    pthread
+  )
+
+  message(STATUS "Tests: Building MQTT last-will broker test (mqtt_will_broker_tests)")
   endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Mongoose process poll-thread invocation tests ----
@@ -1418,7 +1448,225 @@ if(NOT ESP_PLATFORM)
       LABELS "unit;integrations;homeassistant")
 
     message(STATUS "Tests: Building Home Assistant integration test application (hq_homeassistant_tests)")
+
+    # ---- Home Assistant verified-TLS transport composition (TASK-033) ----
+    # Drives the real adapter against the REAL mqtt_config codec (the one that
+    # resolves `/cert/...` paths, keeps the verified snapshot and registers the
+    # configuration-owner gate) while mqtt_app stays the recording double
+    # (MQTT_APP_MOCK_REAL_CONFIG compiles the mqtt_config stand-in of the double
+    # out, so exactly one definition of the codec is linked). Certificates are
+    # generated into the mounted test filesystem; nothing leaves the process.
+    add_executable(hq_homeassistant_verified_transport_tests
+      ${HA_TEST_DIR}/ha_verified_transport_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard/mqtt_app_mock.c
+      ${HA_SRC_DIR}/ha_discovery.c
+      ${HA_SRC_DIR}/ha_integration.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/mqtt_config.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_verified_transport_tests
+      PRIVATE ${HA_SRC_DIR}/include
+      PRIVATE ${HA_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_verified_transport_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_definitions(hq_homeassistant_verified_transport_tests
+      PRIVATE MQTT_APP_MOCK_REAL_CONFIG)
+
+    target_compile_options(hq_homeassistant_verified_transport_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_verified_transport_tests
+      hq_osal
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_homeassistant_verified_transport_tests
+      COMMAND hq_homeassistant_verified_transport_tests)
+    set_tests_properties(hq_homeassistant_verified_transport_tests PROPERTIES
+      LABELS "unit;integrations;homeassistant")
+
+    message(STATUS "Tests: Building Home Assistant verified transport test application (hq_homeassistant_verified_transport_tests)")
   endif() # CONFIG_HQ_HOMEASSISTANT
+
+  # ---- Home Assistant availability will against a real broker ----
+  # Drives the real hq_homeassistant adapter (and therefore the real mqtt_app)
+  # against the plaintext Mosquitto the broker harness starts on
+  # 127.0.0.1:1888: an uncleanly killed session must make the broker publish the
+  # availability will (`offline`, retained), and a clean
+  # hq_integration_deinit() must publish `offline` itself without the broker
+  # publishing a will on top of it.
+  #
+  # The suite compiles the adapter sources directly, so - like the discovery
+  # tests - it is registered in every profile that ships the MQTT client and the
+  # Mongoose transport, whatever integration the profile selects. The binary is
+  # not registered with ctest: it needs a broker, so the harness
+  # (scripts/validate_broker_integration_tests.sh) runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
+    set(HA_WILL_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant)
+    set(HA_WILL_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant)
+
+    add_executable(hq_homeassistant_will_broker_tests
+      ${HA_WILL_TEST_DIR}/ha_will_broker_test.c
+      ${HA_WILL_SRC_DIR}/ha_discovery.c
+      ${HA_WILL_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_will_broker_tests
+      PRIVATE ${HA_WILL_SRC_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_will_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_will_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_will_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Home Assistant availability will broker test (hq_homeassistant_will_broker_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
+
+  # ---- Home Assistant dimmable light against a real broker ----
+  # Drives the real adapter and the real mqtt_app against the plaintext
+  # Mosquitto the broker harness starts on 127.0.0.1:1889: the discovery
+  # documents of the whole platform entity set, the on/off and brightness
+  # command flow of the dimmable light (including the result topic), and the
+  # rejection of an out-of-bounds brightness - all on the wire, as Home
+  # Assistant sees them.
+  #
+  # Like the will suite it compiles the adapter sources directly and is
+  # registered in every profile that ships the MQTT client and the Mongoose
+  # transport. The binary is not registered with ctest: it needs a broker, so
+  # scripts/validate_broker_integration_tests.sh runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
+    set(HA_BROKER_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_homeassistant)
+    set(HA_BROKER_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_homeassistant)
+
+    add_executable(hq_homeassistant_broker_tests
+      ${HA_BROKER_TEST_DIR}/ha_broker_test.c
+      ${HA_BROKER_SRC_DIR}/ha_discovery.c
+      ${HA_BROKER_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_broker_tests
+      PRIVATE ${HA_BROKER_SRC_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Home Assistant dimmable light broker test (hq_homeassistant_broker_tests)")
+
+    # ---- Home Assistant adapter over mutual TLS against a real broker ----
+    # (TASK-034) The mTLS end-to-end case: the adapter connects through the
+    # verified-transport composition of TASK-033 (mqtts:// + CA + client
+    # certificate/key) to a TLS Mosquitto that demands a client certificate.
+    # The certificates come from scripts/generate_mqtt_test_certs.sh (and the
+    # harness-generated unknown-CA/hostname-mismatch set under the gitignored
+    # build/ha_mtls_certs/), handed over through environment variables; no
+    # certificate
+    # or key is committed and the suite prints none.  Discovery, state and
+    # availability publications are asserted on the wire, the availability
+    # will (TASK-030) is observed on an unclean kill, and the negative cases
+    # (unknown client CA, hostname mismatch, plaintext against the TLS port)
+    # run with verification never bypassed.
+    #
+    # The binary is not registered with ctest: it needs the harness brokers,
+    # so scripts/validate_broker_integration_tests.sh (section 1e) runs it and
+    # reports NOT RUN when no broker or no certificates are available (the
+    # binary then exits with 77).
+    add_executable(hq_homeassistant_mtls_broker_tests
+      ${HA_BROKER_TEST_DIR}/ha_mtls_broker_test.c
+      ${HA_BROKER_SRC_DIR}/ha_discovery.c
+      ${HA_BROKER_SRC_DIR}/ha_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_homeassistant_mtls_broker_tests
+      PRIVATE ${HA_BROKER_SRC_DIR}/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_homeassistant_mtls_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_homeassistant_mtls_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_homeassistant_mtls_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Home Assistant mTLS broker test (hq_homeassistant_mtls_broker_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
   # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
   # The tooling needs the standard library, PyYAML and jsonschema (all declared

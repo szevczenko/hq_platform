@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hq_config.h"
 #include "mqtt_backend.h"
 #include "mqtt_config.h"
 #include "osal_bin_sem.h"
@@ -26,7 +27,19 @@
 #define MIN_PING_INTERVAL_MS 1000U
 #define COMMAND_QUEUE_SIZE 8
 #define MQTT_APP_TOPIC_MAX_LEN 256
-#define MQTT_APP_MESSAGE_MAX_LEN 512
+/* Bound of one published or received message, kept in lock-step with
+ * HA_DISCOVERY_PAYLOAD_MAX_BYTES (ha_discovery.h): a dimmable Home Assistant
+ * light discovery document is larger than the 512 bytes of the on/off switch
+ * document, and a discovery document that no publication can carry would not
+ * be publishable at all. Profile-tunable (CONFIG_MQTT_APP_MESSAGE_MAX_LEN), so
+ * a RAM-constrained image can keep a smaller bound. */
+#ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+#define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
+#endif
+#define MQTT_APP_MESSAGE_MAX_LEN CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+/* Bound of the wait for the transport to really close a session that was just
+ * sent an MQTT DISCONNECT (see mqtt_app_deinit()). */
+#define MQTT_CLEAN_CLOSE_TIMEOUT_MS 2000U
 
 /* Command types for the wakeup queue */
 typedef enum {
@@ -74,6 +87,10 @@ typedef struct {
 	uint32_t reconnect_attempt;
 	bool reconnect_enabled;
 	bool shutdown_requested;
+	/* Session this side asked the backend to close and whose close the
+	 * transport has not reported yet (see handle_cmd_shutdown()). */
+	hq_mqtt_backend_session_t *closing_session;
+	bool shutdown_awaiting_close;
 } mqtt_state_t;
 
 typedef struct {
@@ -139,6 +156,30 @@ static mqtt_timers_t mqtt_timers = { 0 };
 static mqtt_sync_t mqtt_sync = { 0 };
 static mqtt_ack_flags_t mqtt_acks = { 0 };
 static mqtt_callbacks_t mqtt_callbacks = { 0 };
+
+/* Broker last will of the MQTT consumer (see mqtt_app_set_will()).
+ *
+ * The strings are owned copies: the setter never stores a caller pointer, so
+ * the consumer may free its own buffers immediately after registering.  The
+ * `active` flag distinguishes "no will" from "a will with an empty payload",
+ * which MQTT uses to delete a retained message.  Guarded by mqtt_will_lock;
+ * the transport thread snapshots the description under that lock and hands the
+ * borrowed snapshot to the backend for the duration of the connect. */
+typedef struct {
+	char topic[MQTT_APP_WILL_TOPIC_MAX_LEN + 1u];
+	char payload[MQTT_APP_WILL_PAYLOAD_MAX_LEN + 1u];
+	int qos;
+	bool retain;
+	bool active;
+} mqtt_will_state_t;
+
+static mqtt_will_state_t mqtt_will = { 0 };
+/* Address-stable copy handed to the backend for the life of one session. */
+static mqtt_will_state_t mqtt_will_snapshot = { 0 };
+static osal_mutex_id_t mqtt_will_lock = NULL;
+static volatile uint8_t mqtt_will_lock_state =
+	0; /* 0=uninit,1=creating,2=ready */
+
 static mqtt_connection_policy_t mqtt_policy = {
 	.keepalive_sec = DEFAULT_KEEPALIVE_SEC,
 	.reconnect_initial_delay_ms = DEFAULT_RECONNECT_INITIAL_DELAY_MS,
@@ -221,6 +262,69 @@ static bool mqtt_registry_lock_take(void)
 static void mqtt_registry_lock_give(void)
 {
 	osal_mutex_id_t lock = mqtt_registry_lock_load();
+
+	if (lock != NULL)
+		(void)osal_mutex_give(lock);
+}
+
+/* ---------- Will registration lock (same bootstrap as the registry) ------- */
+
+static uint8_t mqtt_will_lock_state_load(void)
+{
+	return __sync_val_compare_and_swap(&mqtt_will_lock_state, 0, 0);
+}
+
+static osal_mutex_id_t mqtt_will_lock_load(void)
+{
+	return __sync_val_compare_and_swap(&mqtt_will_lock, NULL, NULL);
+}
+
+/* Creates the will mutex on first use.  The will may be registered before
+ * mqtt_app_init(), so the lock cannot be created by the transport lifecycle;
+ * on failure the caller refuses the registration instead of mutating the will
+ * without synchronization. */
+static bool mqtt_will_lock_ensure(void)
+{
+	osal_mutex_id_t lock = NULL;
+	uint8_t state;
+
+	for (;;) {
+		state = mqtt_will_lock_state_load();
+		if (state == 2)
+			return mqtt_will_lock_load() != NULL;
+
+		if (state == 0 &&
+		    __sync_bool_compare_and_swap(&mqtt_will_lock_state, 0, 1)) {
+			if (osal_mutex_create(&lock, "mqtt_will") !=
+			    OSAL_SUCCESS) {
+				(void)__sync_lock_test_and_set(
+					&mqtt_will_lock_state, 0);
+				return false;
+			}
+			(void)__sync_lock_test_and_set(&mqtt_will_lock, lock);
+			(void)__sync_lock_test_and_set(&mqtt_will_lock_state,
+						       2);
+			return true;
+		}
+
+		while (mqtt_will_lock_state_load() == 1)
+			(void)osal_task_delay_ms(1);
+	}
+}
+
+static bool mqtt_will_lock_take(void)
+{
+	osal_mutex_id_t lock;
+
+	if (!mqtt_will_lock_ensure())
+		return false;
+	lock = mqtt_will_lock_load();
+	return lock != NULL && osal_mutex_take(lock) == OSAL_SUCCESS;
+}
+
+static void mqtt_will_lock_give(void)
+{
+	osal_mutex_id_t lock = mqtt_will_lock_load();
 
 	if (lock != NULL)
 		(void)osal_mutex_give(lock);
@@ -639,6 +743,40 @@ static void schedule_reconnect(void)
 		mqtt_state.reconnect_attempt++;
 }
 
+/* Snapshots the registered will into the backend connect options.
+ *
+ * The snapshot has static storage: the backend keeps the borrowed will
+ * pointers in the session it creates (private/mqtt_backend.h requires them to
+ * stay valid until the session closes), so a stack copy would dangle.  Only
+ * one connect runs at a time - it is issued from the transport poll thread -
+ * so a single snapshot cannot be clobbered while a session uses it.
+ *
+ * No will leaves the will fields NULL, which a backend turns into a CONNECT
+ * without the will flag.  The will is deliberately NOT part of the gated
+ * candidate: it is a session property of the MQTT consumer, not broker
+ * configuration, so mqtt_config_snapshot_t keeps comparing exactly what it
+ * compares today. */
+static void mqtt_apply_will_opts(hq_mqtt_backend_connect_opts_t *opts)
+{
+	opts->will_topic = NULL;
+	opts->will_payload = NULL;
+	opts->will_qos = 0;
+	opts->will_retain = false;
+
+	if (!mqtt_will_lock_take())
+		return;
+
+	if (mqtt_will.active) {
+		mqtt_will_snapshot = mqtt_will;
+		opts->will_topic = mqtt_will_snapshot.topic;
+		opts->will_payload = mqtt_will_snapshot.payload;
+		opts->will_qos = mqtt_will_snapshot.qos;
+		opts->will_retain = mqtt_will_snapshot.retain;
+	}
+
+	mqtt_will_lock_give();
+}
+
 static void mqtt_connect(void)
 {
 	const char *address, *username, *password, *client_id;
@@ -691,6 +829,7 @@ static void mqtt_connect(void)
 	opts.tls_ca_pem = tls_ca;
 	opts.tls_client_cert_pem = tls_cert;
 	opts.tls_client_key_pem = tls_key;
+	mqtt_apply_will_opts(&opts);
 
 	osal_log_info("MQTT connecting address=%s client_id=%s", address,
 		      opts.client_id);
@@ -778,6 +917,11 @@ static void mqtt_disconnect_internal(bool preserve_pending_candidate)
 
 	if (mqtt_state.session != NULL) {
 		hq_mqtt_backend_disconnect(mqtt_state.session);
+		/* The backend only buffers the DISCONNECT: the transport flushes it
+		 * and closes the session on a later poll iteration.  Whoever stops
+		 * the transport must wait for that close, otherwise the packet is
+		 * dropped and the broker publishes the will of a clean shutdown (see
+		 * handle_cmd_shutdown()). */
 		mqtt_state.session = NULL;
 	}
 
@@ -947,9 +1091,28 @@ static void handle_cmd_unsuback_timeout(void)
 
 static void handle_cmd_shutdown(void)
 {
-	mqtt_disconnect_internal(false);
-	hq_mqtt_backend_stop();
+	/* The session the backend is about to close.  Captured before
+	 * mqtt_disconnect_internal() hands out the DISCONNECT, because the close
+	 * is reported to this same thread only after the callback returns. */
+	hq_mqtt_backend_session_t *closing = mqtt_state.session;
 
+	mqtt_disconnect_internal(false);
+
+	/* A DISCONNECT that was just buffered still has to travel: the session
+	 * closes on a later poll iteration, and only once the transport has
+	 * flushed the packet and closed the connection has the broker received
+	 * the DISCONNECT that suppresses the will.  Stopping the transport here
+	 * would drop the buffered packet and turn this clean shutdown into the
+	 * unclean termination the will exists for.  The close is reported to this
+	 * thread, so waiting for it cannot deadlock; mqtt_backend_event_cb()
+	 * stops the transport and releases the caller. */
+	if (closing != NULL) {
+		mqtt_state.closing_session = closing;
+		mqtt_state.shutdown_awaiting_close = true;
+		return;
+	}
+
+	hq_mqtt_backend_stop();
 	(void)osal_bin_sem_give(mqtt_sync.shutdown_sem);
 }
 
@@ -1105,6 +1268,25 @@ static void mqtt_backend_event_cb(const hq_mqtt_backend_event_t *event,
 	 * a session. */
 	if (event->type == HQ_MQTT_BACKEND_EVENT_WAKEUP) {
 		drain_command_queue();
+		return;
+	}
+
+	/* The close of the session this side sent a DISCONNECT to: the transport
+	 * has flushed the packet and closed the connection, so the broker
+	 * suppresses the will.  handle_cmd_shutdown() is waiting for exactly this
+	 * before it stops the transport.  Checked before the stale-session guard
+	 * below, because that guard ignores sessions the state no longer
+	 * references. */
+	if (event->type == HQ_MQTT_BACKEND_EVENT_CLOSED &&
+	    event->session == mqtt_state.closing_session) {
+		bool finishing = mqtt_state.shutdown_awaiting_close;
+
+		mqtt_state.closing_session = NULL;
+		if (finishing) {
+			mqtt_state.shutdown_awaiting_close = false;
+			hq_mqtt_backend_stop();
+			(void)osal_bin_sem_give(mqtt_sync.shutdown_sem);
+		}
 		return;
 	}
 
@@ -1377,15 +1559,28 @@ void mqtt_app_deinit(void)
 	mqtt_state.initialized = false;
 	mqtt_config_set_callback(NULL);
 
-	/* Request shutdown via wakeup and wait */
+	/* Request shutdown via wakeup and wait.  The shutdown command completes
+	 * only after the transport reported the close of the session it sent the
+	 * MQTT DISCONNECT to, which is what keeps the broker from publishing the
+	 * last will of a clean shutdown (see handle_cmd_shutdown()).  The wait is
+	 * bounded, so a transport that never reports the close delays the
+	 * shutdown but cannot block it. */
 	mqtt_state.shutdown_requested = true;
 	mqtt_queue_cmd_wakeup(MQTT_CMD_TYPE_SHUTDOWN);
-	(void)osal_bin_sem_timed_wait(mqtt_sync.shutdown_sem, 2000);
+	(void)osal_bin_sem_timed_wait(mqtt_sync.shutdown_sem,
+				      MQTT_CLEAN_CLOSE_TIMEOUT_MS);
 
-	destroy_timers();
-	destroy_sync_objects();
+	/* Stopping the backend stays the poll thread's job: it owns the control
+	 * connection, and hq_mqtt_backend_stop() here would race with Mongoose
+	 * freeing that connection.  Only the timeout path leaves it running. */
+
+	/* Reset the state BEFORE the synchronization objects go away: a close
+	 * reported from here on finds closing_session cleared and is dropped as
+	 * stale, so it can no longer signal a deleted semaphore. */
 	memset(&mqtt_state, 0, sizeof(mqtt_state));
 	memset(&mqtt_acks, 0, sizeof(mqtt_acks));
+	destroy_timers();
+	destroy_sync_objects();
 }
 
 bool mqtt_app_subscribe(const char *topic, int qos,
@@ -1593,6 +1788,50 @@ void mqtt_app_set_config_validation_callback(
 		return;
 	mqtt_config_validator = cb;
 	mqtt_registry_lock_give();
+}
+
+bool mqtt_app_set_will(const mqtt_will_t *will)
+{
+	size_t topic_len = 0;
+	size_t payload_len = 0;
+
+	/* Validate the whole description before touching any state: a rejected
+	 * registration must leave a previously registered will exactly as it was. */
+	if (will != NULL) {
+		if (will->topic == NULL)
+			return false;
+		topic_len = strlen(will->topic);
+		if (topic_len == 0 || topic_len > MQTT_APP_WILL_TOPIC_MAX_LEN)
+			return false;
+		if (will->payload != NULL) {
+			payload_len = strlen(will->payload);
+			if (payload_len > MQTT_APP_WILL_PAYLOAD_MAX_LEN)
+				return false;
+		}
+		if (will->qos != 0 && will->qos != 1)
+			return false;
+	}
+
+	if (!mqtt_will_lock_take())
+		return false;
+
+	if (will == NULL) {
+		memset(&mqtt_will, 0, sizeof(mqtt_will));
+	} else {
+		memset(&mqtt_will, 0, sizeof(mqtt_will));
+		memcpy(mqtt_will.topic, will->topic, topic_len);
+		mqtt_will.topic[topic_len] = '\0';
+		if (will->payload != NULL && payload_len > 0) {
+			memcpy(mqtt_will.payload, will->payload, payload_len);
+			mqtt_will.payload[payload_len] = '\0';
+		}
+		mqtt_will.qos = will->qos;
+		mqtt_will.retain = will->retain;
+		mqtt_will.active = true;
+	}
+
+	mqtt_will_lock_give();
+	return true;
 }
 
 void mqtt_app_set_connection_policy(const mqtt_connection_policy_t *policy)

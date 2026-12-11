@@ -89,7 +89,7 @@ CANopen, J1939/ISOBUS, CAN FOTA); no component lives there yet.
 | `src/connectivity/hq_wifi` | `hq_wifi` | connectivity | Wi-Fi management |
 | `src/connectivity/hq_mongoose` | `hq_mongoose` | connectivity | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
 | `src/connectivity/hq_net` | `hq_net` | connectivity | Backend-independent network service; the Wi-Fi or Ethernet backend is selected in Kconfig |
-| `src/connectivity/hq_mqtt` | `hq_mqtt` | connectivity | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today) |
+| `src/connectivity/hq_mqtt` | `hq_mqtt` | connectivity | MQTT client and broker configuration with a transport-independent public API; the transport backend is selected in Kconfig (`HQ_MQTT_BACKEND_MONGOOSE` today). Owns the broker last will (`mqtt_app_set_will()`) and the verified-TLS apply (`mqtt_config_apply_verified()`) the integrations compose |
 | `src/connectivity/hq_ota_http` | `hq_ota_http` | connectivity | HTTP OTA transport: downloads a firmware image over Mongoose and streams it into the OSAL OTA slot (optional; requires `hq_osal` and `hq_mongoose`) |
 | `src/connectivity/hq_wifi_provisioning` | `hq_wifi_provisioning` | connectivity | Wi-Fi HTTP provisioning (optional) |
 | `src/integrations/hq_integration` | `hq_integration` | integrations | Header-only integration contract (`hq_integration.h`); the selected integration implements it |
@@ -250,8 +250,9 @@ component:
 | `hq_ota_http` | `src/connectivity/hq_ota_http/include` | `hq_ota_http.h` |
 | `hq_wifi` | `src/connectivity/hq_wifi` | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
 | `hq_wifi_provisioning` | `src/connectivity/hq_wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
-| `hq_integration` | `src/integrations/hq_integration/include` | `hq_integration.h` (integration contract: init, publish_state, on_command, status) |
+| `hq_integration` | `src/integrations/hq_integration/include` | `hq_integration.h` (integration contract: init, publish_state, on_command, status; the verified-TLS configuration fields and the platform state document) |
 | `hq_thingsboard` | `src/integrations/hq_thingsboard/include` | all `tb_*.h` (e.g. `tb_client.h`, `tb_telemetry.h`, `tb_attributes.h`, `tb_rpc.h`, `tb_provision.h`, `tb_claim.h`, `tb_firmware_update.h`) |
+| `hq_homeassistant` | `src/integrations/hq_homeassistant/include` | `ha_discovery.h` (discovery builder for products that describe their own entity set; application code that publishes the platform state document does not need it) |
 
 Uses:
 
@@ -344,7 +345,7 @@ Set the `HQ_DEFCONFIG` CMake variable in your top-level `CMakeLists.txt` to a
   - `hq_osal`: `CONFIG_OSAL_LOG_LEVEL`.
   - `hq_cmd`: `CONFIG_HQ_CMD` (enable) and `CONFIG_CMD_ESP_OUTPUT_CONSOLE` / `CONFIG_CMD_ESP_OUTPUT_UART` (choice), `CONFIG_CMD_ESP_UART_NUM`, `CONFIG_CMD_ESP_UART_BAUDRATE`, `CONFIG_CMD_INPUT_TASK_STACK_SIZE`, `CONFIG_CMD_RX_BUFFER_SIZE`, `CONFIG_CMD_BUFFER_SIZE`, ...
   - `hq_mongoose`: `CONFIG_MONGOOSE_LOG_LEVEL`, ...
-  - `hq_mqtt`: `CONFIG_HQ_MQTT_BACKEND_MONGOOSE` (choice `HQ_MQTT_BACKEND`) and `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, ...
+  - `hq_mqtt`: `CONFIG_HQ_MQTT_BACKEND_MONGOOSE` (choice `HQ_MQTT_BACKEND`) and `CONFIG_MQTT_DEFAULT_ADDRESS`, `CONFIG_MQTT_DEFAULT_SSL`, `CONFIG_MQTT_DEFAULT_TOPIC_PREFIX`, `CONFIG_MQTT_DEFAULT_POST_TOPIC`, `CONFIG_MQTT_DEFAULT_USERNAME`, `CONFIG_MQTT_DEFAULT_PASSWORD`, `CONFIG_MQTT_DEFAULT_CLIENT_ID`, `CONFIG_MQTT_APP_MESSAGE_MAX_LEN`, ...
   - `hq_wifi_provisioning`: `CONFIG_HQ_WIFI_PROVISIONING` and its sub-options (`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK`, `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, `CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_URL`, `CONFIG_HQ_WIFI_PROVISIONING_DNS_TTL`, `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, `CONFIG_HQ_WIFI_PROVISIONING_BODY_MAX`); the preset `defconfig/esp_provisioning.defconfig` enables them.
 - These options are generated into `build/config/hq_config.h` by
   `cmake/configure.cmake` (which also emits `build/config/hq_config.cmake`).
@@ -457,6 +458,133 @@ To use more components, add their names to the `COMPONENTS` list passed to
 > Note: the CMake example above is a downstream copy of the pattern used by the
 > in-tree ESP examples (`examples/esp/osal_demo` is the smallest example).
 
+## Home Assistant integration contract
+
+The Home Assistant profile (`CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y`) is the
+supported path for a product that a Home Assistant installation should
+discover. The application talks to `hq_integration.h` only; the three contracts
+below are what a product has to implement, and each is enforced by a test of
+this repository.
+
+### 1. Verified mTLS transport (composition, G1)
+
+`hq_integration_config_t` carries the TLS material of the session:
+
+| Field | Meaning |
+| --- | --- |
+| `endpoint` | `mqtt://host:port` or `mqtts://host:port` |
+| `ca_path` | PEM CA bundle that verifies the broker; **required** for `mqtts://`, **rejected** for `mqtt://` |
+| `client_cert_path` / `client_key_path` | PEM client certificate and key for mutual TLS; optional, only valid as a pair |
+
+`hq_integration_init()` composes the transport itself: for an `mqtts://`
+endpoint it builds a `mqtt_verified_config_t` and calls
+`mqtt_config_apply_verified()`, which turns TLS on, clears skip-verify, resolves
+the CA/certificate/key and registers the configuration-owner validation
+callback, so every later reconnect is re-validated against the same snapshot.
+For an `mqtt://` endpoint it keeps the plaintext setter path and invalidates any
+verified snapshot first. A misconfiguration is `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`
+and aborts init without leaving a half-applied transport:
+
+* `mqtts://` without a CA — an encrypted but unverified session is not a
+  supported mode;
+* a half-specified client identity (certificate without key, or the reverse);
+* any TLS material on an `mqtt://` endpoint;
+* a missing or unreadable certificate file.
+
+There is no `skip_verify`-style knob: the contract can only *raise* a session to
+a verified one. The adapter is the single owner of the verified snapshot, so a
+product passes its certificate paths instead of applying a verified config
+itself (the "external transport owner" composition is a documented reject — see
+[docs/adr/0002-ha-product-enablement.md](docs/adr/0002-ha-product-enablement.md)).
+
+### 2. Availability through the broker last will (G2)
+
+`hq_mqtt` exposes a bounded, optional will on the MQTT consumer:
+
+```c
+mqtt_will_t will = {
+    .topic = "hq/v1/<site>/<id>/availability",
+    .payload = "offline",
+    .qos = 1,
+    .retain = true,
+};
+mqtt_app_set_will(&will);   /* NULL clears it */
+```
+
+The Home Assistant adapter registers exactly that will before the transport
+starts, so an unclean loss (power cut, panic, RF loss without a FIN) makes the
+broker publish `offline`, retained, on the availability topic — no waiting for
+Home Assistant's own availability timeout. A clean `hq_integration_deinit()`
+publishes `offline` itself and then clears the will, because the MQTT DISCONNECT
+of a clean shutdown suppresses it. The will is consumer state and stays out of
+`mqtt_config`/`mqtt_config_snapshot_t`, so the verified-TLS gate compares
+exactly what it compared before.
+
+### 3. Dimmable light entity (G3)
+
+The platform entity set describes a dimmable Home Assistant `light` in the
+*default* schema, over one state document:
+
+```json
+{ "light": { "on": true, "brightness": 42 }, "uptime_ms": 1234, "state": "online" }
+```
+
+| Entity | Component | Reads | Commands |
+| --- | --- | --- | --- |
+| `light` | `light` (dimmable) | `light.on` (`state_value_template`), `light.brightness` (`brightness_value_template`) | `cmd/set_light`, `cmd/set_brightness` |
+| `uptime` | `sensor` | `uptime_ms` | — |
+| `online` | `binary_sensor` | `state` | — |
+
+`brightness_scale` is `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` (100), so Home
+Assistant converts between its own 0..255 brightness and the device range in
+both directions. `on_command_type` stays at Home Assistant's default `last`.
+The adapter adds no brightness policy: it forwards both commands to the single
+handler and relays the answer on `.../cmd/<name>/res`, so the lamp and its range
+belong to the application.
+
+### Using `hq_integration_config_t` from a product (`hq_led_lamp`)
+
+The product composes the adapter exactly once, from the values it already
+resolves (its `/cert` store paths), and lets the adapter own the session:
+
+```c
+hq_integration_config_t config = { 0 };
+
+config.endpoint          = "mqtts://home-assistance.local:8884";
+config.integration_id    = "lamp01";            /* MQTT client id, discovery node id, <id> topic part */
+config.credential        = NULL;                /* MQTT password; NULL for an unauthenticated session */
+config.device_name       = "Lamp";
+config.site_id           = "default";           /* hq/v1/<site>/<id>/... */
+config.keepalive_sec     = 30;
+config.ca_path           = "/cert/ca.crt";      /* required for mqtts:// */
+config.client_cert_path  = "/cert/client.crt";  /* mutual TLS, optional pair */
+config.client_key_path   = "/cert/client.key";
+
+if (hq_integration_init(&config) != HQ_INTEGRATION_OK) { /* configuration error */ }
+
+/* HQ_INTEGRATION_ERR_TRANSPORT only means "the session is not up yet", so the
+ * subscription is retried on the next application call; any other non-OK
+ * result is a programming error. */
+result = hq_integration_on_command(on_command, NULL);
+if (result != HQ_INTEGRATION_OK && result != HQ_INTEGRATION_ERR_TRANSPORT) {
+        /* ... */
+}
+```
+
+The application then only publishes the state document
+(`hq_integration_publish_state()`) and answers `set_light` / `set_brightness` in
+its command handler. It does **not** call `mqtt_config_apply_verified()`,
+`mqtt_config_set_*()` or `mqtt_app_set_will()` itself: those belong to the
+adapter, and a second owner would fight the adapter's snapshot.
+
+The `hq_led_lamp` product plan (TASK-500–TASK-517) re-pins its `hq_platform`
+submodule to **`1f9cdc7`** (the last commit of this plan's TASK-027–TASK-035
+closeout) in its TASK-502, and passes the three `/cert` paths above instead of
+keeping its own `mqtt_cfg` verified apply for the Home Assistant profile. The
+full record — the pinned revision, the run/not-run checks, the deferred OTA
+decision and the re-pin instruction — is at the end of
+[docs/adr/0002-ha-product-enablement.md](docs/adr/0002-ha-product-enablement.md).
+
 ## Configuration
 
 Platform configuration is provided via defconfig files; a profile is a
@@ -494,6 +622,7 @@ Available config options:
 | `CONFIG_CMD_ESP_UART_BAUDRATE` | int | UART baudrate for direct UART mode |
 | `CONFIG_OSAL_LOG_LEVEL` | 0-3 | OSAL log verbosity |
 | `CONFIG_MONGOOSE_LOG_LEVEL` | 0-4 | Mongoose log verbosity |
+| `CONFIG_MQTT_APP_MESSAGE_MAX_LEN` | 512-65536 (default `1536`) | Bound of one published/received MQTT message, including the NUL. Defaults to the discovery payload bound `HA_DISCOVERY_PAYLOAD_MAX_BYTES`; a profile may lower it for RAM, but not below the largest document it publishes |
 
 For ESP-IDF settings required by each CMD output mode, see [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md).
 
@@ -516,14 +645,39 @@ cmake -B build -DHQ_DEFCONFIG=defconfig/posix.defconfig \
 cmake --build build
 ctest --test-dir build -L unit --output-on-failure
 
+# Broker-backed integration tests (Mosquitto/TLS containers; needs Docker and
+# `bash scripts/generate_mqtt_test_certs.sh`). Cases whose infrastructure is
+# missing are reported NOT RUN, never as a pass.
+bash scripts/validate_broker_integration_tests.sh build
+
 # Python tool tests (dependency checker and contract codegen).
 .venv/bin/python3 -m pytest tests/tools -q
 ```
 
 `scripts/check_profiles.sh` builds the ESP profiles only when `IDF_PATH` is
 exported and reports them as skipped otherwise. The gate is green in both
-modes: `18 passed, 0 failed, 6 skipped` without ESP-IDF, and
-`24 passed, 0 failed, 0 skipped` with ESP-IDF v5.5 (`esp32`).
+modes: `20 passed, 0 failed, 6 skipped` without ESP-IDF, and
+`26 passed, 0 failed, 0 skipped` with ESP-IDF v5.5 (`esp32`; the historical 24 plus the two negative configurations added here).
+
+`scripts/validate_broker_integration_tests.sh` is the second half of the
+verification of the MQTT/broker contracts and runs the seven broker binaries
+against local containers: `mqtt_functional_tests` (TLS broker),
+`mqtt_will_broker_tests` (plaintext will), `hq_homeassistant_will_broker_tests`
+(HA availability will), `hq_homeassistant_broker_tests` (dimmable light on the
+wire), `hq_homeassistant_mtls_broker_tests` (verified mTLS through the adapter,
+plus the negative certificate cases), `tb_reconnect_integration_tests` and
+`tb_tls_integration_tests`. It is the job
+`.github/workflows/thingsboard-posix.yml` runs in CI.
+
+The negative-configuration group (`tests/config_negative/`, run by
+`scripts/check_profiles.sh`) covers every forbidden combination of the current
+Kconfig tree, including the Home Assistant integration without MQTT and the
+out-of-range MQTT message bound:
+`two_integrations`, `two_integrations_non_thingsboard`, `mqtt_without_net`,
+`integration_without_mqtt`, `homeassistant_without_mqtt`,
+`provisioning_without_net_wifi`, `network_without_wifi`,
+`eth_backend_without_wifi`, `gate_tls_without_mqtt`,
+`gate_sync_without_integration` and `mqtt_message_bound_too_small`.
 
 ### Image size report (`core_only` vs `smart_home_wifi`)
 
@@ -557,3 +711,4 @@ per-profile build/test counts are in
 - [ESP_UART_Configuration.md](docs/ESP_UART_Configuration.md) - ESP CMD output configuration
 - [HQ_CMD.md](docs/HQ_CMD.md) - hq_cmd: configuration-driven diagnostic command line
 - [WIFI_LOGGING_POLICY.md](docs/WIFI_LOGGING_POLICY.md) - Wi-Fi logging policy
+- [docs/adr/](docs/adr/README.md) - Architecture decision records of this repository (0002: Home Assistant product enablement)

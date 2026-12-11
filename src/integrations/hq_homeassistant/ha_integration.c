@@ -17,11 +17,18 @@
  * The entity set
  * --------------
  * The state document the platform publishes (`hq_integration_publish_state()`)
- * is described once, in s_entities: the light switch, the uptime sensor and the
- * online binary sensor. Those are the entities Home Assistant is told about
+ * is described once, in s_entities: the dimmable light, the uptime sensor and
+ * the online binary sensor. Those are the entities Home Assistant is told about
  * during init(); the value templates read the members of the state document, so
  * a product that publishes the documented state document is fully described
  * without a line of discovery code.
+ *
+ * The light is the writable entity of the set and carries two commands,
+ * `set_light` and `set_brightness` (see the comment above s_entities). Both are
+ * delivered to the single handler registered with hq_integration_on_command()
+ * with the same bounds and response semantics as every other command: the
+ * payload as a JSON object, and the handler's answer published on
+ * `hq/v1/<site>/<id>/cmd/<name>/res`.
  *
  * Nothing outside this component includes a ha_* header: the discovery wire
  * format lives in ha_discovery.h and is used here and by the unit tests only.
@@ -68,20 +75,38 @@
 #define HA_AVAILABILITY_OFFLINE "offline"
 
 /**
- * Time the transport gets to flush the `offline` availability message before
- * the session is stopped.
+ * Time the transport gets to flush the `offline` availability message of the
+ * clean shutdown before the session is stopped.
  *
- * The MQTT client has no broker last will (yet), so a clean shutdown is the
- * only chance to report that the device is gone: the message is queued and the
- * transport is given this bounded window to put it on the wire. A hard power
- * loss cannot be reported at all, which is why the availability topic is
- * best-effort until the client configures a last will.
+ * The availability topic is reported at both ends of a session:
+ *
+ *   - an unclean loss (power cut, panic, RF loss without a FIN) is reported by
+ *     the broker last will the integration registers before every connect
+ *     (register_availability_will()), and
+ *   - the orderly shutdown is reported by this explicit publication, because
+ *     the MQTT DISCONNECT that ends the session suppresses the will.
+ *
+ * The clean message is queued, so the transport is given this bounded window
+ * to put it on the wire; MQTT has no notion of "flush" beyond that.
  */
 #define HA_OFFLINE_FLUSH_MS 100u
 
 #define HA_DEFAULT_KEEPALIVE_SEC 60u
 #define HA_DEFAULT_RECONNECT_INITIAL_DELAY_MS 30000u
 #define HA_DEFAULT_RECONNECT_MAX_DELAY_MS 300000u
+
+/**
+ * Brightness scale the platform entity set advertises for the dimmable light
+ * (`brightness_scale` of the discovery document), and therefore the range of
+ * the `light.brightness` member of the state document.
+ *
+ * It is the platform contract value (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX), so
+ * the discovered range equals the documented one. The adapter does not enforce
+ * it - the handler owns the lamp - and a product with a narrower range answers
+ * with HQ_INTEGRATION_COMMAND_REJECTED, which Home Assistant shows as a failed
+ * command and the next state publication corrects.
+ */
+#define HA_BRIGHTNESS_SCALE HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX
 
 #define HA_TOPIC_STATE_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
 #define HA_TOPIC_COMMAND_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
@@ -92,28 +117,48 @@
 
 /*
  * The entities below describe the state document of the platform
- * (hq_integration.h, "publish_state"):
+ * (hq_integration.h, "The platform state document"):
  *
  *   {
- *     "light": { "on": true },
+ *     "light": { "on": true, "brightness": 42 },
  *     "uptime_ms": 1234,
  *     "state": "online"
  *   }
  *
  * Every value template reads one member of that document, so Home Assistant
- * receives the value without a second topic. `light` is writable: its command
- * topic is hq/v1/<site>/<id>/cmd/set_light, and Home Assistant sends the
- * canonical "ON"/"OFF" payload of the switch, which the integration delivers to
- * the handler as the JSON object {"payload": "ON"|"OFF"}.
+ * receives the value without a second topic.
+ *
+ * `light` is a dimmable light in Home Assistant's *default* schema: the state
+ * and the brightness are two templates over the same state document, and both
+ * commands stay on the `cmd/<name>` namespace of the contract:
+ *
+ *   - set_light      hq/v1/<site>/<id>/cmd/set_light
+ *                    Home Assistant's own "ON"/"OFF" payload, delivered to the
+ *                    handler as {"payload": "ON"|"OFF"} (or as {"on": true} for
+ *                    a client that publishes the object directly);
+ *   - set_brightness hq/v1/<site>/<id>/cmd/set_brightness
+ *                    {"brightness": 0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX},
+ *                    templated from the 1..brightness_scale value Home
+ *                    Assistant sends.
+ *
+ * The adapter does no brightness policy of its own: it forwards both payloads
+ * to the registered handler and relays its answer, so the application owns the
+ * lamp and its range (see HA_BRIGHTNESS_SCALE and the hq_integration.h
+ * contract).
  */
 static const ha_discovery_entity_t s_entities[] = {
 	{
 		.object_id = "light",
 		.name = "Light",
-		.component = HA_DISCOVERY_COMPONENT_SWITCH,
+		.component = HA_DISCOVERY_COMPONENT_LIGHT,
 		.value_template =
 			"{{ 'ON' if value_json.light.on else 'OFF' }}",
 		.command = "set_light",
+		.brightness_value_template =
+			"{{ value_json.light.brightness }}",
+		.brightness_command = "set_brightness",
+		.brightness_command_template = "{\"brightness\": {{ value }}}",
+		.brightness_scale = HA_BRIGHTNESS_SCALE,
 	},
 	{
 		.object_id = "uptime",
@@ -146,6 +191,8 @@ typedef struct ha_integration_state {
 	bool connected;
 	bool command_subscribed;
 	bool discovery_published;
+	/* Is the verified transport snapshot of this session applied by init()? */
+	bool verified_applied;
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
 	int32_t last_error;
@@ -156,6 +203,9 @@ typedef struct ha_integration_state {
 	char credential[HQ_INTEGRATION_CREDENTIAL_MAX_LEN + 1u];
 	char device_name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	char site_id[HQ_INTEGRATION_SITE_MAX_LEN + 1u];
+	char ca_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
+	char client_cert_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
+	char client_key_path[HQ_INTEGRATION_CERT_PATH_MAX_LEN + 1u];
 	char state_topic[HA_TOPIC_STATE_MAX_LEN];
 	char availability_topic[HA_TOPIC_STATE_MAX_LEN];
 	char command_filter[HA_TOPIC_COMMAND_MAX_LEN];
@@ -225,6 +275,124 @@ static bool endpoint_is_supported(const char *endpoint)
 	       strncmp(endpoint, "mqtts://", strlen("mqtts://")) == 0;
 }
 
+static bool endpoint_is_tls(const char *endpoint)
+{
+	return strncmp(endpoint, "mqtts://", strlen("mqtts://")) == 0;
+}
+
+/**
+ * Does the configuration carry TLS material at all?
+ *
+ * A CA or a client identity is only meaningful to a TLS endpoint, and an
+ * `mqtts://` endpoint is only usable with a CA (see the "Verified TLS
+ * transport" contract in hq_integration.h), so both directions of the check
+ * below exist to keep the two session kinds apart instead of guessing.
+ */
+static bool tls_material_given(const hq_integration_config_t *config)
+{
+	return !is_blank(config->ca_path) ||
+	       !is_blank(config->client_cert_path) ||
+	       !is_blank(config->client_key_path);
+}
+
+/**
+ * Validate the endpoint/TLS matrix of the configuration.
+ *
+ * Runs before any state is touched, so a rejected combination never leaves a
+ * half-configured transport behind.
+ *
+ * @return true when the combination is usable.
+ */
+static bool transport_config_is_valid(const hq_integration_config_t *config)
+{
+	if (!endpoint_is_tls(config->endpoint)) {
+		/* A plaintext session cannot use a CA or an mTLS identity; a
+		 * caller that passes one has a misconfiguration, not a no-op. */
+		return !tls_material_given(config);
+	}
+
+	/* TLS without a trust anchor would be an unverified session. */
+	if (is_blank(config->ca_path)) {
+		osal_log_error("[ha] 'mqtts://' endpoint without a CA");
+		return false;
+	}
+
+	/* The client identity is all-or-nothing. */
+	if (is_blank(config->client_cert_path) !=
+	    is_blank(config->client_key_path)) {
+		osal_log_error("[ha] half-specified client identity");
+		return false;
+	}
+
+	return true;
+}
+
+/**
+ * Configure the broker session.
+ *
+ * A plaintext endpoint keeps the historical setter sequence. A TLS endpoint
+ * goes through the verified apply, which is what makes the session verified
+ * rather than merely encrypted: it turns TLS on, clears skip-verify, resolves
+ * the CA and the optional client identity from the paths and registers the
+ * configuration-owner validation callback, so every reconnect is re-validated
+ * against this same snapshot instead of rereading the mutable config.
+ *
+ * @return The init result of the transport configuration.
+ */
+static hq_integration_result_t configure_transport(void)
+{
+	mqtt_verified_config_t verified;
+	mqtt_verified_config_status_t status;
+
+	if (!endpoint_is_tls(s_integration.endpoint)) {
+		/* The adapter is not the verified owner of a plaintext session:
+		 * close any snapshot/gate a previous verified apply (this adapter's
+		 * or a product's) left behind, so a stale fail-closed gate cannot
+		 * later block the session's own apply-config path. */
+		mqtt_config_invalidate_verified();
+		mqtt_config_init();
+		mqtt_config_set_string(s_integration.endpoint,
+				       MQTT_CONFIG_VALUE_ADDRESS);
+		mqtt_config_set_string(s_integration.integration_id,
+				       MQTT_CONFIG_VALUE_CLIENT_ID);
+		mqtt_config_set_string(s_integration.integration_id,
+				       MQTT_CONFIG_VALUE_USERNAME);
+		mqtt_config_set_string(s_integration.credential,
+				       MQTT_CONFIG_VALUE_PASSWORD);
+		mqtt_config_set_bool(false, MQTT_CONFIG_VALUE_SSL);
+		return HQ_INTEGRATION_OK;
+	}
+
+	memset(&verified, 0, sizeof(verified));
+	verified.address = s_integration.endpoint;
+	verified.client_id = s_integration.integration_id;
+	verified.username = s_integration.integration_id;
+	verified.password = s_integration.credential;
+	verified.ca_path = s_integration.ca_path;
+	verified.client_cert_path = is_blank(s_integration.client_cert_path) ?
+					    NULL :
+					    s_integration.client_cert_path;
+	verified.client_key_path = is_blank(s_integration.client_key_path) ?
+					   NULL :
+					   s_integration.client_key_path;
+
+	status = mqtt_config_apply_verified(&verified);
+	if (status == MQTT_VERIFIED_CONFIG_OK) {
+		s_integration.verified_applied = true;
+		return HQ_INTEGRATION_OK;
+	}
+
+	/* A rejected snapshot is a configuration error (bad path, unreadable
+	 * material); a failure after the values were accepted is the transport
+	 * refusing the apply. Neither leaves a verified session behind. */
+	osal_log_error("[ha] verified transport apply rejected (status=%d)",
+		       (int)status);
+	if (status == MQTT_VERIFIED_CONFIG_APPLY_ERROR) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+	return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Discovery and availability                                                */
 /* ------------------------------------------------------------------------- */
@@ -289,6 +457,45 @@ static void publish_availability(const char *message)
 				HA_PUBLISH_QOS)) {
 		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
 	}
+}
+
+/**
+ * Register the broker last will of the device availability topic.
+ *
+ * The will is a CONNECT property, so it is registered before the transport
+ * starts the session; the platform keeps the registration across connects, so
+ * every reconnect of this device carries it. It is the unclean half of the
+ * availability contract: the broker publishes `offline` (retained, at the QoS of
+ * every other availability publication) when the session ends without an MQTT
+ * DISCONNECT, which a power cut, a panic or an RF loss never sends.
+ *
+ * A clean shutdown still publishes `offline` itself, because the DISCONNECT the
+ * transport sends suppresses the will (see hq_integration_deinit()).
+ *
+ * @return true when the platform accepted the will.
+ */
+static bool register_availability_will(void)
+{
+	mqtt_will_t will;
+
+	if (s_integration.availability_topic[0] == '\0') {
+		return false;
+	}
+
+	memset(&will, 0, sizeof(will));
+	will.topic = s_integration.availability_topic;
+	will.payload = HA_AVAILABILITY_OFFLINE;
+	will.qos = HA_PUBLISH_QOS;
+	will.retain = true;
+
+	if (!mqtt_app_set_will(&will)) {
+		osal_log_warning("[ha] availability last will rejected");
+		return false;
+	}
+
+	osal_log_info("[ha] availability last will %s -> %s", will.topic,
+		      will.payload);
+	return true;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -365,8 +572,12 @@ static bool copy_payload(const char *message, size_t message_len, char *buffer,
  *
  * The contract of hq_integration_command_t promises a JSON object. Home
  * Assistant publishes whatever the entity command template produced, which is
- * a JSON object for the platform entity set; a product that maps a raw payload
- * ("ON", "42") still gets an object: {"payload": <raw string>}.
+ * a JSON object for the platform entity set - `{"brightness": 42}` for
+ * `set_brightness`, and either its own raw `ON`/`OFF` on the `set_light`
+ * command topic or a `{"on": true}` object from a client that publishes the
+ * document directly. A payload that is not an object is therefore delivered
+ * wrapped as {"payload": <raw string>}, which is how the light switch's
+ * `ON`/`OFF` reaches the handler.
  *
  * @return The JSON document to hand to the handler; @p owned is set to true
  *         when the caller must release it with cJSON_free().
@@ -549,6 +760,7 @@ hq_integration_result_t
 hq_integration_init(const hq_integration_config_t *config)
 {
 	mqtt_connection_policy_t policy;
+	hq_integration_result_t transport;
 
 	if (config == NULL || is_blank(config->endpoint) ||
 	    is_blank(config->integration_id)) {
@@ -562,6 +774,10 @@ hq_integration_init(const hq_integration_config_t *config)
 	if (!endpoint_is_supported(config->endpoint)) {
 		osal_log_error("[ha] unsupported endpoint '%s'",
 			       config->endpoint);
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (!transport_config_is_valid(config)) {
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
@@ -582,7 +798,15 @@ hq_integration_init(const hq_integration_config_t *config)
 				 config->integration_id :
 				 config->device_name) ||
 	    !copy_string(s_integration.site_id, sizeof(s_integration.site_id),
-			 config->site_id)) {
+			 config->site_id) ||
+	    !copy_string(s_integration.ca_path, sizeof(s_integration.ca_path),
+			 config->ca_path) ||
+	    !copy_string(s_integration.client_cert_path,
+			 sizeof(s_integration.client_cert_path),
+			 config->client_cert_path) ||
+	    !copy_string(s_integration.client_key_path,
+			 sizeof(s_integration.client_key_path),
+			 config->client_key_path)) {
 		reset_state();
 		bind_discovery_description();
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
@@ -606,19 +830,15 @@ hq_integration_init(const hq_integration_config_t *config)
 	}
 
 	/* Broker session: the integration id is both the MQTT client id and the
-	 * user name (hq_integration.h), the credential is the password. */
-	mqtt_config_init();
-	mqtt_config_set_string(s_integration.endpoint,
-			       MQTT_CONFIG_VALUE_ADDRESS);
-	mqtt_config_set_string(s_integration.integration_id,
-			       MQTT_CONFIG_VALUE_CLIENT_ID);
-	mqtt_config_set_string(s_integration.integration_id,
-			       MQTT_CONFIG_VALUE_USERNAME);
-	mqtt_config_set_string(s_integration.credential,
-			       MQTT_CONFIG_VALUE_PASSWORD);
-	mqtt_config_set_bool(strncmp(s_integration.endpoint, "mqtts://",
-				     strlen("mqtts://")) == 0,
-			     MQTT_CONFIG_VALUE_SSL);
+	 * user name (hq_integration.h), the credential is the password. A TLS
+	 * endpoint goes through the verified apply, which keeps verification on
+	 * and registers the reconnect gate; see configure_transport(). */
+	transport = configure_transport();
+	if (transport != HQ_INTEGRATION_OK) {
+		reset_state();
+		bind_discovery_description();
+		return transport;
+	}
 
 	memset(&policy, 0, sizeof(policy));
 	policy.keepalive_sec = config->keepalive_sec != 0u ?
@@ -635,8 +855,14 @@ hq_integration_init(const hq_integration_config_t *config)
 	mqtt_app_set_connect_failure_callback(
 		ha_integration_on_connect_failure);
 
+	/* The availability will belongs to the session this init is about to
+	 * start, so it is registered before mqtt_app_init() (a CONNECT property,
+	 * see register_availability_will()). */
 	s_integration.initialized = true;
 	s_integration.last_error = 0;
+	if (!register_availability_will()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	}
 
 	/* The transport may report the connection synchronously (a mock or an
 	 * already open session), so the state is initialized before the start. */
@@ -655,13 +881,29 @@ hq_integration_init(const hq_integration_config_t *config)
 void hq_integration_deinit(void)
 {
 	if (s_integration.initialized && s_integration.mqtt_started) {
+		/* The clean half of the availability contract: the DISCONNECT the
+		 * transport sends suppresses the will, so the shutdown reports
+		 * `offline` itself. */
 		publish_availability(HA_AVAILABILITY_OFFLINE);
 		/* Give the transport its bounded flush window; see
 		 * HA_OFFLINE_FLUSH_MS. */
 		if (s_integration.connected) {
 			(void)osal_task_delay_ms(HA_OFFLINE_FLUSH_MS);
 		}
+		/* The will is consumer-owned state that survives mqtt_app_deinit(),
+		 * so it is cleared here: a later session (another image, or a second
+		 * consumer of the same client) must not inherit this availability
+		 * topic, which would report a foreign device offline. */
+		(void)mqtt_app_set_will(NULL);
 		mqtt_app_deinit();
+	}
+
+	/* The verified snapshot (and its reconnect gate) is the transport state
+	 * this session installed, so it is released with the session: a later
+	 * init() applies its own configuration instead of inheriting a snapshot
+	 * of a device that is no longer running. */
+	if (s_integration.verified_applied) {
+		mqtt_config_invalidate_verified();
 	}
 
 	reset_state();

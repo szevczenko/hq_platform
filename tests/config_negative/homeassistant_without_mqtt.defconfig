@@ -1,0 +1,14 @@
+# The Home Assistant integration speaks MQTT discovery: without the MQTT
+# client there is no session to publish the discovery documents, the state and
+# the availability on, so HQ_INTEGRATION_HOMEASSISTANT depends on HQ_MQTT
+# (src/integrations/hq_homeassistant/Kconfig, HQ_HOMEASSISTANT). The existing
+# integration_without_mqtt.defconfig covers the ThingsBoard option; this case
+# covers the Home Assistant option of the same choice, so both implementations
+# of hq_integration.h are proven to be rejected without their transport.
+#
+# expect: CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y
+# expect: CONFIG_HQ_MQTT=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_MQTT is not set
+CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y

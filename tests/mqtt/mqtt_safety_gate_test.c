@@ -19,7 +19,16 @@
  *      use) while allowing compliant updates to reconnect;
  *   4. the gate fails closed: without a registered validation callback the
  *      generic apply-config path refuses to reconnect, so an unvalidated
- *      mutated configuration can never reach the transport.
+ *      mutated configuration can never reach the transport;
+ *   5. broker last will: the will registered through mqtt_app_set_will() is
+ *      carried in the CONNECT packet the broker receives (the in-process
+ *      broker decodes the CONNECT variable header itself, because the
+ *      vendored struct mg_mqtt_message exposes no will fields), a session
+ *      without a registered will sends no will at all, and a clean
+ *      mqtt_app_deinit() ends the session with an MQTT DISCONNECT so the
+ *      broker never publishes the will.  The broker double models the
+ *      broker-side rule ("publish the will when the network connection
+ *      closes without a DISCONNECT"), so the unclean case is asserted too.
  */
 
 #include <pthread.h>
@@ -86,6 +95,149 @@ static bool s_broker_stop;
 static bool s_broker_close_requested;
 static pthread_t s_broker_thread;
 static osal_bin_sem_id_t s_broker_ready;
+
+/* ------------------------------------------------------------------------- */
+/* Broker-side will model                                                     */
+/* ------------------------------------------------------------------------- */
+/*
+ * The vendored `struct mg_mqtt_message` exposes no will fields, so the broker
+ * double decodes the CONNECT variable header itself and then applies the
+ * broker rule the MQTT spec defines: the will is published when the network
+ * connection ends WITHOUT an MQTT DISCONNECT, and dropped silently when the
+ * client disconnects cleanly.
+ */
+
+#define BROKER_WILL_FIELD_MAX_LEN 512U
+
+typedef struct {
+	bool present;
+	char topic[BROKER_WILL_FIELD_MAX_LEN];
+	char payload[BROKER_WILL_FIELD_MAX_LEN];
+	int qos;
+	bool retain;
+} broker_will_fields_t;
+
+typedef struct {
+	bool present;
+	int qos;
+	bool retain;
+	char topic[BROKER_WILL_FIELD_MAX_LEN];
+	char payload[BROKER_WILL_FIELD_MAX_LEN];
+} broker_will_publication_t;
+
+static broker_will_fields_t s_connect_will; /* will of the last CONNECT */
+static int s_connect_count; /* CONNECT packets seen by the broker */
+static broker_will_publication_t s_will_published; /* published will, if any */
+static int s_will_publications; /* how many times a will was published */
+static bool s_clean_disconnect_seen; /* last session ended with DISCONNECT */
+
+/* ------------------------------------------------------------------------- */
+/* Minimal MQTT CONNECT decoder (the part the vendored parser does not cover) */
+/* ------------------------------------------------------------------------- */
+
+static size_t broker_read_u16(const uint8_t *p)
+{
+	return ((size_t)p[0] << 8) | (size_t)p[1];
+}
+
+/* Reads an MQTT binary field (2-byte length prefix) into `out`.  Returns the
+ * number of bytes consumed, or 0 on a malformed/oversized field. */
+static size_t broker_read_field(const uint8_t *p, size_t avail, char *out,
+				size_t out_size)
+{
+	size_t len;
+
+	if (avail < 2)
+		return 0;
+	len = broker_read_u16(p);
+	if (avail < 2 + len || len >= out_size)
+		return 0;
+	memcpy(out, p + 2, len);
+	out[len] = '\0';
+	return 2 + len;
+}
+
+/* Skips an MQTT binary field without copying it. */
+static size_t broker_skip_field(const uint8_t *p, size_t avail)
+{
+	size_t len;
+
+	if (avail < 2)
+		return 0;
+	len = broker_read_u16(p);
+	if (avail < 2 + len)
+		return 0;
+	return 2 + len;
+}
+
+/* Decodes the will out of a CONNECT packet (fixed header included).  Returns
+ * false when the packet is not a well-formed MQTT 3.1.1/5 CONNECT. */
+static bool broker_decode_connect(const uint8_t *pkt, size_t len,
+				  broker_will_fields_t *will)
+{
+	const uint8_t *p;
+	const uint8_t *end;
+	uint8_t flags;
+	size_t off;
+	size_t n;
+
+	memset(will, 0, sizeof(*will));
+
+	if (len < 2 || (pkt[0] >> 4) != MQTT_CMD_CONNECT)
+		return false;
+
+	/* Remaining-length varint (up to 4 bytes). */
+	off = 1;
+	do {
+		if (off >= len || off > 4)
+			return false;
+	} while (pkt[off++] & 0x80);
+	if (off > len)
+		return false;
+
+	p = pkt + off;
+	end = pkt + len;
+	if ((size_t)(end - p) < 10)
+		return false;
+
+	/* Protocol name, level, connect flags, keepalive. */
+	n = broker_skip_field(p, (size_t)(end - p));
+	if (n == 0)
+		return false;
+	p += n;
+	if ((size_t)(end - p) < 4)
+		return false;
+	p += 1; /* protocol level */
+	flags = *p++;
+	p += 2; /* keepalive */
+
+	/* Client identifier. */
+	n = broker_skip_field(p, (size_t)(end - p));
+	if (n == 0)
+		return false;
+	p += n;
+
+	if ((flags & 0x04) == 0) /* no will flag: nothing else to read */
+		return true;
+
+	if ((size_t)(end - p) < 2)
+		return false;
+	will->present = true;
+	will->qos = (int)((flags >> 3) & 0x03);
+	will->retain = (flags & 0x20) != 0;
+
+	n = broker_read_field(p, (size_t)(end - p), will->topic,
+			      sizeof(will->topic));
+	if (n == 0)
+		return false;
+	p += n;
+	n = broker_read_field(p, (size_t)(end - p), will->payload,
+			      sizeof(will->payload));
+	if (n == 0)
+		return false;
+
+	return true;
+}
 
 /* ------------------------------------------------------------------------- */
 /* Observer callbacks (all run on the Mongoose poll thread)                   */
@@ -168,16 +320,48 @@ static void broker_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
 	case MG_EV_ACCEPT:
 		s_broker_connects++;
 		s_broker_client = nc;
+		s_clean_disconnect_seen = false;
+		memset(&s_connect_will, 0, sizeof(s_connect_will));
 		break;
 
 	case MG_EV_MQTT_CMD: {
 		struct mg_mqtt_message *mm = (struct mg_mqtt_message *)ev_data;
 		if (mm->cmd == MQTT_CMD_CONNECT) {
+			if (broker_decode_connect((const uint8_t *)mm->dgram.buf,
+						  mm->dgram.len,
+						  &s_connect_will))
+				s_connect_count++;
 			/* MQTT 3.1.1 CONNACK: session present 0, return code 0 */
 			(void)mg_send(nc, "\x20\x02\x00\x00", 4);
+		} else if (mm->cmd == MQTT_CMD_DISCONNECT) {
+			/* Clean shutdown: the session ends with a DISCONNECT and the
+			 * broker must not publish the will. */
+			s_clean_disconnect_seen = true;
 		}
 		break;
 	}
+
+	case MG_EV_CLOSE:
+		if (nc == s_broker_client) {
+			s_broker_client = NULL;
+			if (!s_clean_disconnect_seen &&
+			    s_connect_will.present) {
+				/* Broker rule (MQTT 3.1.1, 3.1.2.5): a connection that
+				 * ends without a DISCONNECT publishes the will. */
+				s_will_published.present = true;
+				s_will_published.qos = s_connect_will.qos;
+				s_will_published.retain =
+					s_connect_will.retain;
+				strncpy(s_will_published.topic,
+					s_connect_will.topic,
+					sizeof(s_will_published.topic) - 1);
+				strncpy(s_will_published.payload,
+					s_connect_will.payload,
+					sizeof(s_will_published.payload) - 1);
+				s_will_publications++;
+			}
+		}
+		break;
 
 	default:
 		break;
@@ -204,8 +388,10 @@ static void *broker_thread_fn(void *arg)
 
 	while (!s_broker_stop) {
 		if (s_broker_close_requested && s_broker_client != NULL) {
+			/* Drop the session without a DISCONNECT: s_broker_client stays
+			 * set so broker_ev_handler() still recognises the MG_EV_CLOSE
+			 * that publishes the will. */
 			s_broker_client->is_closing = 1;
-			s_broker_client = NULL;
 			s_broker_close_requested = false;
 		}
 		mg_mgr_poll(&s_broker_mgr, 20);
@@ -224,6 +410,11 @@ static bool broker_start(void)
 	s_broker_stop = false;
 	s_broker_close_requested = false;
 	s_broker_port = 0;
+	s_connect_count = 0;
+	s_will_publications = 0;
+	s_clean_disconnect_seen = false;
+	memset(&s_connect_will, 0, sizeof(s_connect_will));
+	memset(&s_will_published, 0, sizeof(s_will_published));
 
 	if (osal_bin_sem_create(&s_broker_ready, "broker_ready",
 				OSAL_SEM_EMPTY) != OSAL_SUCCESS)
@@ -350,6 +541,10 @@ void setUp(void)
 	s_last_snapshot_valid = false;
 	s_policy_reject_all = false;
 	s_policy_verified_tls = false;
+
+	/* The will registration is consumer ownership state that survives
+	 * mqtt_app_deinit() by design, so each case starts from a cleared will. */
+	(void)mqtt_app_set_will(NULL);
 
 	if (!test_fs_setup()) {
 		TEST_FAIL_MESSAGE("safety gate test filesystem setup failed");
@@ -665,12 +860,272 @@ static void test_apply_config_fails_closed_without_validator(void)
 				      "no transport-level connect attempt");
 }
 
+/* ------------------------------------------------------------------------- */
+/* Broker last will                                                           */
+/* ------------------------------------------------------------------------- */
+
+#define WILL_TOPIC "hq/v1/test-site/test-device/availability"
+/* Window in which a will of the session that just closed must stay silent. */
+#define WILL_QUIET_WINDOW_MS 1000U
+#define WILL_PAYLOAD "offline"
+
+/* Waits until the broker decoded the Nth CONNECT packet. */
+static bool wait_for_broker_connects(int expected)
+{
+	uint32_t waited = 0;
+
+	while (waited < TEST_WAIT_TOTAL_MS) {
+		if (s_connect_count >= expected)
+			return true;
+		(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
+		waited += TEST_WAIT_STEP_MS;
+	}
+	return false;
+}
+
+/* Waits until the broker double published (or definitively skipped) a will,
+ * plus a short grace period so an unexpected late publication is visible. */
+static void wait_for_will_publication_window(void)
+{
+	uint32_t waited = 0;
+
+	while (waited < TEST_WAIT_TOTAL_MS && s_will_publications == 0) {
+		(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
+		waited += TEST_WAIT_STEP_MS;
+	}
+	(void)osal_task_delay_ms(500U);
+}
+
+/* Waits out the window in which a will would have been published.  The broker
+ * double is in-process, so a will of the session that just closed has already
+ * been handed over long before this window elapses; it only proves silence. */
+static void wait_for_quiet_will_window(void)
+{
+	(void)osal_task_delay_ms(WILL_QUIET_WINDOW_MS);
+}
+
+static void test_will_is_registered_on_connect(void)
+{
+	mqtt_will_t will = {
+		.topic = WILL_TOPIC,
+		.payload = WILL_PAYLOAD,
+		.qos = 1,
+		.retain = true,
+	};
+
+	configure_broker_address();
+	reset_observer_registry();
+
+	/* Registration before mqtt_app_init() is the documented integration
+	 * order: the will is a CONNECT property. */
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_set_will(&will),
+				 "will accepted before mqtt_app_init()");
+
+	mqtt_app_init();
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_connected(true),
+				 "MQTT connected to in-process broker");
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_broker_connects(1),
+				 "broker decoded the CONNECT packet");
+
+	/* The CONNECT the broker received carries exactly the registered will. */
+	TEST_ASSERT_TRUE_MESSAGE(s_connect_will.present,
+				 "CONNECT carries the will flag");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE(WILL_TOPIC, s_connect_will.topic,
+					 "will topic on the wire");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE(WILL_PAYLOAD, s_connect_will.payload,
+					 "will payload on the wire");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(1, s_connect_will.qos,
+				      "will QoS on the wire");
+	TEST_ASSERT_TRUE_MESSAGE(s_connect_will.retain,
+				 "will retain flag on the wire");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(0, s_will_publications,
+				      "a live session has not published the will");
+
+	/* A clean shutdown sends a DISCONNECT, so the broker drops the will. */
+	mqtt_app_deinit();
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_is_connected(),
+				  "disconnected after clean deinit");
+	wait_for_quiet_will_window();
+	TEST_ASSERT_TRUE_MESSAGE(s_clean_disconnect_seen,
+				 "broker saw the MQTT DISCONNECT");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(0, s_will_publications,
+				      "clean deinit must not publish the will");
+}
+
+static void test_no_will_when_unset(void)
+{
+	configure_broker_address();
+	reset_observer_registry();
+
+	/* No mqtt_app_set_will() call at all: the CONNECT must not carry a will. */
+	mqtt_app_init();
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_connected(true),
+				 "MQTT connected to in-process broker");
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_broker_connects(1),
+				 "broker decoded the CONNECT packet");
+
+	TEST_ASSERT_FALSE_MESSAGE(s_connect_will.present,
+				  "no will flag in a CONNECT without a will");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE("", s_connect_will.topic,
+					 "no will topic on the wire");
+
+	mqtt_app_deinit();
+	wait_for_quiet_will_window();
+	TEST_ASSERT_EQUAL_INT_MESSAGE(0, s_will_publications,
+				      "no will to publish without a registered one");
+}
+
+static void test_cleared_will_is_not_registered(void)
+{
+	mqtt_will_t will = {
+		.topic = WILL_TOPIC,
+		.payload = WILL_PAYLOAD,
+		.qos = 0,
+		.retain = false,
+	};
+
+	configure_broker_address();
+	reset_observer_registry();
+
+	/* Register, then clear: a later owner must never inherit the will. */
+	TEST_ASSERT_TRUE(mqtt_app_set_will(&will));
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_set_will(NULL),
+				 "will cleared before the connect");
+
+	mqtt_app_init();
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_connected(true),
+				 "MQTT connected to in-process broker");
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_broker_connects(1),
+				 "broker decoded the CONNECT packet");
+	TEST_ASSERT_FALSE_MESSAGE(s_connect_will.present,
+				  "a cleared will is not registered");
+
+	mqtt_app_deinit();
+	wait_for_quiet_will_window();
+	TEST_ASSERT_EQUAL_INT_MESSAGE(0, s_will_publications,
+				      "a cleared will is never published");
+}
+
+static void test_will_published_on_unclean_termination(void)
+{
+	mqtt_will_t will = {
+		.topic = WILL_TOPIC,
+		.payload = WILL_PAYLOAD,
+		.qos = 1,
+		.retain = true,
+	};
+
+	configure_broker_address();
+	reset_observer_registry();
+
+	TEST_ASSERT_TRUE(mqtt_app_set_will(&will));
+
+	mqtt_app_init();
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_connected(true),
+				 "MQTT connected to in-process broker");
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_broker_connects(1),
+				 "broker decoded the CONNECT packet");
+	TEST_ASSERT_TRUE(s_connect_will.present);
+
+	/* The broker double drops the TCP session without a DISCONNECT, which is
+	 * the unclean loss the will exists for. */
+	s_broker_close_requested = true;
+	wait_for_will_publication_window();
+
+	TEST_ASSERT_FALSE_MESSAGE(s_clean_disconnect_seen,
+				  "no MQTT DISCONNECT before the drop");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(1, s_will_publications,
+				      "broker published the will exactly once");
+	TEST_ASSERT_TRUE_MESSAGE(s_will_published.present,
+				 "published will recorded");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE(WILL_TOPIC, s_will_published.topic,
+					 "published will topic");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE(WILL_PAYLOAD, s_will_published.payload,
+					 "published will payload");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(1, s_will_published.qos,
+				      "published will QoS");
+	TEST_ASSERT_TRUE_MESSAGE(s_will_published.retain,
+				 "published will retain flag");
+}
+
+static void test_will_setter_rejects_invalid_descriptions(void)
+{
+	static char long_topic[MQTT_APP_WILL_TOPIC_MAX_LEN + 2u];
+	static char long_payload[MQTT_APP_WILL_PAYLOAD_MAX_LEN + 2u];
+	mqtt_will_t will = {
+		.topic = WILL_TOPIC,
+		.payload = WILL_PAYLOAD,
+		.qos = 1,
+		.retain = true,
+	};
+	mqtt_will_t bad;
+
+	/* No filesystem, no broker and no mqtt_app_init() are needed: the setter
+	 * is a configuration-owner API that is legal before initialization. */
+
+	memset(long_topic, 'a', sizeof(long_topic) - 1);
+	long_topic[sizeof(long_topic) - 1] = '\0';
+	memset(long_payload, 'b', sizeof(long_payload) - 1);
+	long_payload[sizeof(long_payload) - 1] = '\0';
+
+	TEST_ASSERT_TRUE(mqtt_app_set_will(&will));
+
+	/* NULL clears; an empty or missing topic is refused. */
+	bad = will;
+	bad.topic = NULL;
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_set_will(&bad),
+				  "NULL topic rejected");
+	bad.topic = "";
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_set_will(&bad), "empty topic rejected");
+
+	/* Oversized topic/payload are rejected at the documented bounds. */
+	bad = will;
+	bad.topic = long_topic;
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_set_will(&bad),
+				  "oversized topic rejected");
+	bad = will;
+	bad.payload = long_payload;
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_set_will(&bad),
+				  "oversized payload rejected");
+
+	/* QoS is bounded like mqtt_app_post_data(). */
+	bad = will;
+	bad.qos = 2;
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_set_will(&bad), "QoS 2 rejected");
+	bad.qos = -1;
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_set_will(&bad), "negative QoS rejected");
+
+	/* Bounds themselves are accepted (inclusive limits). */
+	long_topic[MQTT_APP_WILL_TOPIC_MAX_LEN] = '\0';
+	long_payload[MQTT_APP_WILL_PAYLOAD_MAX_LEN] = '\0';
+	bad = will;
+	bad.topic = long_topic;
+	bad.payload = long_payload;
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_set_will(&bad),
+				 "will at the exact bounds accepted");
+
+	/* An empty payload is legal (and with retain sets it deletes a retained
+	 * message); re-registering the same description is idempotent. */
+	bad = will;
+	bad.payload = "";
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_set_will(&bad),
+				 "empty payload accepted");
+	TEST_ASSERT_TRUE(mqtt_app_set_will(&bad));
+
+	TEST_ASSERT_TRUE(mqtt_app_set_will(NULL));
+}
+
 static void mqtt_safety_gate_tests_run(void)
 {
 	RUN_TEST(test_observer_fan_out);
 	RUN_TEST(test_rejected_config_update_does_not_reconnect);
 	RUN_TEST(test_gate_blocks_unverified_mutations);
 	RUN_TEST(test_apply_config_fails_closed_without_validator);
+	RUN_TEST(test_will_is_registered_on_connect);
+	RUN_TEST(test_no_will_when_unset);
+	RUN_TEST(test_cleared_will_is_not_registered);
+	RUN_TEST(test_will_published_on_unclean_termination);
+	RUN_TEST(test_will_setter_rejects_invalid_descriptions);
 }
 
 int main(void)

@@ -28,6 +28,12 @@ mqtt_connection_policy_t mock_connection_policy = {
 int mock_suback_count = 0;
 int mock_puback_count = 0;
 int mock_subscription_replay_count = 0;
+mock_will_record_t mock_will;
+int mock_will_set_count = 0;
+int mock_will_clear_count = 0;
+mock_will_record_t mock_will_at_init;
+mock_verified_record_t mock_verified;
+mqtt_config_validation_callback_t mock_config_validator = NULL;
 
 static mqtt_connect_callback_t s_connect_cb = NULL;
 static mqtt_disconnect_callback_t s_disconnect_cb = NULL;
@@ -141,6 +147,12 @@ void mqtt_app_mock_reset(void)
     s_has_connected_once = false;
     s_config_initialized = false;
     s_verified_config_current = false;
+    mock_will_set_count = 0;
+    mock_will_clear_count = 0;
+    memset(&mock_will, 0, sizeof(mock_will));
+    memset(&mock_will_at_init, 0, sizeof(mock_will_at_init));
+    memset(&mock_verified, 0, sizeof(mock_verified));
+    mock_config_validator = NULL;
     memset(mock_publishes, 0, sizeof(mock_publishes));
     memset(mock_subscribes, 0, sizeof(mock_subscribes));
     memset(s_subscriptions, 0, sizeof(s_subscriptions));
@@ -192,6 +204,10 @@ void mqtt_app_mock_deliver_message(const char *topic, const char *payload,
 
 void mqtt_app_init(void)
 {
+    /* The will is a CONNECT property: record what the session would carry at
+     * connect time, so a test can assert the registration happened before the
+     * first connect (an integration that registers too late is visible). */
+    mock_will_at_init = mock_will;
     mock_connected = true;
     s_has_connected_once = true;
     if (s_connect_cb) {
@@ -299,7 +315,48 @@ void mqtt_app_set_connect_failure_callback(mqtt_connect_failure_callback_t cb)
 void mqtt_app_set_config_validation_callback(
     mqtt_config_validation_callback_t cb)
 {
-    (void)cb;
+    /* The double records the registration so a suite can assert that the
+     * verified apply registered the configuration owner's gate (and that a
+     * plaintext session did not). */
+    mock_config_validator = cb;
+}
+
+bool mqtt_app_set_will(const mqtt_will_t *will)
+{
+    /* Mirrors the contract of the real setter: the strings are copied into
+     * owned buffers, a malformed description is rejected without touching the
+     * registered will, and NULL clears it. */
+    if (will != NULL) {
+        size_t topic_len;
+
+        if (will->topic == NULL) {
+            return false;
+        }
+        topic_len = strlen(will->topic);
+        if (topic_len == 0 || topic_len > MQTT_APP_WILL_TOPIC_MAX_LEN ||
+            (will->payload != NULL &&
+             strlen(will->payload) > MQTT_APP_WILL_PAYLOAD_MAX_LEN) ||
+            (will->qos != 0 && will->qos != 1)) {
+            return false;
+        }
+    }
+
+    memset(&mock_will, 0, sizeof(mock_will));
+    if (will == NULL) {
+        mock_will_clear_count++;
+        return true;
+    }
+
+    strncpy(mock_will.topic, will->topic, sizeof(mock_will.topic) - 1);
+    if (will->payload != NULL) {
+        strncpy(mock_will.payload, will->payload,
+                sizeof(mock_will.payload) - 1);
+    }
+    mock_will.qos = will->qos;
+    mock_will.retain = will->retain;
+    mock_will.active = true;
+    mock_will_set_count++;
+    return true;
 }
 
 void mqtt_app_set_connection_policy(const mqtt_connection_policy_t *policy)
@@ -412,6 +469,13 @@ void mqtt_app_mock_set_replay_subscriptions_on_connect(bool enabled)
 }
 
 /* --- mqtt_config.h mock implementation --- */
+/*
+ * Compiled out when MQTT_APP_MOCK_REAL_CONFIG is defined: the verified
+ * transport suite links the *real* mqtt_config codec (the one that resolves
+ * the certificate paths and keeps the verified snapshot) against this
+ * mqtt_app double, so the two must never define the same symbols.
+ */
+#ifndef MQTT_APP_MOCK_REAL_CONFIG
 
 static char s_cfg_address[256] = {0};
 static char s_cfg_username[128] = {0};
@@ -587,12 +651,102 @@ bool mqtt_config_verified_is_current(void)
     return s_verified_config_current;
 }
 
+/* Status the next verified apply answers with. The default mirrors the real
+ * codec for a well-formed request. */
+static mqtt_verified_config_status_t s_verified_apply_status =
+    MQTT_VERIFIED_CONFIG_OK;
+
+/* Stand-in configuration-owner gate of the double: approved only while the
+ * applied verified snapshot is current, exactly like the real gate. */
+static bool s_validation_gate(const mqtt_config_snapshot_t *candidate)
+{
+    return candidate != NULL && s_verified_config_current;
+}
+
+/* Mirrors the observable contract of the real mqtt_config_apply_verified():
+ * the request is recorded, the values are copied into the double's config so a
+ * test can read them back through the regular getters, and a successful apply
+ * registers the configuration-owner validation gate. */
+mqtt_verified_config_status_t
+mqtt_config_apply_verified(const mqtt_verified_config_t *verified)
+{
+    mock_verified.called = true;
+    mock_verified.apply_count++;
+    mock_verified.status = s_verified_apply_status;
+
+    if (verified == NULL || s_verified_apply_status != MQTT_VERIFIED_CONFIG_OK) {
+        return s_verified_apply_status;
+    }
+
+    /* The real codec refuses anything that is not a TLS endpoint with a CA. */
+    if (verified->address == NULL || verified->client_id == NULL ||
+        strncmp(verified->address, "mqtts://", 8) != 0 ||
+        verified->ca_path == NULL || verified->ca_path[0] == '\0') {
+        mock_verified.status = MQTT_VERIFIED_CONFIG_INVALID;
+        return mock_verified.status;
+    }
+
+    mqtt_config_init();
+
+    snprintf(mock_verified.address, sizeof(mock_verified.address), "%s",
+             verified->address);
+    snprintf(mock_verified.client_id, sizeof(mock_verified.client_id), "%s",
+             verified->client_id);
+    snprintf(mock_verified.username, sizeof(mock_verified.username), "%s",
+             verified->username != NULL ? verified->username : "");
+    snprintf(mock_verified.password, sizeof(mock_verified.password), "%s",
+             verified->password != NULL ? verified->password : "");
+    snprintf(mock_verified.ca_path, sizeof(mock_verified.ca_path), "%s",
+             verified->ca_path);
+    snprintf(mock_verified.client_cert_path,
+             sizeof(mock_verified.client_cert_path), "%s",
+             verified->client_cert_path != NULL ? verified->client_cert_path : "");
+    snprintf(mock_verified.client_key_path,
+             sizeof(mock_verified.client_key_path), "%s",
+             verified->client_key_path != NULL ? verified->client_key_path : "");
+
+    (void)mqtt_config_set_string(mock_verified.address,
+                                 MQTT_CONFIG_VALUE_ADDRESS);
+    (void)mqtt_config_set_string(mock_verified.client_id,
+                                 MQTT_CONFIG_VALUE_CLIENT_ID);
+    (void)mqtt_config_set_string(mock_verified.username,
+                                 MQTT_CONFIG_VALUE_USERNAME);
+    (void)mqtt_config_set_string(mock_verified.password,
+                                 MQTT_CONFIG_VALUE_PASSWORD);
+    (void)mqtt_config_set_bool(true, MQTT_CONFIG_VALUE_SSL);
+    (void)mqtt_config_set_bool(false, MQTT_CONFIG_VALUE_SKIP_VERIFY);
+    (void)mqtt_config_set_cert_source(MQTT_CERT_SOURCE_FILE_PATH,
+                                      mock_verified.ca_path,
+                                      MQTT_CONFIG_VALUE_CERT);
+    if (mock_verified.client_cert_path[0] != '\0') {
+        (void)mqtt_config_set_cert_source(MQTT_CERT_SOURCE_FILE_PATH,
+                                          mock_verified.client_cert_path,
+                                          MQTT_CONFIG_VALUE_CLIENT_CERT);
+        (void)mqtt_config_set_cert_source(MQTT_CERT_SOURCE_FILE_PATH,
+                                          mock_verified.client_key_path,
+                                          MQTT_CONFIG_VALUE_CLIENT_KEY);
+    }
+
+    s_verified_config_current = true;
+    mqtt_app_set_config_validation_callback(s_validation_gate);
+    mock_verified.status = MQTT_VERIFIED_CONFIG_OK;
+    return mock_verified.status;
+}
+
 void mqtt_config_invalidate_verified(void)
 {
     s_verified_config_current = false;
+    mqtt_app_set_config_validation_callback(NULL);
 }
 
 void mqtt_app_mock_set_verified_config(bool current)
 {
     s_verified_config_current = current;
 }
+
+void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t status)
+{
+    s_verified_apply_status = status;
+}
+
+#endif /* !MQTT_APP_MOCK_REAL_CONFIG */

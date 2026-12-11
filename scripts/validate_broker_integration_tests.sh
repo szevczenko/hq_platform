@@ -2,11 +2,47 @@
 #
 # Validate broker-dependent integration test executables
 #
-# Builds the POSIX test tree and runs the three broker integration tests with
+# Builds the POSIX test tree and runs the broker integration tests with
 # their documented harnesses:
 #
 #   * mqtt_functional_tests         local TLS broker on 127.0.0.1:8883
 #                                   (certificates from the repo `cert/` dir)
+#   * mqtt_will_broker_tests        plaintext Mosquitto on 127.0.0.1:1887;
+#                                   asserts the broker last will: a clean
+#                                   mqtt_app_deinit() does not publish it,
+#                                   an unclean client termination does
+#   * hq_homeassistant_will_broker_tests
+#                                   plaintext Mosquitto on 127.0.0.1:1888;
+#                                   asserts the Home Assistant availability
+#                                   will: an uncleanly killed adapter session
+#                                   makes the broker report `offline` on the
+#                                   availability topic (retained), while a
+#                                   clean hq_integration_deinit() publishes
+#                                   `offline` itself
+#   * hq_homeassistant_broker_tests
+#                                   plaintext Mosquitto on 127.0.0.1:1889;
+#                                   asserts the dimmable light of the platform
+#                                   entity set end to end: the discovery
+#                                   documents of all entities, the on/off and
+#                                   brightness command flow with the answers on
+#                                   .../cmd/<name>/res, and the rejection of an
+#                                   out-of-bounds brightness
+#   * hq_homeassistant_mtls_broker_tests
+#                                   mutual-TLS Mosquitto on 127.0.0.1:8890
+#                                   plus a hostname-mismatch endpoint on
+#                                   127.0.0.1:8891 (TASK-034): the adapter
+#                                   connects with mTLS through the verified
+#                                   transport (TASK-033), the discovery/
+#                                   state/availability publications are
+#                                   asserted on the wire, the availability
+#                                   will (TASK-030) is observed on an unclean
+#                                   kill, and the negative cases (unknown
+#                                   client CA, hostname mismatch, plaintext
+#                                   against the TLS port) prove verification
+#                                   is never bypassed; certificates from
+#                                   scripts/generate_mqtt_test_certs.sh plus
+#                                   the harness-generated negative material
+#                                   under the gitignored build/ha_mtls_certs/
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -148,16 +184,19 @@ cmake -B "$BUILD_DIR" \
 cmake --build "$BUILD_DIR" > "$BUILD_DIR/build_529.log" 2>&1
 
 FUNC_BIN="$TESTS_DIR/mqtt_functional_tests"
+WILL_BIN="$TESTS_DIR/mqtt_will_broker_tests"
+HA_WILL_BIN="$TESTS_DIR/hq_homeassistant_will_broker_tests"
+HA_BROKER_BIN="$TESTS_DIR/hq_homeassistant_broker_tests"
 RECON_BIN="$TESTS_DIR/tb_reconnect_integration_tests"
 TLS_BIN="$TESTS_DIR/tb_tls_integration_tests"
 
-if [ ! -x "$FUNC_BIN" ] || [ ! -x "$RECON_BIN" ] || [ ! -x "$TLS_BIN" ]; then
-    bad "build did not produce all three integration executables"
+if [ ! -x "$FUNC_BIN" ] || [ ! -x "$WILL_BIN" ] || [ ! -x "$RECON_BIN" ] || [ ! -x "$TLS_BIN" ]; then
+    bad "build did not produce all four integration executables"
     printf '\n== VALIDATION SUMMARY: %d passed, %d failed, %d skipped ==\n' \
         "$pass" "$fail" "$skipped"
     exit 1
 fi
-ok "build produced all three integration executables"
+ok "build produced all four integration executables"
 
 # -----------------------------------------------------------------------------
 # Infrastructure availability flags.
@@ -211,6 +250,322 @@ EOF
             validate_unity_result "mqtt_functional_tests" "$FUNC_BIN" "$rc" "$log" 1
         fi
         docker rm -f "$FUNC_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1b) mqtt_will_broker_tests — broker last will on a plaintext broker.
+#
+# The will is a broker-session property, so the assertion is the real one: a
+# clean mqtt_app_deinit() (MQTT DISCONNECT) must not publish the will, an
+# unclean client termination must.  A plaintext listener keeps the suite
+# independent of the generated certificate set; the mTLS case is TASK-034.
+# The binary exits 77 when no broker answers, which is reported as NOT RUN and
+# never counted as a pass.
+# -----------------------------------------------------------------------------
+note "mqtt_will_broker_tests — broker last will on 127.0.0.1:1887"
+WILL_BROKER="hq_t529_mqtt_will"
+if [ ! -x "$WILL_BIN" ]; then
+    skip "executable missing: $WILL_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1887 not started"
+else
+    WWORKDIR="$BUILD_DIR/t529_will"
+    mkdir -p "$WWORKDIR"
+    cat > "$WWORKDIR/mosquitto.conf" <<EOF
+listener 1887 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$WILL_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$WILL_BROKER" \
+        -p 1887:1887 \
+        -v "$WWORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" >/dev/null 2>&1; then
+        skip "broker container failed to start; mqtt_will_broker_tests not run"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$WILL_BROKER"; then
+            skip "broker did not stay up; mqtt_will_broker_tests not run"
+        else
+            wlog="$BUILD_DIR/mqtt.will.log"
+            (cd "$PROJECT_DIR" && HQ_WILL_BROKER_URL="mqtt://127.0.0.1:1887" \
+                timeout 120 "$WILL_BIN") > "$wlog" 2>&1
+            wrc=$?
+            if [ "$wrc" -eq 77 ]; then
+                skip "mqtt_will_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "mqtt_will_broker_tests" "$WILL_BIN" \
+                    "$wrc" "$wlog" 2
+            fi
+        fi
+        docker rm -f "$WILL_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1c) hq_homeassistant_will_broker_tests — Home Assistant availability will.
+#
+# The same broker-session property, asserted one layer up: the adapter registers
+# the will for the availability topic of the device, so killing its session
+# uncleanly must make the broker publish `offline` there, while a clean
+# hq_integration_deinit() publishes `offline` itself (a DISCONNECT suppresses the
+# will).  Its own plaintext listener keeps the suite independent of the
+# generated certificate set; the mTLS case is TASK-034.  The binary exits 77 when
+# no broker answers, which is reported as NOT RUN and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_homeassistant_will_broker_tests — availability will on 127.0.0.1:1888"
+HA_WILL_BROKER="hq_t530_ha_will"
+if [ ! -x "$HA_WILL_BIN" ]; then
+    skip "executable missing: $HA_WILL_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1888 not started"
+else
+    HAW_WORKDIR="$BUILD_DIR/t530_ha_will"
+    mkdir -p "$HAW_WORKDIR"
+    cat > "$HAW_WORKDIR/mosquitto.conf" <<EOF
+listener 1888 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$HA_WILL_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$HA_WILL_BROKER" \
+        -p 1888:1888 \
+        -v "$HAW_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" >/dev/null 2>&1; then
+        skip "broker container failed to start; hq_homeassistant_will_broker_tests not run"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$HA_WILL_BROKER"; then
+            skip "broker did not stay up; hq_homeassistant_will_broker_tests not run"
+        else
+            hawlog="$BUILD_DIR/ha.will.log"
+            (cd "$PROJECT_DIR" && HQ_HA_WILL_BROKER_URL="mqtt://127.0.0.1:1888" \
+                timeout 180 "$HA_WILL_BIN") > "$hawlog" 2>&1
+            hawrc=$?
+            if [ "$hawrc" -eq 77 ]; then
+                skip "hq_homeassistant_will_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_homeassistant_will_broker_tests" \
+                    "$HA_WILL_BIN" "$hawrc" "$hawlog" 2
+            fi
+        fi
+        docker rm -f "$HA_WILL_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1d) hq_homeassistant_broker_tests — the dimmable light of the entity set.
+#
+# The light entity end to end on the wire: the discovery documents of all three
+# entities, the on/off and brightness commands of the light with their answers
+# on .../cmd/<name>/res, and the rejection of an out-of-bounds brightness.  Its
+# own plaintext listener keeps the suite independent of the generated
+# certificate set; the mTLS case is TASK-034.  The binary exits 77 when no
+# broker answers, which is reported as NOT RUN and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_homeassistant_broker_tests — dimmable light on 127.0.0.1:1889"
+HA_BROKER="hq_t532_ha_light"
+if [ ! -x "$HA_BROKER_BIN" ]; then
+    skip "executable missing: $HA_BROKER_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1889 not started"
+else
+    HAB_WORKDIR="$BUILD_DIR/t532_ha_light"
+    mkdir -p "$HAB_WORKDIR"
+    cat > "$HAB_WORKDIR/mosquitto.conf" <<EOF
+listener 1889 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$HA_BROKER" >/dev/null 2>&1
+    # Keep Docker's own diagnosis: the usual cause is a foreign listener on 1889
+    # (a container left behind by an aborted run, or a local broker), and a bare
+    # "failed to start" would hide that. Docker's last line is only the
+    # "see --help" hint, so the error line is picked out by its prefix.
+    if ! docker run -d --name "$HA_BROKER" \
+        -p 1889:1889 \
+        -v "$HAB_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" > "$BUILD_DIR/t532_ha_light.run.log" 2>&1; then
+        habwhy=$(grep -m1 -E '^docker: Error|Bind for' \
+            "$BUILD_DIR/t532_ha_light.run.log" 2>/dev/null)
+        skip "broker container failed to start, port 1889 taken? ${habwhy:-see $BUILD_DIR/t532_ha_light.run.log}"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$HA_BROKER"; then
+            skip "broker did not stay up; hq_homeassistant_broker_tests not run"
+        else
+            hablog="$BUILD_DIR/ha.light.log"
+            (cd "$PROJECT_DIR" && HQ_HA_LIGHT_BROKER_URL="mqtt://127.0.0.1:1889" \
+                timeout 180 "$HA_BROKER_BIN") > "$hablog" 2>&1
+            habrc=$?
+            if [ "$habrc" -eq 77 ]; then
+                skip "hq_homeassistant_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_homeassistant_broker_tests" \
+                    "$HA_BROKER_BIN" "$habrc" "$hablog" 3
+            fi
+        fi
+        docker rm -f "$HA_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1e) hq_homeassistant_mtls_broker_tests — the HA adapter over mutual TLS
+# (TASK-034).
+#
+# Two Mosquitto containers whose TLS listeners demand a client certificate
+# (require_certificate true, the CA of the generated certificate set):
+#
+#   * 127.0.0.1:8890 — the trusted endpoint.  It serves the server certificate
+#     generated by `bash scripts/generate_mqtt_test_certs.sh`
+#     (cert/server.crt, SAN DNS:localhost,IP:127.0.0.1) and demands the
+#     generated client identity (cert/client.crt).  The adapter connects to it
+#     through the TASK-033 path (mqtts:// + CA + client cert/key), and the
+#     suite asserts the discovery/state/availability publications on the wire
+#     and the TASK-030 will on an unclean kill of the device process.
+#   * 127.0.0.1:8891 — the hostname-mismatch endpoint: a certificate issued
+#     for another name (wronghost.local) by a second CA, for the negative
+#     case that a verified client rejects the handshake.
+#
+# The negative client material (a second CA and a client identity it signed)
+# is generated by the harness into the gitignored build/ha_mtls_certs/
+# directory; no certificate or key is committed and nothing is printed.  The
+# binary exits 77 when no broker or no certificates are available, which is
+# reported as NOT RUN and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_homeassistant_mtls_broker_tests — mTLS brokers on 127.0.0.1:8890 / 8891"
+HA_MTLS_BIN="$TESTS_DIR/hq_homeassistant_mtls_broker_tests"
+HA_MTLS_OK="hq_t534_ha_mtls"
+HA_MTLS_BADHOST="hq_t534_ha_mtls_badhost"
+HA_MTLS_OK_PORT=8890
+HA_MTLS_BADHOST_PORT=8891
+if [ ! -x "$HA_MTLS_BIN" ]; then
+    skip "executable missing: $HA_MTLS_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; mTLS brokers on 8890/8891 not started"
+elif [ "$openssl_ok" -ne 1 ]; then
+    skip "openssl unavailable; the mTLS negative material cannot be generated"
+elif [ ! -f "$PROJECT_DIR/cert/ca.crt" ] || [ ! -f "$PROJECT_DIR/cert/server.crt" ] || \
+     [ ! -f "$PROJECT_DIR/cert/server.key" ] || [ ! -f "$PROJECT_DIR/cert/client.crt" ] || \
+     [ ! -f "$PROJECT_DIR/cert/client.key" ]; then
+    skip "certificates of scripts/generate_mqtt_test_certs.sh missing (cert/{ca,server,client}.{crt,key}) - the mTLS case cannot run"
+else
+    # The gitignored working directory of this case: generated material never
+    # enters the tree.  It lives under the build directory (not cert/tls_it/,
+    # whose flat contents the ThingsBoard TLS harness owns and cleans).
+    HAM_DIR="$BUILD_DIR/ha_mtls_certs"
+    mkdir -p "$HAM_DIR"
+
+    # A second CA and a client identity it signed: the broker of the trusted
+    # endpoint refuses it (it demands an identity signed by its own CA).
+    if [ ! -f "$HAM_DIR/client_untrusted.crt" ]; then
+        openssl genrsa -out "$HAM_DIR/ca_wrong.key" 2048 >/dev/null 2>&1 && \
+        openssl req -x509 -new -nodes -key "$HAM_DIR/ca_wrong.key" -sha256 -days 825 \
+            -subj "/C=PL/ST=Mazowieckie/L=Warsaw/O=HQ Platform/OU=QA/CN=hq-mtls-wrong-ca" \
+            -out "$HAM_DIR/ca_wrong.crt" >/dev/null 2>&1 && \
+        openssl genrsa -out "$HAM_DIR/client_untrusted.key" 2048 >/dev/null 2>&1 && \
+        openssl req -new -key "$HAM_DIR/client_untrusted.key" \
+            -subj "/C=PL/ST=Mazowieckie/L=Warsaw/O=HQ Platform/OU=QA/CN=hq-mtls-untrusted-client" \
+            -out "$HAM_DIR/client_untrusted.csr" >/dev/null 2>&1 && \
+        printf 'extendedKeyUsage=clientAuth\nkeyUsage=digitalSignature,keyEncipherment\n' \
+            > "$HAM_DIR/client_untrusted.ext" && \
+        openssl x509 -req -in "$HAM_DIR/client_untrusted.csr" \
+            -CA "$HAM_DIR/ca_wrong.crt" -CAkey "$HAM_DIR/ca_wrong.key" -CAcreateserial \
+            -out "$HAM_DIR/client_untrusted.crt" -days 825 -sha256 \
+            -extfile "$HAM_DIR/client_untrusted.ext" >/dev/null 2>&1 || \
+            { rm -rf "$HAM_DIR"; skip "mTLS negative material generation failed"; }
+    fi
+
+    # The hostname-mismatch server certificate: issued by the second CA for
+    # wronghost.local, so a client that verifies hostnames (and trusts either
+    # CA of this harness) rejects the handshake.
+    if [ ! -f "$HAM_DIR/server_badhost.crt" ]; then
+        openssl genrsa -out "$HAM_DIR/server_badhost.key" 2048 >/dev/null 2>&1 && \
+        openssl req -new -key "$HAM_DIR/server_badhost.key" \
+            -subj "/C=PL/ST=Mazowieckie/L=Warsaw/O=HQ Platform/OU=QA/CN=wronghost.local" \
+            -out "$HAM_DIR/server_badhost.csr" >/dev/null 2>&1 && \
+        printf 'subjectAltName=DNS:wronghost.local\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n' \
+            > "$HAM_DIR/server_badhost.ext" && \
+        openssl x509 -req -in "$HAM_DIR/server_badhost.csr" \
+            -CA "$HAM_DIR/ca_wrong.crt" -CAkey "$HAM_DIR/ca_wrong.key" -CAcreateserial \
+            -out "$HAM_DIR/server_badhost.crt" -days 825 -sha256 \
+            -extfile "$HAM_DIR/server_badhost.ext" >/dev/null 2>&1 || \
+            { rm -rf "$HAM_DIR"; skip "mTLS mismatch material generation failed"; }
+    fi
+
+    # Bind mounts need the container user to read the keys (0600 host files
+    # cannot be read by the mosquitto uid).
+    chmod 644 "$PROJECT_DIR/cert/server.key" "$PROJECT_DIR/cert/client.key" \
+              "$HAM_DIR/server_badhost.key" 2>/dev/null
+
+    HAM_WORKDIR="$BUILD_DIR/t534_ha_mtls"
+    mkdir -p "$HAM_WORKDIR"
+    # Trusted endpoint: the CA, the server and the client identity of the
+    # generated set; the broker demands the client certificate (mTLS).
+    cat > "$HAM_WORKDIR/mosquitto_ok.conf" <<EOF
+listener ${HA_MTLS_OK_PORT} 0.0.0.0
+allow_anonymous true
+cafile /mosq/certs/ca.crt
+certfile /mosq/certs/server.crt
+keyfile /mosq/certs/server.key
+require_certificate true
+use_identity_as_username false
+EOF
+    # Hostname-mismatch endpoint: same client demand, certificate for
+    # wronghost.local signed by the second CA.
+    cat > "$HAM_WORKDIR/mosquitto_badhost.conf" <<EOF
+listener ${HA_MTLS_BADHOST_PORT} 0.0.0.0
+allow_anonymous true
+cafile /mosq/certs/ca_wrong.crt
+certfile /mosq/certs/server_badhost.crt
+keyfile /mosq/certs/server_badhost.key
+require_certificate true
+use_identity_as_username false
+EOF
+
+    docker rm -f "$HA_MTLS_OK" "$HA_MTLS_BADHOST" >/dev/null 2>&1
+    if ! docker run -d --name "$HA_MTLS_OK" \
+        -p "${HA_MTLS_OK_PORT}:${HA_MTLS_OK_PORT}" \
+        -v "$PROJECT_DIR/cert:/mosq/certs:ro" \
+        -v "$HAM_WORKDIR/mosquitto_ok.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" > "$HAM_WORKDIR/ok.run.log" 2>&1; then
+        hamwhy=$(grep -m1 -E '^docker: Error|Bind for' "$HAM_WORKDIR/ok.run.log" 2>/dev/null)
+        skip "mTLS broker container failed to start, port ${HA_MTLS_OK_PORT} taken? ${hamwhy:-see $HAM_WORKDIR/ok.run.log}"
+    elif ! docker run -d --name "$HA_MTLS_BADHOST" \
+        -p "${HA_MTLS_BADHOST_PORT}:${HA_MTLS_BADHOST_PORT}" \
+        -v "$HAM_DIR:/mosq/certs:ro" \
+        -v "$HAM_WORKDIR/mosquitto_badhost.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" > "$HAM_WORKDIR/badhost.run.log" 2>&1; then
+        hamwhy=$(grep -m1 -E '^docker: Error|Bind for' "$HAM_WORKDIR/badhost.run.log" 2>/dev/null)
+        docker rm -f "$HA_MTLS_OK" >/dev/null 2>&1
+        skip "mismatch broker container failed to start, port ${HA_MTLS_BADHOST_PORT} taken? ${hamwhy:-see $HAM_WORKDIR/badhost.run.log}"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$HA_MTLS_OK"; then
+            docker rm -f "$HA_MTLS_BADHOST" >/dev/null 2>&1
+            skip "mTLS broker did not stay up; hq_homeassistant_mtls_broker_tests not run"
+        elif ! docker ps --format '{{.Names}}' | grep -qx "$HA_MTLS_BADHOST"; then
+            docker rm -f "$HA_MTLS_OK" >/dev/null 2>&1
+            skip "mismatch broker did not stay up; hq_homeassistant_mtls_broker_tests not run"
+        else
+            hamlog="$BUILD_DIR/ha.mtls.log"
+            (cd "$PROJECT_DIR" && \
+                HQ_HA_MTLS_BROKER_URL="mqtts://127.0.0.1:${HA_MTLS_OK_PORT}" \
+                HQ_HA_MTLS_MISMATCH_URL="mqtts://127.0.0.1:${HA_MTLS_BADHOST_PORT}" \
+                HQ_HA_MTLS_CA_PATH="$PROJECT_DIR/cert/ca.crt" \
+                HQ_HA_MTLS_CLIENT_CERT_PATH="$PROJECT_DIR/cert/client.crt" \
+                HQ_HA_MTLS_CLIENT_KEY_PATH="$PROJECT_DIR/cert/client.key" \
+                HQ_HA_MTLS_UNKNOWN_CA_PATH="$HAM_DIR/ca_wrong.crt" \
+                HQ_HA_MTLS_UNTRUSTED_CERT_PATH="$HAM_DIR/client_untrusted.crt" \
+                HQ_HA_MTLS_UNTRUSTED_KEY_PATH="$HAM_DIR/client_untrusted.key" \
+                timeout 300 "$HA_MTLS_BIN") > "$hamlog" 2>&1
+            hamrc=$?
+            if [ "$hamrc" -eq 77 ]; then
+                skip "hq_homeassistant_mtls_broker_tests found no broker or no certificates (exit 77); not run"
+            else
+                validate_unity_result "hq_homeassistant_mtls_broker_tests" \
+                    "$HA_MTLS_BIN" "$hamrc" "$hamlog" 5
+            fi
+        fi
+        docker rm -f "$HA_MTLS_OK" "$HA_MTLS_BADHOST" >/dev/null 2>&1
     fi
 fi
 

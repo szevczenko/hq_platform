@@ -17,7 +17,11 @@
 /* Track mock state for assertions */
 #define MOCK_MAX_PUBLISHES 32
 #define MOCK_MAX_TOPIC_LEN 256
-#define MOCK_MAX_MSG_LEN   1024
+/* Kept with the MQTT client's message bound (MQTT_APP_MESSAGE_MAX_LEN in
+ * mqtt_app.c) and the discovery payload bound (HA_DISCOVERY_PAYLOAD_MAX_BYTES):
+ * a record that were shorter than the client's bound would silently truncate a
+ * document the real transport delivers whole. */
+#define MOCK_MAX_MSG_LEN   1536
 
 typedef struct {
     char topic[MOCK_MAX_TOPIC_LEN];
@@ -30,6 +34,38 @@ typedef struct {
     int qos;
 } mock_subscribe_record_t;
 
+/* Observation of the broker last will registered through mqtt_app_set_will().
+ * `active` is false after a clear (mqtt_app_set_will(NULL)) or before the first
+ * registration, and `topic`/`payload` keep the last registered values so a
+ * test can assert both what was registered and that it was cleared. */
+typedef struct {
+    bool active;
+    char topic[MOCK_MAX_TOPIC_LEN];
+    char payload[MOCK_MAX_MSG_LEN];
+    int qos;
+    bool retain;
+} mock_will_record_t;
+
+/* Observation of the verified-TLS apply (mqtt_config_apply_verified()).  The
+ * double keeps an owned copy of the last request, the number of applies and the
+ * status it answered with, so a test can assert both the contract values the
+ * integration handed to the transport and that a second init() re-applied the
+ * same material instead of dropping it. */
+#define MOCK_VERIFIED_PATH_LEN 160
+
+typedef struct {
+    bool called;
+    int apply_count;
+    mqtt_verified_config_status_t status;
+    char address[MOCK_MAX_TOPIC_LEN];
+    char client_id[MOCK_MAX_TOPIC_LEN];
+    char username[MOCK_MAX_TOPIC_LEN];
+    char password[MOCK_MAX_TOPIC_LEN];
+    char ca_path[MOCK_VERIFIED_PATH_LEN];
+    char client_cert_path[MOCK_VERIFIED_PATH_LEN];
+    char client_key_path[MOCK_VERIFIED_PATH_LEN];
+} mock_verified_record_t;
+
 /* Globals for test inspection */
 extern mock_publish_record_t mock_publishes[];
 extern int mock_publish_count;
@@ -41,6 +77,12 @@ extern mqtt_connection_policy_t mock_connection_policy;
 extern int mock_suback_count;
 extern int mock_puback_count;
 extern int mock_subscription_replay_count;
+extern mock_will_record_t mock_will;
+extern int mock_will_set_count;
+extern int mock_will_clear_count;
+extern mock_will_record_t mock_will_at_init;
+extern mock_verified_record_t mock_verified;
+extern mqtt_config_validation_callback_t mock_config_validator;
 
 /* Reset all mock state */
 void mqtt_app_mock_reset(void);
@@ -62,5 +104,6 @@ void mqtt_app_mock_set_auto_suback(bool enabled, uint32_t delay_ms);
 void mqtt_app_mock_set_auto_puback(bool enabled, uint32_t delay_ms);
 void mqtt_app_mock_set_replay_subscriptions_on_connect(bool enabled);
 void mqtt_app_mock_set_verified_config(bool current);
+void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t status);
 
 #endif /* MQTT_APP_MOCK_H */
