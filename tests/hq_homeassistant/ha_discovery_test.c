@@ -118,6 +118,50 @@ static const ha_discovery_entity_t k_on_off_light = {
 	.command = "set_light",
 };
 
+/* The RGB light of the platform entity set: the brightness pair plus the RGB
+ * pair, all four templates over the one state document. */
+static const ha_discovery_entity_t k_rgb_light = {
+	.object_id = "light",
+	.name = "Light",
+	.component = HA_DISCOVERY_COMPONENT_LIGHT,
+	.value_template = "{{ 'ON' if value_json.light.on else 'OFF' }}",
+	.command = "set_light",
+	.brightness_value_template = "{{ value_json.light.brightness }}",
+	.brightness_command = "set_brightness",
+	.brightness_command_template = "{\"brightness\": {{ value }}}",
+	.brightness_scale = 100,
+	.rgb_value_template = "{{ value_json.light.rgb | join(',') }}",
+	.rgb_command = "set_color",
+	.rgb_command_template =
+		"{\"red\": {{ red }}, \"green\": {{ green }}, \"blue\": {{ blue }}}",
+};
+
+static const char *const k_rgb_light_reference =
+	"{"
+	"\"name\":\"Light\","
+	"\"unique_id\":\"lamp01_light\","
+	"\"state_topic\":\"hq/v1/default/lamp01/state\","
+	"\"state_value_template\":\"{{ 'ON' if value_json.light.on else 'OFF' }}\","
+	"\"availability_topic\":\"hq/v1/default/lamp01/availability\","
+	"\"command_topic\":\"hq/v1/default/lamp01/cmd/set_light\","
+	"\"brightness_state_topic\":\"hq/v1/default/lamp01/state\","
+	"\"brightness_value_template\":\"{{ value_json.light.brightness }}\","
+	"\"brightness_command_topic\":\"hq/v1/default/lamp01/cmd/set_brightness\","
+	"\"brightness_command_template\":\"{\\\"brightness\\\": {{ value }}}\","
+	"\"brightness_scale\":100,"
+	"\"rgb_state_topic\":\"hq/v1/default/lamp01/state\","
+	"\"rgb_value_template\":\"{{ value_json.light.rgb | join(',') }}\","
+	"\"rgb_command_topic\":\"hq/v1/default/lamp01/cmd/set_color\","
+	"\"rgb_command_template\":\"{\\\"red\\\": {{ red }}, \\\"green\\\": "
+	"{{ green }}, \\\"blue\\\": {{ blue }}}\","
+	"\"device\":{"
+	"\"identifiers\":[\"lamp01\"],"
+	"\"name\":\"Lamp\","
+	"\"manufacturer\":\"hq_platform\","
+	"\"model\":\"hq_homeassistant\""
+	"}"
+	"}";
+
 /* Reference documents of the Home Assistant MQTT discovery format. Keys whose
  * value is a Home Assistant default (payload_available, payload_not_available,
  * payload_on, payload_off, state_on, state_off) are absent on purpose. */
@@ -536,6 +580,107 @@ static void test_light_payload_matches_reference(void)
 			      ha_discovery_payload(&k_device, &k_dimmable_light,
 						   payload, sizeof(payload)));
 	assert_json_matches(k_dimmable_light_reference, payload);
+}
+
+/**
+ * The RGB light adds Home Assistant's rgb_* keys to the same entity: the colour
+ * is read from the same state document and commanded on its own topic, the
+ * brightness pair is untouched, and a light without the RGB pair carries no rgb
+ * key at all.
+ */
+static void test_rgb_light_payload_matches_reference(void)
+{
+	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
+			      ha_discovery_payload(&k_device, &k_rgb_light,
+						   payload, sizeof(payload)));
+	assert_json_matches(k_rgb_light_reference, payload);
+
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
+			      ha_discovery_payload(&k_device, &k_dimmable_light,
+						   payload, sizeof(payload)));
+	TEST_ASSERT_NULL(strstr(payload, "rgb_"));
+}
+
+/** The RGB light works without the brightness pair, and vice versa. */
+static void test_rgb_light_pairs_are_independent(void)
+{
+	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+	ha_discovery_entity_t entity = k_rgb_light;
+
+	entity.brightness_value_template = NULL;
+	entity.brightness_command = NULL;
+	entity.brightness_command_template = NULL;
+	entity.brightness_scale = 0;
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
+			      ha_discovery_payload(&k_device, &entity, payload,
+						   sizeof(payload)));
+	TEST_ASSERT_NOT_NULL(strstr(payload, "\"rgb_command_topic\""));
+	TEST_ASSERT_NULL(strstr(payload, "brightness_"));
+}
+
+/** One half of the RGB pair without the other would make the colour optimistic. */
+static void test_rgb_light_rejects_a_half_pair(void)
+{
+	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+	ha_discovery_entity_t entity = k_rgb_light;
+
+	entity.rgb_value_template = NULL;
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_ERR_INVALID_ARGUMENT,
+			      ha_discovery_payload(&k_device, &entity, payload,
+						   sizeof(payload)));
+
+	entity = k_rgb_light;
+	entity.rgb_command = NULL;
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_ERR_INVALID_ARGUMENT,
+			      ha_discovery_payload(&k_device, &entity, payload,
+						   sizeof(payload)));
+
+	/* The command name is one topic level. */
+	entity = k_rgb_light;
+	entity.rgb_command = "set/color";
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_ERR_INVALID_ARGUMENT,
+			      ha_discovery_payload(&k_device, &entity, payload,
+						   sizeof(payload)));
+}
+
+/**
+ * The RGB light is larger than the dimmable one. It fits the message limit for a
+ * typical identity (the size is pinned: the hq_homeassistant README quotes it)
+ * and the builder reports BUFFER_TOO_SMALL, never a truncated document, for the
+ * contract-maximum identities.
+ */
+static void test_rgb_light_payload_size(void)
+{
+	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+	char node_id[HA_TEST_ID_MAX_LEN + 1u];
+	char device_name[HA_TEST_ID_MAX_LEN + 1u];
+	char site_id[HA_TEST_ID_MAX_LEN + 1u];
+	ha_discovery_device_t device = {
+		.node_id = "lamp01",
+		.device_name = "Lamp",
+	};
+
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_OK,
+			      ha_discovery_payload(&device, &k_rgb_light,
+						   payload, sizeof(payload)));
+	TEST_ASSERT_TRUE(strlen(payload) + 1u <=
+			 HA_DISCOVERY_PAYLOAD_MAX_BYTES);
+
+	(void)memset(node_id, 'n', sizeof(node_id) - 1u);
+	node_id[sizeof(node_id) - 1u] = '\0';
+	(void)memset(device_name, 'd', sizeof(device_name) - 1u);
+	device_name[sizeof(device_name) - 1u] = '\0';
+	(void)memset(site_id, 's', sizeof(site_id) - 1u);
+	site_id[sizeof(site_id) - 1u] = '\0';
+	device.node_id = node_id;
+	device.device_name = device_name;
+	device.site_id = site_id;
+
+	TEST_ASSERT_EQUAL_INT(HA_DISCOVERY_ERR_BUFFER_TOO_SMALL,
+			      ha_discovery_payload(&device, &k_rgb_light,
+						   payload, sizeof(payload)));
 }
 
 /**
@@ -1191,6 +1336,10 @@ int main(void)
 	RUN_TEST(test_binary_sensor_payload_matches_reference);
 	RUN_TEST(test_sensor_payload_matches_reference);
 	RUN_TEST(test_light_payload_matches_reference);
+	RUN_TEST(test_rgb_light_payload_matches_reference);
+	RUN_TEST(test_rgb_light_pairs_are_independent);
+	RUN_TEST(test_rgb_light_rejects_a_half_pair);
+	RUN_TEST(test_rgb_light_payload_size);
 	RUN_TEST(test_light_payload_keeps_the_per_entity_contract);
 	RUN_TEST(test_light_payload_carries_the_on_off_command_mapping);
 	RUN_TEST(test_light_payload_omits_defaults);

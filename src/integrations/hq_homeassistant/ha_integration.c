@@ -181,6 +181,40 @@ static const ha_discovery_entity_t s_entities[] = {
 
 #define HA_ENTITY_COUNT (sizeof(s_entities) / sizeof(s_entities[0]))
 
+/*
+ * The RGB variant of the `light` entity (`hq_integration_config_t::rgb_light`).
+ * It replaces s_entities[0] in the discovery bundle and adds Home Assistant's
+ * `rgb_*` keys to the same entity, so the device is still ONE light:
+ *
+ *   - the colour is read from the same state document, `light.rgb`
+ *     (`[red, green, blue]`, 0..HQ_INTEGRATION_LIGHT_COLOR_MAX), through a
+ *     template that renders it as `<red>,<green>,<blue>`;
+ *   - set_color      hq/v1/<site>/<id>/cmd/set_color
+ *                    {"red": 0..255, "green": 0..255, "blue": 0..255},
+ *                    templated from the `red`/`green`/`blue` variables Home
+ *                    Assistant provides.
+ *
+ * Home Assistant sends a colour at FULL brightness and the brightness on its
+ * own topic when both are configured, so `set_color` changes the colour only and
+ * `set_brightness` the brightness only. The adapter forwards the payloads and
+ * relays the handler's answer, exactly like the two other light commands.
+ */
+static const ha_discovery_entity_t s_light_rgb = {
+	.object_id = "light",
+	.name = "Light",
+	.component = HA_DISCOVERY_COMPONENT_LIGHT,
+	.value_template = "{{ 'ON' if value_json.light.on else 'OFF' }}",
+	.command = "set_light",
+	.brightness_value_template = "{{ value_json.light.brightness }}",
+	.brightness_command = "set_brightness",
+	.brightness_command_template = "{\"brightness\": {{ value }}}",
+	.brightness_scale = HA_BRIGHTNESS_SCALE,
+	.rgb_value_template = "{{ value_json.light.rgb | join(',') }}",
+	.rgb_command = "set_color",
+	.rgb_command_template =
+		"{\"red\": {{ red }}, \"green\": {{ green }}, \"blue\": {{ blue }}}",
+};
+
 /* ------------------------------------------------------------------------- */
 /* State                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -193,6 +227,8 @@ typedef struct ha_integration_state {
 	bool discovery_published;
 	/* Is the verified transport snapshot of this session applied by init()? */
 	bool verified_applied;
+	/* Does the light entity carry the RGB keys (config->rgb_light)? */
+	bool rgb_light;
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
 	int32_t last_error;
@@ -414,6 +450,24 @@ static bool publish_discovery(void)
 
 	for (size_t index = 0; index < HA_ENTITY_COUNT; index++) {
 		const ha_discovery_entity_t *entity = &s_entities[index];
+
+		/* The RGB light replaces the dimmable one (entity 0). When its
+		 * larger document does not fit the message limit (a very long
+		 * device identity), the dimmable document is published instead:
+		 * the device stays usable and keeps the colour command, only
+		 * Home Assistant offers no colour picker. */
+		if (index == 0u && s_integration.rgb_light) {
+			if (ha_discovery_payload(&s_integration.discovery,
+						 &s_light_rgb, payload,
+						 sizeof(payload)) ==
+			    HA_DISCOVERY_OK) {
+				entity = &s_light_rgb;
+			} else {
+				osal_log_warning(
+					"[ha] RGB light document does not fit; "
+					"publishing the dimmable light");
+			}
+		}
 
 		if (ha_discovery_config_topic(&s_integration.discovery, entity,
 					      topic, sizeof(topic)) !=
@@ -811,6 +865,8 @@ hq_integration_init(const hq_integration_config_t *config)
 		bind_discovery_description();
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
+
+	s_integration.rgb_light = config->rgb_light;
 
 	if (ha_discovery_state_topic(
 		    &s_integration.discovery, s_integration.state_topic,

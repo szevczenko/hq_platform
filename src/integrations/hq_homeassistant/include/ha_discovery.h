@@ -181,10 +181,18 @@ typedef enum ha_discovery_component {
  *   - @c brightness_scale bounds the device brightness range (0 means "use
  *     Home Assistant's default 255");
  *   - @c on_command_type selects when Home Assistant sends the on/off command
- *     relative to the brightness command.
+ *     relative to the brightness command;
+ *   - @c rgb_value_template plus @c rgb_command describe an RGB colour (Home
+ *     Assistant's `rgb_*` keys): the template must render the state as
+ *     `<red>,<green>,<blue>` (0..255 each) and the command carries the colour
+ *     through @c rgb_command_template, whose variables are `red`, `green` and
+ *     `blue`. The pair is all-or-nothing for the same reason as the brightness
+ *     pair, and is independent of it: a light with both pairs keeps colour and
+ *     brightness as two separate commands (Home Assistant then sends the colour
+ *     at full brightness and the brightness on its own topic).
  *
  * A light without the brightness pair is a valid on/off light and carries no
- * brightness key at all.
+ * brightness key at all; a light without the RGB pair carries no colour key.
  */
 typedef struct ha_discovery_entity {
 	/**
@@ -260,6 +268,27 @@ typedef struct ha_discovery_entity {
 	 * document; any other value outside the bounds is rejected.
 	 */
 	int brightness_scale;
+	/**
+	 * Light only: template that extracts the colour from the same state
+	 * document, rendered as `<red>,<green>,<blue>`, for example
+	 * `{{ value_json.light.rgb | join(',') }}`. Required together with
+	 * @c rgb_command.
+	 */
+	const char *rgb_value_template;
+	/**
+	 * Light only: command name of the colour, the `<name>` of
+	 * `hq/v1/<site>/<id>/cmd/<name>`. Required together with
+	 * @c rgb_value_template.
+	 */
+	const char *rgb_command;
+	/**
+	 * Light only: template that turns the colour Home Assistant sends (the
+	 * variables `red`, `green` and `blue`, 0..255) into the JSON command
+	 * payload of the platform, for example
+	 * `{"red": {{ red }}, "green": {{ green }}, "blue": {{ blue }}}`.
+	 * Omitted when NULL.
+	 */
+	const char *rgb_command_template;
 } ha_discovery_entity_t;
 
 /**
@@ -398,7 +427,8 @@ ha_discovery_config_topic(const ha_discovery_device_t *device,
  * `brightness_state_topic` is that same topic, and both of its commands stay
  * on `hq/v1/<site>/<id>/cmd/<name>`. The builder rejects a light that
  * specifies only one of @c brightness_value_template and
- * @c brightness_command: Home Assistant would otherwise switch brightness to
+ * @c brightness_command (or only one of @c rgb_value_template and
+ * @c rgb_command): Home Assistant would otherwise switch that attribute to
  * optimistic mode and show a value the device never confirmed.
  *
  * @param[in]  device   Device description; @c node_id and @c device_name are
