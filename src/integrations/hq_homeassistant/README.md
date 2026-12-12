@@ -172,6 +172,41 @@ entity set" below.)
   device brightness range: `light.brightness` is a value in `0..brightness_scale`.
 * `on_command_type` (`first` / `last` / `brightness`) decides when Home
   Assistant sends `payload_on` relative to the brightness command.
+* The RGB pair (`rgb_value_template` plus `rgb_command`) adds Home Assistant's
+  `rgb_*` keys (`rgb_state_topic`, `rgb_value_template`, `rgb_command_topic`,
+  `rgb_command_template`). It is all-or-nothing for the same reason as the
+  brightness pair and independent of it. See "RGB light" below.
+
+### RGB light
+
+A product with a colour output sets `hq_integration_config_t::rgb_light`. The
+light is still ONE Home Assistant entity (same discovery topic and unique id);
+its document adds the colour, which Home Assistant shows as a colour picker:
+
+```json
+{
+  "...": "...the dimmable light keys above...",
+  "rgb_state_topic": "hq/v1/default/lamp01/state",
+  "rgb_value_template": "{{ value_json.light.rgb | join(',') }}",
+  "rgb_command_topic": "hq/v1/default/lamp01/cmd/set_color",
+  "rgb_command_template": "{\"red\": {{ red }}, \"green\": {{ green }}, \"blue\": {{ blue }}}"
+}
+```
+
+* The state document carries `light.rgb` as `[red, green, blue]`, each
+  `0..HQ_INTEGRATION_LIGHT_COLOR_MAX` (255); the template renders it as the
+  `red,green,blue` string Home Assistant expects.
+* `set_color` delivers `{"red":0..255,"green":0..255,"blue":0..255}` to the
+  handler. Colour and brightness are two commands: when a light has both a
+  brightness and an RGB topic, Home Assistant sends the colour at full
+  brightness and the brightness on its own topic, so `set_color` changes the
+  colour only and `set_brightness` the brightness only.
+* The document is larger than the dimmable one (905 bytes for `lamp01`, 985 for
+  `klc-kitchen-99`, with the default site). It fits `HA_DISCOVERY_PAYLOAD_MAX_BYTES`
+  for every identity up to the contract maximum with the default site; a 64
+  character site id on top of 64 character identities does not fit, and the
+  adapter then publishes the dimmable light document instead and logs a warning
+  (the colour command keeps working, only the colour picker is missing).
 
 ## The platform entity set
 
@@ -188,7 +223,7 @@ The state document the platform publishes is described once, in
 
 | Entity | Home Assistant component | Value template | Command |
 | --- | --- | --- | --- |
-| `light` | `light` (dimmable, `light.on` / `light.brightness`) | `value_json.light.on`, `value_json.light.brightness` | `set_light`, `set_brightness` |
+| `light` | `light` (dimmable, `light.on` / `light.brightness`; RGB with `rgb_light`: `light.rgb`) | `value_json.light.on`, `value_json.light.brightness`, `value_json.light.rgb` | `set_light`, `set_brightness`, `set_color` (RGB only) |
 | `uptime` | `sensor` (ms, `measurement`) | `value_json.uptime_ms` | — |
 | `online` | `binary_sensor` (`connectivity`) | `value_json.state == 'online'` | — |
 

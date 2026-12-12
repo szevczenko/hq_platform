@@ -192,7 +192,10 @@ static bool is_on_command_type(const char *value)
  *
  * A light with a `brightness_command_topic` but no `brightness_state_topic`
  * would be optimistic in Home Assistant: the UI would show a brightness the
- * device never confirmed. The brightness pair is therefore all-or-nothing.
+ * device never confirmed. The brightness pair is therefore all-or-nothing, and
+ * so is the optional RGB pair (`rgb_state_topic` + `rgb_command_topic`), which
+ * is independent of the brightness pair: Home Assistant then sends the colour
+ * at full brightness and the brightness on its own topic.
  *
  * @return false when a required key is missing or a bound is violated.
  */
@@ -201,10 +204,13 @@ static bool add_light_keys(cJSON *root, const ha_discovery_device_t *device,
 {
 	char command_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
 	char brightness_command_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	char rgb_command_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
 	char state_topic[HA_DISCOVERY_TOPIC_MAX_LEN];
 	bool has_brightness_value =
 		!is_blank(entity->brightness_value_template);
 	bool has_brightness_command = !is_blank(entity->brightness_command);
+	bool has_rgb_value = !is_blank(entity->rgb_value_template);
+	bool has_rgb_command = !is_blank(entity->rgb_command);
 
 	if (!is_topic_level(entity->command)) {
 		return false;
@@ -214,7 +220,8 @@ static bool add_light_keys(cJSON *root, const ha_discovery_device_t *device,
 	    HA_DISCOVERY_OK) {
 		return false;
 	}
-	if (has_brightness_value != has_brightness_command) {
+	if (has_brightness_value != has_brightness_command ||
+	    has_rgb_value != has_rgb_command) {
 		return false;
 	}
 	if (has_brightness_command &&
@@ -222,6 +229,14 @@ static bool add_light_keys(cJSON *root, const ha_discovery_device_t *device,
 	     ha_discovery_command_topic(device, entity->brightness_command,
 					brightness_command_topic,
 					sizeof(brightness_command_topic)) !=
+		     HA_DISCOVERY_OK)) {
+		return false;
+	}
+	if (has_rgb_command &&
+	    (!is_topic_level(entity->rgb_command) ||
+	     ha_discovery_command_topic(device, entity->rgb_command,
+					rgb_command_topic,
+					sizeof(rgb_command_topic)) !=
 		     HA_DISCOVERY_OK)) {
 		return false;
 	}
@@ -240,7 +255,7 @@ static bool add_light_keys(cJSON *root, const ha_discovery_device_t *device,
 	add_optional_string(root, "payload_on", entity->payload_on);
 	add_optional_string(root, "payload_off", entity->payload_off);
 
-	if (!has_brightness_command) {
+	if (!has_brightness_command && !has_rgb_command) {
 		return true;
 	}
 
@@ -249,25 +264,40 @@ static bool add_light_keys(cJSON *root, const ha_discovery_device_t *device,
 		return false;
 	}
 
-	(void)cJSON_AddStringToObject(root, "brightness_state_topic",
-				      state_topic);
-	(void)cJSON_AddStringToObject(root, "brightness_value_template",
-				      entity->brightness_value_template);
-	(void)cJSON_AddStringToObject(root, "brightness_command_topic",
-				      brightness_command_topic);
-	add_optional_string(root, "brightness_command_template",
-			    entity->brightness_command_template);
+	if (has_brightness_command) {
+		(void)cJSON_AddStringToObject(root, "brightness_state_topic",
+					      state_topic);
+		(void)cJSON_AddStringToObject(root, "brightness_value_template",
+					      entity->brightness_value_template);
+		(void)cJSON_AddStringToObject(root, "brightness_command_topic",
+					      brightness_command_topic);
+		add_optional_string(root, "brightness_command_template",
+				    entity->brightness_command_template);
 
-	/* "last" is the Home Assistant default for on_command_type and 255 for
-	 * brightness_scale, so the canonical values stay out of the document. */
-	if (!is_blank(entity->on_command_type) &&
-	    strcmp(entity->on_command_type, "last") != 0) {
-		(void)cJSON_AddStringToObject(root, "on_command_type",
-					      entity->on_command_type);
+		/* "last" is the Home Assistant default for on_command_type and
+		 * 255 for brightness_scale, so the canonical values stay out of
+		 * the document. */
+		if (!is_blank(entity->on_command_type) &&
+		    strcmp(entity->on_command_type, "last") != 0) {
+			(void)cJSON_AddStringToObject(root, "on_command_type",
+						      entity->on_command_type);
+		}
+		if (entity->brightness_scale != 0) {
+			(void)cJSON_AddNumberToObject(
+				root, "brightness_scale",
+				(double)entity->brightness_scale);
+		}
 	}
-	if (entity->brightness_scale != 0) {
-		(void)cJSON_AddNumberToObject(root, "brightness_scale",
-					      (double)entity->brightness_scale);
+
+	if (has_rgb_command) {
+		(void)cJSON_AddStringToObject(root, "rgb_state_topic",
+					      state_topic);
+		(void)cJSON_AddStringToObject(root, "rgb_value_template",
+					      entity->rgb_value_template);
+		(void)cJSON_AddStringToObject(root, "rgb_command_topic",
+					      rgb_command_topic);
+		add_optional_string(root, "rgb_command_template",
+				    entity->rgb_command_template);
 	}
 
 	return true;

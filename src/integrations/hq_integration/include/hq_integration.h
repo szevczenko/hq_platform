@@ -128,6 +128,12 @@ extern "C" {
  */
 #define HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX 100
 
+/**
+ * Upper bound (inclusive) of every channel of the `light.rgb` member of the
+ * platform state document and of the `set_color` command: a channel is
+ * `0..HQ_INTEGRATION_LIGHT_COLOR_MAX`.
+ */
+#define HQ_INTEGRATION_LIGHT_COLOR_MAX 255
 /* ------------------------------------------------------------------------- */
 /* Result codes                                                              */
 /* ------------------------------------------------------------------------- */
@@ -245,6 +251,21 @@ typedef struct hq_integration_config {
 	 * path (never the key material) into the transport configuration.
 	 */
 	const char *client_key_path;
+
+	/**
+	 * Describe the light entity as an RGB light. Optional; false (the
+	 * default of a zeroed configuration) keeps the dimmable light.
+	 *
+	 * Home Assistant: when true, the light discovery document adds Home
+	 * Assistant's `rgb_*` keys, so the entity offers a colour picker. The
+	 * colour is a separate command (`set_color`) and a separate member of
+	 * the state document (`light.rgb`, see "The platform state document");
+	 * the brightness keeps its own command and member, and Home Assistant
+	 * sends the colour at full brightness. The product must then publish
+	 * `light.rgb` and answer `set_color`; a product without a colour
+	 * output leaves the flag false. Other integrations ignore it.
+	 */
+	bool rgb_light;
 } hq_integration_config_t;
 
 /* ------------------------------------------------------------------------- */
@@ -440,6 +461,7 @@ typedef struct hq_integration_status {
  * | --- | --- | --- | --- |
  * | `light.on` | boolean | `light` (dimmable) | lamp switched on |
  * | `light.brightness` | number, `0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` | `light` (dimmable) | brightness, 0 = off |
+ * | `light.rgb` | array of three numbers `[red, green, blue]`, each `0..HQ_INTEGRATION_LIGHT_COLOR_MAX` | `light` (RGB, `rgb_light` set) | colour, independent of the brightness |
  * | `uptime_ms` | number | `uptime` sensor | milliseconds since boot |
  * | `state` | string, `"online"`/`"offline"` | `online` binary sensor | reachability as the device sees it |
  *
@@ -456,9 +478,10 @@ typedef struct hq_integration_status {
  * | --- | --- | --- |
  * | `set_light` | `{"payload":"ON"}` / `{"payload":"OFF"}` (Home Assistant's own payload) or `{"on":true\|false}` | `light.on` |
  * | `set_brightness` | `{"brightness":0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX}` | `light.brightness`, and `light.on` = brightness > 0 |
+ * | `set_color` (only with `rgb_light`) | `{"red":0..255,"green":0..255,"blue":0..255}` | `light.rgb`; the power state and the brightness are unchanged |
  *
- * A payload outside the brightness range is a rejected command: the integration
- * is thin, so the handler answers HQ_INTEGRATION_COMMAND_REJECTED with the
+ * A payload outside the brightness or colour range is a rejected command: the
+ * integration is thin, so the handler answers HQ_INTEGRATION_COMMAND_REJECTED with the
  * reason in the response buffer and the integration publishes it on
  * `.../cmd/<name>/res`. The device must not clamp silently - Home Assistant
  * would show the brightness it asked for and the next state publication would

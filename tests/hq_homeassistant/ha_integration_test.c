@@ -674,6 +674,12 @@ static void test_light_document_discovers_the_brightness(void)
 
 	document = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
 
+	/* The default light has no colour: a zeroed configuration keeps the
+	 * dimmable light of the platform entity set. */
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "rgb_command_topic"));
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "rgb_state_topic"));
 	/* `light.brightness` is read from the same state document ... */
 	assert_string_member(document, "brightness_state_topic", HA_STATE_TOPIC);
 	assert_string_member(document, "brightness_value_template",
@@ -705,6 +711,92 @@ static void test_light_document_discovers_the_brightness(void)
 		cJSON_GetObjectItemCaseSensitive(document, "on_command_type"));
 
 	cJSON_Delete(document);
+}
+
+/** init() with the RGB light of the platform entity set. */
+static bool init_integration_rgb(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.rgb_light = true;
+	return hq_integration_init(&config) == HQ_INTEGRATION_OK;
+}
+
+static void test_rgb_light_document_discovers_the_colour(void)
+{
+	cJSON *document;
+
+	TEST_ASSERT_TRUE(init_integration_rgb());
+
+	/* Still ONE light entity: same topic, same unique id, brightness pair
+	 * unchanged, plus Home Assistant's rgb_* keys. */
+	TEST_ASSERT_EQUAL_INT(1, count_publishes_on(HA_LIGHT_DISCOVERY_TOPIC));
+	document = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
+	assert_string_member(document, "unique_id", "lamp01_light");
+	assert_string_member(document, "brightness_command_topic",
+			     "hq/v1/default/lamp01/cmd/set_brightness");
+
+	/* The colour is read from the same state document and commanded on its
+	 * own contract topic with the platform payload shape. */
+	assert_string_member(document, "rgb_state_topic", HA_STATE_TOPIC);
+	assert_string_member(document, "rgb_value_template",
+			     "{{ value_json.light.rgb | join(',') }}");
+	assert_string_member(document, "rgb_command_topic",
+			     "hq/v1/default/lamp01/cmd/set_color");
+	assert_string_member(
+		document, "rgb_command_template",
+		"{\"red\": {{ red }}, \"green\": {{ green }}, "
+		"\"blue\": {{ blue }}}");
+	cJSON_Delete(document);
+
+	/* The rest of the entity set is unchanged. */
+	assert_publish_is_json("homeassistant/sensor/lamp01/uptime/config");
+	assert_publish_is_json(
+		"homeassistant/binary_sensor/lamp01/online/config");
+}
+
+static void test_rgb_light_does_not_leak_into_the_next_session(void)
+{
+	cJSON *document;
+
+	TEST_ASSERT_TRUE(init_integration_rgb());
+	hq_integration_deinit();
+	mqtt_app_mock_reset();
+
+	TEST_ASSERT_TRUE(init_integration());
+	document = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "rgb_command_topic"));
+	cJSON_Delete(document);
+}
+
+static void test_set_color_command_is_delivered_with_the_colour(void)
+{
+	int result_index;
+
+	TEST_ASSERT_TRUE(init_integration_rgb());
+
+	s_recorder.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_recorder.response = "{\"ok\":true,\"rgb\":[255,128,0]}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_recorder));
+
+	/* The payload of `rgb_command_template`. */
+	mqtt_app_mock_deliver_message(
+		"hq/v1/default/lamp01/cmd/set_color",
+		"{\"red\": 255, \"green\": 128, \"blue\": 0}",
+		strlen("{\"red\": 255, \"green\": 128, \"blue\": 0}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_recorder.calls);
+	TEST_ASSERT_EQUAL_STRING("set_color", s_recorder.name);
+	TEST_ASSERT_EQUAL_STRING("{\"red\": 255, \"green\": 128, \"blue\": 0}",
+				 s_recorder.payload);
+
+	result_index = find_publish("hq/v1/default/lamp01/cmd/set_color/res", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, result_index);
+	TEST_ASSERT_EQUAL_STRING("{\"ok\":true,\"rgb\":[255,128,0]}",
+				 mock_publishes[result_index].message);
 }
 
 static void test_discovery_documents_fit_the_transport_limit(void)
@@ -1386,6 +1478,9 @@ int main(void)
 	RUN_TEST(test_every_entity_carries_the_shared_contract_keys);
 	RUN_TEST(test_discovery_document_describes_the_contract_topics);
 	RUN_TEST(test_light_document_discovers_the_brightness);
+	RUN_TEST(test_rgb_light_document_discovers_the_colour);
+	RUN_TEST(test_rgb_light_does_not_leak_into_the_next_session);
+	RUN_TEST(test_set_color_command_is_delivered_with_the_colour);
 	RUN_TEST(test_discovery_documents_fit_the_transport_limit);
 	RUN_TEST(test_status_is_ready_once_discovery_is_published);
 	RUN_TEST(test_reconnect_republishes_the_discovery);
