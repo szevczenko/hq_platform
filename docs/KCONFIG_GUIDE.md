@@ -207,6 +207,7 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 |-----------|--------|------------|---------|
 | `src/core/hq_osal` | `HQ_OSAL` | — | `y` |
 | `src/hal/hq_hal` | `HQ_HAL` | — | `y` |
+| `src/hal/hq_hal` (CAN API, `hal_can.h`) | `HQ_HAL_CAN` | `HQ_HAL`, `HQ_PLATFORM_POSIX` (the ESP-IDF TWAI backend is not implemented yet) | `n` |
 | `src/core/hq_storage` | `HQ_STORAGE` | `HQ_OSAL` | `y` |
 | `src/core/hq_app_services` | `HQ_APP_SERVICES` | `HQ_OSAL` | `y` |
 | `src/io/hq_input` | `HQ_INPUT` | `HQ_HAL` | `y` |

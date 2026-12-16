@@ -51,12 +51,25 @@ else()
   # kept PRIVATE: it provides the host/test-only inspection header
   # (hal_posix_inspect.h) used by the backend sources and by unit tests, and
   # must not leak into the public interface.
-  add_library(hq_hal STATIC
+  set(HAL_POSIX_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/posix/hal_gpio_posix.c
     ${CMAKE_CURRENT_LIST_DIR}/posix/hal_pwm_posix.c
   )
+  # CAN (hal_can.h): SocketCAN backend plus the in-process virtual bus.
+  if(CONFIG_HQ_HAL_CAN)
+    list(APPEND HAL_POSIX_SOURCES
+      ${CMAKE_CURRENT_LIST_DIR}/posix/hal_can_posix.c
+      ${CMAKE_CURRENT_LIST_DIR}/posix/hal_can_loopback.c
+      ${CMAKE_CURRENT_LIST_DIR}/posix/hal_can_socketcan.c
+    )
+  endif()
+  add_library(hq_hal STATIC ${HAL_POSIX_SOURCES})
   target_include_directories(hq_hal
     PUBLIC ${HAL_PUBLIC_INCLUDES}
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/posix
   )
+  if(CONFIG_HQ_HAL_CAN)
+    find_package(Threads REQUIRED)
+    target_link_libraries(hq_hal PRIVATE Threads::Threads)
+  endif()
 endif()

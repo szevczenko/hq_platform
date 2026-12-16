@@ -275,6 +275,20 @@ a human.
 
 ### ARCH-10 CAN in the HAL
 
+> **Status: POSIX part done, ESP-IDF part open.** Implemented: `hal_can.h`
+> (classic frames, 11/29-bit ids, remote frames, bounded non-blocking transmit
+> with `HAL_ERR_QUEUE_FULL`, polled receive with timeout, up to 8 acceptance
+> filters, bus state/counters, recovery), `HQ_HAL_CAN` (default `n`, POSIX
+> only for now), the in-process virtual bus (`loop[:name]`) and the Linux
+> SocketCAN backend (`vcan0`, `can0`, `slcan0`), selected per controller with
+> `hal_posix_can_bind()` or `HQ_CAN<n>_IFACE`. Decision for the open point
+> "callback or polled read": **polled**, so the same API fits an ISR-fed
+> FreeRTOS task and a reader thread and the HAL never owns a thread.
+> Tests: `hal_can_tests` (virtual bus, 33 cases) and `hal_can_socketcan_tests`
+> (13 cases, exits 77 = skipped when `vcan0` is missing). Still to do: the
+> TWAI backend with a mock-based host test (`tests/hal_esp/` style) and the
+> ESP profile build.
+
 **Problem.** `src/hal/hq_hal/include` offers GPIO and PWM only. Two of the
 four product families need CAN.
 

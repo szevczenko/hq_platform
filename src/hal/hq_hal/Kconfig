@@ -8,4 +8,16 @@ config HQ_HAL
     selected target platform. The HAL has no dependencies on higher
     hq_platform layers.
 
+config HQ_HAL_CAN
+  bool "CAN controller API (hal_can.h)"
+  default n
+  depends on HQ_HAL
+  depends on HQ_PLATFORM_POSIX
+  help
+    Build the CAN HAL: classic CAN frames (11/29-bit), bounded transmit queue,
+    polled receive, acceptance filters, bus state and bus-off recovery.
+    The POSIX backend talks to Linux SocketCAN (vcan0, can0, slcan0) or to an
+    in-process virtual bus used by the unit tests. The ESP-IDF TWAI backend
+    is not implemented yet, hence the platform dependency.
+
 endmenu

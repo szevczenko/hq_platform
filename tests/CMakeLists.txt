@@ -122,6 +122,37 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL POSIX backend test (hal_posix_backend_tests)")
 
+  # ---- CAN HAL (hal_can.h) ----
+  # hal_can_tests: the API contract on the in-process virtual bus; needs no
+  # kernel support and no hardware.
+  # hal_can_socketcan_tests: the same API on a Linux SocketCAN interface
+  # (vcan0 by default, HQ_TEST_CAN_IFACE overrides). It exits 77 (CTest:
+  # skipped) with a clear message when the interface does not exist.
+  if(CONFIG_HQ_HAL_CAN)
+    find_package(Threads REQUIRED)
+
+    foreach(can_test hal_can_tests hal_can_socketcan_tests)
+      if(can_test STREQUAL "hal_can_tests")
+        set(can_source ${CMAKE_CURRENT_SOURCE_DIR}/hal/hal_can_test.c)
+      else()
+        set(can_source ${CMAKE_CURRENT_SOURCE_DIR}/hal/hal_can_socketcan_test.c)
+      endif()
+      add_executable(${can_test} ${can_source})
+      target_include_directories(${can_test}
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+        PRIVATE ${HQ_CONFIG_DIR}
+      )
+      target_compile_options(${can_test} PRIVATE -Wall -Wextra -Werror -Wpedantic)
+      target_link_libraries(${can_test} hq_hal unity Threads::Threads)
+      add_test(NAME ${can_test} COMMAND ${can_test})
+      set_tests_properties(${can_test} PROPERTIES LABELS "unit;hal;can")
+    endforeach()
+    set_tests_properties(hal_can_socketcan_tests PROPERTIES SKIP_RETURN_CODE 77)
+
+    message(STATUS "Tests: Building CAN HAL tests (hal_can_tests, hal_can_socketcan_tests)")
+  endif()
+
   # ---- HAL API contract host unit tests ----
   # Host unit tests validating the portable HAL contract against the real
   # POSIX GPIO/PWM backends.  Like hal_posix_backend_tests they link the
