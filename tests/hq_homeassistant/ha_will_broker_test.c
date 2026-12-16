@@ -61,7 +61,7 @@
 /* The harness starts a dedicated plaintext broker for this suite (see
  * scripts/validate_broker_integration_tests.sh).  Plain MQTT keeps the suite
  * independent of the generated certificate set: the availability will, not the
- * PKI, is what it verifies (TASK-034 owns the mTLS case).  Both values can be
+ * PKI, is what it verifies (the mTLS suite owns that case).  Both values can be
  * overridden to point the suite at another broker. */
 #define BROKER_HOST "127.0.0.1"
 #define BROKER_PORT 1888
@@ -155,7 +155,7 @@ static void observer_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
 	case MG_EV_CONNECT:
 		/* Only an mqtts:// broker needs TLS here.  A harness certificate
 		 * would be self-signed and the will - not the PKI - is what this
-		 * suite verifies (TASK-034 owns the mTLS case), so verification is
+		 * suite verifies (the mTLS suite owns that case), so verification is
 		 * skipped. */
 		if (mg_url_is_ssl(broker_url())) {
 			struct mg_tls_opts tls;

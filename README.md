@@ -298,7 +298,7 @@ Inclusion rules:
 
 The OSAL LittleFS backends (`src/core/hq_osal/esp/osal_mount_impl.c`,
 `src/core/hq_osal/posix/osal_mount_impl.c`) follow a strict mount/format contract
-(TASK-118):
+:
 
 - **`osal_mount()` never formats.** If the filesystem is missing or corrupt,
   the mount fails with `OSAL_ERROR` and the partition/volume contents are left
@@ -495,7 +495,7 @@ There is no `skip_verify`-style knob: the contract can only *raise* a session to
 a verified one. The adapter is the single owner of the verified snapshot, so a
 product passes its certificate paths instead of applying a verified config
 itself (the "external transport owner" composition is a documented reject — see
-[docs/adr/0002-ha-product-enablement.md](docs/adr/0002-ha-product-enablement.md)).
+[docs/archive/0002-ha-product-enablement.md](docs/archive/0002-ha-product-enablement.md)).
 
 ### 2. Availability through the broker last will (G2)
 
@@ -577,13 +577,13 @@ its command handler. It does **not** call `mqtt_config_apply_verified()`,
 `mqtt_config_set_*()` or `mqtt_app_set_will()` itself: those belong to the
 adapter, and a second owner would fight the adapter's snapshot.
 
-The `hq_led_lamp` product plan (TASK-500–TASK-517) re-pins its `hq_platform`
-submodule to **`1f9cdc7`** (the last commit of this plan's TASK-027–TASK-035
-closeout) in its TASK-502, and passes the three `/cert` paths above instead of
+The `hq_led_lamp` product plan re-pins its `hq_platform`
+submodule to **`1f9cdc7`** (the last commit of this plan's
+closeout), and passes the three `/cert` paths above instead of
 keeping its own `mqtt_cfg` verified apply for the Home Assistant profile. The
 full record — the pinned revision, the run/not-run checks, the deferred OTA
 decision and the re-pin instruction — is at the end of
-[docs/adr/0002-ha-product-enablement.md](docs/adr/0002-ha-product-enablement.md).
+[docs/archive/0002-ha-product-enablement.md](docs/archive/0002-ha-product-enablement.md).
 
 ## Configuration
 
@@ -646,8 +646,10 @@ cmake --build build
 ctest --test-dir build -L unit --output-on-failure
 
 # Broker-backed integration tests (Mosquitto/TLS containers; needs Docker and
-# `bash scripts/generate_mqtt_test_certs.sh`). Cases whose infrastructure is
-# missing are reported NOT RUN, never as a pass.
+# openssl). The test-only TLS material is generated into the gitignored cert/
+# directory by scripts/generate_mqtt_test_certs.sh, which the script calls
+# itself. Cases whose infrastructure is missing are reported NOT RUN, never as
+# a pass.
 bash scripts/validate_broker_integration_tests.sh build
 
 # Python tool tests (dependency checker and contract codegen).
@@ -696,15 +698,15 @@ The smart-home image carries the connectivity stack, the MQTT client, the
 provisioning portal and the ThingsBoard integration; the core-only image
 carries the platform core and the diagnostic CLI. The recorded numbers and the
 per-profile build/test counts are in
-[docs/MIGRATION_BASELINE.md](docs/MIGRATION_BASELINE.md).
+[docs/archive/MIGRATION_BASELINE.md](docs/archive/MIGRATION_BASELINE.md).
 
 ## Documentation
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) - Layer tree, dependency matrix and profiles
 - [HQ_PLATFORM_BUILD_SYSTEM.md](docs/HQ_PLATFORM_BUILD_SYSTEM.md) - Build system details
 - [KCONFIG_GUIDE.md](docs/KCONFIG_GUIDE.md) - Kconfig and defconfig guide
-- [MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) - Migration plan and decisions
-- [MIGRATION_BASELINE.md](docs/MIGRATION_BASELINE.md) - Recorded build and test baselines (final M6 numbers)
+- [MIGRATION_PLAN.md](docs/archive/MIGRATION_PLAN.md) - Migration plan and decisions
+- [MIGRATION_BASELINE.md](docs/archive/MIGRATION_BASELINE.md) - Recorded build and test baselines (final M6 numbers)
 - [CONTRACTS.md](docs/CONTRACTS.md) - Device contracts, MQTT AsyncAPI schema and code generation
 - [DEVICE_INFO.md](docs/DEVICE_INFO.md) - Device-info and manufacturing JSON documents
 - [SECURE_BOOT_AND_OTA_ARCHITECTURE.md](docs/SECURE_BOOT_AND_OTA_ARCHITECTURE.md) - Secure boot, OTA slots and rollback

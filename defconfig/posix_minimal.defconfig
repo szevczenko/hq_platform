@@ -2,7 +2,7 @@
 #
 # Mirror of defconfig/posix.defconfig (POSIX platform, tests and examples
 # enabled) with the optional Wi-Fi HTTP provisioning application explicitly
-# turned off. Used by TASK-133 to validate that a provisioning-disabled image
+# turned off. Used to validate that a provisioning-disabled image
 # contains no provisioning listeners, no captive DNS responder, and no packed
 # portal assets.
 

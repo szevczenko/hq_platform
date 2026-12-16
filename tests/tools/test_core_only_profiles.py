@@ -1,6 +1,6 @@
 """Contract tests for the core-only profiles and the strict dependency gate.
 
-TASK-016 of the migration plan (``docs/MIGRATION_PLAN.md``, M2 exit criterion)
+The migration plan (``docs/archive/MIGRATION_PLAN.md``, M2 exit criterion)
 adds two build-system contracts:
 
 * ``defconfig/posix_core_only.defconfig`` and
@@ -73,6 +73,14 @@ ALLOWED_ENABLED_SYMBOLS = {
     "HQ_INTEGRATION_NONE",
     "HQ_PLATFORM_POSIX",
     "HQ_PLATFORM_ESP",
+}
+
+
+#: Domain logic is opt-in. posix_core_only enables it so the gate (which runs
+#: ``ctest -L unit`` on that profile) still executes the domain unit tests.
+DOMAIN_SYMBOLS_BY_PROFILE = {
+    "posix_core_only": {"HQ_SAFETY", "HQ_PUZZLE"},
+    "esp_core_only": set(),
 }
 
 
@@ -168,7 +176,8 @@ def test_core_only_defconfig_names_only_core_symbols(profile: str) -> None:
     unexpected = {
         symbol
         for symbol in _ENABLED_RE.findall(text)
-        if symbol.startswith("HQ_") and symbol not in ALLOWED_ENABLED_SYMBOLS
+        if symbol.startswith("HQ_")
+        and symbol not in ALLOWED_ENABLED_SYMBOLS | DOMAIN_SYMBOLS_BY_PROFILE[profile]
     }
 
     assert unexpected == set()

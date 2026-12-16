@@ -163,7 +163,7 @@ build_dir_for() {
 #
 # The matrix describes the target state of the migration, so this is the check
 # that keeps the dependency direction downward-only regardless of which
-# profile is built - M2 exit criterion of docs/MIGRATION_PLAN.md: "zero
+# profile is built - M2 exit criterion of docs/archive/MIGRATION_PLAN.md: "zero
 # cycles, zero matrix violations, zero #include outside REQUIRES".
 check_dependency_graph() {
   local log="${BUILD_ROOT}/check_deps.log"

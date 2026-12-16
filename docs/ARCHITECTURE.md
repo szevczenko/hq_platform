@@ -1,10 +1,9 @@
 # HQ Platform Architecture
 
 Status: implementation of the target layout, final state of the migration
-(M6 / TASK-026). Sources of truth:
-`c4_model/documentation/04-hq-platform-repo-layout.md`,
-`c4_model/decisions/0004-hq-platform-repo-layout.md` and
-`docs/MIGRATION_PLAN.md` (sections 2, 3 and 6).
+(M6). This document is the current description of the architecture; the
+migration records it came from are kept in `docs/archive/` (`MIGRATION_PLAN.md`,
+sections 2, 3 and 6).
 
 This document describes the layer tree that the repository implements today,
 the dependency matrix that is enforced by `tools/check_deps.py --strict`, and
@@ -45,8 +44,7 @@ The domain layer is populated by `hq_safety` (heartbeat watchdog, manual mode,
 timeout policy) and `hq_puzzle` (escape-room puzzle API: C vtable, state
 machine, static puzzle list and startup configuration loading). A domain
 component may use only the core and io interfaces; channels, storage, clock and
-transport are injected by the profile (see
-`c4_model/documentation/02-escape-room.md`).
+transport are injected by the profile.
 
 One layer of the C4 target model is not populated yet:
 
@@ -58,9 +56,8 @@ No layer directory is created for a layer without components.
 
 ## 2. Dependency matrix
 
-Dependencies point downwards only. The matrix below is the normative one and
-mirrors section 4 of
-`c4_model/documentation/04-hq-platform-repo-layout.md`:
+Dependencies point downwards only. The matrix below is the normative one; it is
+enforced by `tools/check_deps.py` from `tools/layers.yml`:
 
 | from \ to | core | hal | io | domain | connectivity | fieldbus | integrations |
 | --------- | ---- | --- | -- | ------ | ------------ | -------- | ------------ |
@@ -92,7 +89,7 @@ Consequences visible in the current tree:
   both — it applies the `hq_integration_config_t` TLS material itself and
   registers the availability will — so an application publishes only its state
   document and answers commands (see the platform README, "Home Assistant
-  integration contract", and `docs/adr/0002-ha-product-enablement.md`).
+  integration contract", and `docs/archive/0002-ha-product-enablement.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph
@@ -136,22 +133,25 @@ component and none of its integration-specific headers are built.
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
 | `posix` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
-| `posix_minimal` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` | Provisioning-focused host image and demo |
-| `posix_no_net` | POSIX | `hq_safety`, `hq_puzzle` | Production-like core image without a shell or any connectivity component |
+| `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_safety`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_safety`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
-| `esp` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
-| `esp_provisioning` | ESP32 | same as `posix` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
-| `esp_core_only` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_cmd` | ESP32 counterpart of `posix_core_only` |
-| `smart_home_wifi` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
-| `smart_home_ha` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
+| `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
+| `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
+| `esp_core_only` | ESP32 | `hq_cmd` | ESP32 counterpart of `posix_core_only` |
+| `smart_home_wifi` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
+| `smart_home_ha` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
 | `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` plus `hq_cmd` | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
 `hq_app_services`, `hq_hal` and `hq_input`. The two domain components
-`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and
-default to `y`, so they are part of every image as well; the profile table
-lists them explicitly. `hq_cmd` remains optional: the core-only profile ships
+`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and are
+opt-in: both default to `n`, so a product image (for example the smart-home
+profiles) does not link the escape-room API. Only `posix` and
+`posix_core_only` enable them explicitly; they keep the domain unit tests
+(`ctest -L domain`) in the gate, which runs `ctest -L unit` on
+`posix_core_only`. The profile table lists the components each profile enables. `hq_cmd` remains optional: the core-only profile ships
 it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,
 and the ESP profiles enable it because the root ESP-IDF project builds the
 CLI demo.
@@ -172,7 +172,7 @@ tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
 gate result is **26 passed, 0 failed, 0 skipped** with ESP-IDF
 (`20 passed, 0 failed, 6 skipped` without it); the recorded results are in
-`docs/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
+`docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,
 the Home Assistant mTLS suite and the two ThingsBoard suites) against local
@@ -184,13 +184,13 @@ The ESP-IDF application images built by the gate on `esp32` (ESP-IDF v5.5.4):
 
 | Profile | `hq_platform.bin` | Purpose |
 | ------- | ----------------- | ------- |
-| `esp_core_only` | **229 984 B** (224.6 KiB) | core-only reference image |
-| `esp` | 995 968 B (972.6 KiB) | full ESP image without provisioning |
-| `esp_provisioning` | 995 968 B (972.6 KiB) | full ESP image with provisioning |
-| `smart_home_wifi` | **995 968 B** (972.6 KiB) | smart-home product image (ThingsBoard) |
-| `smart_home_ha_esp` | 982 400 B (959.4 KiB) | smart-home product image (Home Assistant) |
+| `esp_core_only` | **229 664 B** (224.3 KiB) | core-only reference image |
+| `esp` | 990 736 B (967.6 KiB) | full ESP image without provisioning |
+| `esp_provisioning` | 990 768 B (967.6 KiB) | full ESP image with provisioning |
+| `smart_home_wifi` | **990 768 B** (967.6 KiB) | smart-home product image (ThingsBoard) |
+| `smart_home_ha_esp` | 977 280 B (954.4 KiB) | smart-home product image (Home Assistant) |
 
 The size report required by the M6 quality gate compares the core-only image
 with the smart-home Wi-Fi image: `smart_home_wifi - esp_core_only =
-765 984 B` (748.0 KiB, 4.33x). `scripts/image_size_report.sh` prints the
+761 104 B` (743.3 KiB, 4.31x). `scripts/image_size_report.sh` prints the
 table and the delta from the build directories left by the gate.

@@ -94,8 +94,10 @@ static void test_defaults_loaded(void)
 	prefix = mqtt_config_get_string(MQTT_CONFIG_VALUE_TOPIC_PREFIX);
 	post_topic = mqtt_config_get_string(MQTT_CONFIG_VALUE_POST_DATA_TOPIC);
 
+	/* The broker address has no site-neutral default: empty until mqtt.json
+	 * or CONFIG_MQTT_DEFAULT_ADDRESS provides one. */
 	TEST_ASSERT_NOT_NULL(address);
-	TEST_ASSERT_NOT_EMPTY(address);
+	TEST_ASSERT_EQUAL_STRING("", address);
 	TEST_ASSERT_NOT_NULL(prefix);
 	TEST_ASSERT_NOT_EMPTY(prefix);
 	TEST_ASSERT_NOT_NULL(post_topic);

@@ -4,8 +4,7 @@
 # machine, the common traits (id, name, state, attempt counter, solved flag,
 # persistent configuration), the compile-time puzzle list and the startup
 # configuration loading through an injected store.  It has no I/O, no network
-# and no fieldbus dependency; see
-# c4_model/documentation/02-escape-room.md and include/hq_puzzle.h.
+# and no fieldbus dependency; see include/hq_puzzle.h.
 
 set(HQ_PUZZLE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/hq_puzzle.c

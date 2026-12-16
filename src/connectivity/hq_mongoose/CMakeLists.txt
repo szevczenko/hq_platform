@@ -1,11 +1,16 @@
+# mongoose.c / mongoose.h come from the third_party/mongoose submodule only
+# (HQ_MONGOOSE_* are defined in cmake/modules.cmake); this component adds the
+# hq_platform wrappers and exposes the upstream include path to its consumers.
 set(MONGOOSE_PUBLIC_INCLUDES
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${HQ_MONGOOSE_INCLUDE_DIRS}
   ${HQ_CONFIG_DIR}
 )
 
-file(GLOB MONGOOSE_COMMON_SOURCES
+file(GLOB MONGOOSE_WRAPPER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/*.c
 )
+set(MONGOOSE_COMMON_SOURCES ${HQ_MONGOOSE_SOURCES} ${MONGOOSE_WRAPPER_SOURCES})
 
 # The captive DNS responder (codec + UDP listener service) belongs to the
 # Wi-Fi HTTP provisioning feature. Per the implementation plan it is compiled

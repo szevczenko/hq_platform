@@ -13,7 +13,7 @@
 #   SYNC         -> the integration is ready for state publication
 #
 # Components built: the platform core (osal, storage, application services,
-# hal, input), the pure domain logic (safety, puzzle), the Wi-Fi stack
+# hal, input), the Wi-Fi stack
 # (hq_wifi, hq_wifi_provisioning, hq_mongoose), the network service (hq_net
 # with its Wi-Fi backend), the MQTT client (hq_mqtt) and the ThingsBoard
 # integration (hq_thingsboard) behind the header-only hq_integration contract.
@@ -44,8 +44,6 @@ CONFIG_HQ_STORAGE=y
 CONFIG_HQ_APP_SERVICES=y
 CONFIG_HQ_HAL=y
 CONFIG_HQ_INPUT=y
-CONFIG_HQ_SAFETY=y
-CONFIG_HQ_PUZZLE=y
 
 # --- diagnostic CLI --------------------------------------------------------
 CONFIG_HQ_CMD=y

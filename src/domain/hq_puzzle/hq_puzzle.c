@@ -4,9 +4,8 @@
  *
  * No I/O, no allocation, no threads: the implementation hooks are reached
  * through the ops table and the events through the optional callback injected
- * by the caller.  The state machine is the contract described in
- * c4_model/documentation/02-escape-room.md, section 3; it is enforced here once
- * so no concrete puzzle repeats it.
+ * by the caller.  The state machine is the puzzle contract; it is
+ * enforced here once so no concrete puzzle repeats it.
  */
 
 #include "hq_puzzle.h"

@@ -296,6 +296,48 @@ def test_include_with_path_is_resolved(tmp_path: Path) -> None:
     assert [v.kind for v in analysis.violations] == ["include"]
 
 
+def _third_party_tree(tmp_path: Path) -> Tree:
+    """core_a builds third_party/vendor_lib; its header is not below src/."""
+
+    tree = Tree.create(tmp_path)
+    tree.layers()
+    write(tree.root / "third_party" / "vendor_lib" / "vendor_lib.h", "#pragma once\n")
+    tree.component(
+        "core_a",
+        esp_component("core_a").replace(
+            'SRCS "core_a.c"',
+            'SRCS "core_a.c" "${CMAKE_CURRENT_LIST_DIR}/../../third_party/vendor_lib/vendor_lib.c"',
+        ),
+        {"include/core_a.h": "#pragma once\n", "core_a.c": '#include "vendor_lib.h"\n'},
+    )
+    return tree
+
+
+def test_third_party_header_exposed_by_component_requires_declaration(tmp_path: Path) -> None:
+    tree = _third_party_tree(tmp_path)
+    tree.publish("core_b", source='#include "vendor_lib.h"\n')
+
+    includes = [v for v in tree.analyze().violations if v.kind == "include"]
+
+    assert len(includes) == 1
+    assert includes[0].message.startswith("core_b -> core_a:")
+
+
+def test_third_party_header_with_declared_component_is_clean(tmp_path: Path) -> None:
+    tree = _third_party_tree(tmp_path)
+    tree.publish("core_b", priv_requires=["core_a"], source='#include "vendor_lib.h"\n')
+
+    assert tree.analyze().violations == []
+
+
+def test_third_party_header_of_unnamed_tree_is_ignored(tmp_path: Path) -> None:
+    tree = _third_party_tree(tmp_path)
+    write(tree.root / "third_party" / "other" / "other.h", "#pragma once\n")
+    tree.publish("core_b", source='#include "other.h"\n')
+
+    assert tree.analyze().violations == []
+
+
 def test_include_declared_only_in_posix_branch_is_accepted(tmp_path: Path) -> None:
     tree = Tree.create(tmp_path)
     tree.layers()

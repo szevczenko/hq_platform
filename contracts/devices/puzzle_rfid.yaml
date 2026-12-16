@@ -5,7 +5,7 @@
 #
 # The descriptor is the source of truth for the device model. The CANopen
 # object-dictionary mapping of these entities, commands and parameters is added
-# by the CANopen contract extension (hq_platform-can-tasks.md, TASK-103); it is
+# by the CANopen contract extension (hq_platform-can-tasks.md); it is
 # deliberately not part of this document yet.
 
 schema_version: 1

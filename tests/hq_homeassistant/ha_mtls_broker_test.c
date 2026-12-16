@@ -2,8 +2,8 @@
  * The hq_homeassistant adapter over mutual TLS, against a real broker.
  *
  * POSIX only.  This is the mTLS end-to-end proof of the HA product-enablement
- * plan (TASK-034): the adapter connects through the verified-transport
- * composition of TASK-033 - an `mqtts://` endpoint plus a CA plus a client
+ * plan: the adapter connects through the verified-transport
+ * composition - an `mqtts://` endpoint plus a CA plus a client
  * certificate/key, applied through `mqtt_config_apply_verified()` by the
  * adapter itself - to a local Mosquitto whose TLS listener demands a client
  * certificate, and the publications Home Assistant consumes are asserted on
@@ -11,10 +11,10 @@
  *
  *   1. discovery/state/availability of a verified mTLS session: the discovery
  *      documents of all three entities of the platform set arrive (the
- *      `light` one is the dimmable document of TASK-031/032 with the
+ *      `light` one is the dimmable document with the
  *      brightness pair), the state document arrives on `.../<id>/state` and
  *      the availability says `online`;
- *   2. the availability will of TASK-030: an unclean kill of the device
+ *   2. the availability will: an unclean kill of the device
  *      process (no MQTT DISCONNECT) makes the broker publish `offline`,
  *      retained, on the availability topic;
  *   3. negative transport cases, on the same brokers, with verification
@@ -258,7 +258,7 @@ static void load_tls_material(void)
  * trust anchor of @p ca_pem, the client identity of @p cert_pem/@p key_pem
  * (when the mTLS broker demands one) and the hostname check against @p url.
  * This is exactly the policy the adapter's verified apply installs
- * (TASK-033); the suite never sets a skip-verification flag anywhere. */
+ * the suite never sets a skip-verification flag anywhere. */
 static void apply_verified_tls(struct mg_connection *nc, const char *url,
 			       const char *ca_pem, const char *cert_pem,
 			       const char *key_pem)
@@ -529,7 +529,7 @@ static int wait_message_payload(const char *topic, const char *payload,
 /* Device under test: the real adapter in a child process                     */
 /* ------------------------------------------------------------------------- */
 
-/* The TASK-033 composition: the endpoint is TLS, so the CA is required and
+/* The verified-transport composition: the endpoint is TLS, so the CA is required and
  * the client certificate/key are the mTLS identity.  The transport paths are
  * the certificate store of the mounted filesystem; the adapter resolves them
  * through the verified apply, which never skips verification. */
@@ -585,7 +585,7 @@ static int device_client_main(const char *mode)
 		return 2;
 
 	/* The device connects to the trusted mTLS endpoint through the
-	 * adapter's own verified apply (TASK-033): the transport turns TLS on,
+	 * adapter's own verified apply: the transport turns TLS on,
 	 * clears skip-verify and resolves CA/cert/key from the store paths. */
 	cfg.endpoint = g_url_ok;
 
@@ -724,7 +724,7 @@ static void device_release(int go_fd)
  * The publications of a verified mTLS session, on the wire.
  *
  * The broker demands a client certificate, so a published message proves the
- * mTLS handshake succeeded with the adapter's own verified apply (TASK-033).
+ * mTLS handshake succeeded with the adapter's own verified apply.
  * The discovery documents of the platform entity set, the state document and
  * the availability birth are asserted exactly as Home Assistant reads them,
  * and a clean shutdown publishes `offline` itself with no broker will on top.
@@ -788,7 +788,7 @@ test_mtls_session_publishes_discovery_state_and_availability(void)
 
 	/* One discovery document per entity of the platform set, on the topics
 	 * Home Assistant subscribes to.  The `light` document is the dimmable
-	 * one of TASK-031/032: the brightness pair is all-or-nothing. */
+	 * one of the dimmable-light cases: the brightness pair is all-or-nothing. */
 	index = wait_message(LIGHT_DISCOVERY_TOPIC, base);
 	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index,
 					     "the light entity is discovered");
@@ -895,11 +895,11 @@ test_mtls_session_publishes_discovery_state_and_availability(void)
 }
 
 /**
- * The availability will of TASK-030 over an unclean kill of the mTLS session.
+ * The availability will over an unclean kill of the mTLS session.
  *
  * The device process is SIGKILLed (no MQTT DISCONNECT), so the only thing that
  * can report it gone is the broker's will publication; the will must be
- * registered retained (TASK-029/030), which a re-subscription observes as a
+ * registered retained, which a re-subscription observes as a
  * retained replay.
  */
 static void test_unclean_loss_publishes_the_availability_will_over_mtls(void)
@@ -1052,7 +1052,7 @@ static void test_unknown_client_ca_is_rejected(void)
  * A trusted client that connects to the hostname-mismatch endpoint is
  * rejected by the *client*: the endpoint serves a certificate for another
  * hostname, and the client runs the same CA + hostname check the adapter's
- * verified apply installs (TASK-033), so the handshake fails.
+ * verified apply installs, so the handshake fails.
  */
 static void test_hostname_mismatch_is_rejected_by_the_client(void)
 {

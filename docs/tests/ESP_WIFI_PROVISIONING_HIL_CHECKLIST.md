@@ -1,13 +1,12 @@
 # ESP32 Wi-Fi HTTP Provisioning — Manual Hardware-In-The-Loop Checklist
 
 Manual validation checklist for a human operator with physical access to an
-ESP32 board. It exercises the Wi-Fi HTTP provisioning example added in
-`TASK-131` (`examples/esp/wifi_provisioning_demo`) against real captive-portal
-clients (Android, iOS/macOS, Windows) and records the results by hand.
+ESP32 board. It exercises the Wi-Fi HTTP provisioning example (`examples/esp/wifi_provisioning_demo`) against real
+captive-portal clients (Android, iOS/macOS, Windows) and records the results by hand.
 
 | Item | Value |
 |------|-------|
-| Depends on | `TASK-131` (ESP provisioning example, `examples/esp/wifi_provisioning_demo`) |
+| Depends on | ESP provisioning example (`examples/esp/wifi_provisioning_demo`) |
 | Example reference | `examples/esp/wifi_provisioning_demo/README.md` |
 | Design reference | `docs/WIFI_HTTP_PROVISIONING_PLAN.md` (sections 6.2, 11.4, 13) |
 | Matrix template | `docs/ESP_WIFI_PROVISIONING_SUPPORTED_CLIENT_MATRIX.md` |

@@ -5,8 +5,7 @@
  * @file hq_puzzle_registry.h
  * @brief Static puzzle list and startup configuration loading.
  *
- * Reference architecture: c4_model/documentation/02-escape-room.md, sections 2
- * ("Zagadki (`Puzzle`)") and 5 ("Konfiguracja zagadek"): the list of puzzles of
+ * Architecture: the list of puzzles of
  * a product is static in the firmware profile, while the installation
  * configuration (timeouts, attempt limits, fail-safe policy) lives in the
  * persistent storage and is read at startup and validated against that static

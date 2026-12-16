@@ -18,7 +18,7 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
 - Runs `tools/check_deps.py --strict`: a dependency cycle, an `#include` of a
   component that is not declared as a dependency, or a dependency the layer
   matrix in `tools/layers.yml` forbids fails the gate (blocking mode, zero
-  violations required — M2 exit criterion of `docs/MIGRATION_PLAN.md`).
+  violations required — M2 exit criterion of `docs/archive/MIGRATION_PLAN.md`).
 - Builds every defconfig in `defconfig/`: POSIX profiles with the host
   toolchain, ESP profiles with ESP-IDF only when `IDF_PATH` is set (otherwise
   they are reported as skipped, never as passed).
@@ -53,7 +53,7 @@ bash scripts/image_size_report.sh
   `HQ_SIZE_BASELINE` / `HQ_SIZE_FEATURE` override the two profiles, and
   positional arguments select arbitrary profiles.
 - Exits non-zero when an image is missing (the profiles were not built).
-- The recorded result is in `docs/MIGRATION_BASELINE.md` (final M6 section).
+- The recorded result is in `docs/archive/MIGRATION_BASELINE.md` (final M6 section).
 
 ### validate_config.py
 
@@ -250,7 +250,7 @@ binary-level half of the verification that `ctest` cannot do (it needs real
 brokers, TLS endpoints and an unclean client kill).
 
 ```bash
-bash scripts/generate_mqtt_test_certs.sh          # cert/ (gitignored)
+bash scripts/generate_mqtt_test_certs.sh          # optional: the gate generates cert/ itself when it is empty (gitignored, test-only keys)
 bash scripts/validate_broker_integration_tests.sh build
 ```
 

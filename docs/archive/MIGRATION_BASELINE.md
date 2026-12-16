@@ -3,7 +3,7 @@
 Reference results of the POSIX profiles, the unit-test suite, the size of the
 `osal_tests` binary and the `tools/check_deps.py` report, recorded **before**
 the structural changes of the migration (M0 exit criterion: *"baseline
-zielony"*, see `docs/MIGRATION_PLAN.md`, section 4). The later sections record
+zielony"*, see `docs/archive/MIGRATION_PLAN.md`, section 4). The later sections record
 the same checks after the M2 decoupling stage, the M3 move/rename stage
 (TASK-017, TASK-018) and, in the **Final state (M6 / TASK-026)** section, the
 completed layering, the example projects and the image size report of the
@@ -790,7 +790,7 @@ does not depend on the network stack.
 
 # Home Assistant enablement (TASK-027–TASK-035)
 
-The Home Assistant product-enablement plan (`docs/adr/0002-ha-product-enablement.md`)
+The Home Assistant product-enablement plan (`docs/archive/0002-ha-product-enablement.md`)
 landed on top of the M6 tree and closed the three gaps that blocked the
 `hq_led_lamp` migration: the verified-mTLS transport composition (G1), the
 broker last will (G2) and the dimmable light entity (G3). This section records
@@ -801,7 +801,7 @@ baseline and this section is the HA baseline the product pins.
 
 | Item | Value |
 | --- | --- |
-| Git commit | the TASK-035 commit (see `docs/adr/0002-ha-product-enablement.md`, "Closeout (TASK-035)") |
+| Git commit | the TASK-035 commit (see `docs/archive/0002-ha-product-enablement.md`, "Closeout (TASK-035)") |
 | Host | `Linux 7.2.10-200.fc44.x86_64` |
 | Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
 | CMake / CTest | 4.3.0 / 4.3.0 |

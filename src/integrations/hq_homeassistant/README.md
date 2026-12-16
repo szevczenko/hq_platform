@@ -268,7 +268,7 @@ clamping, and publishes the state it actually applied.
   available;
 * `tests/hq_homeassistant/ha_mtls_broker_test.c` — the adapter over **mutual
   TLS** against a broker whose listener demands a client certificate: the
-  TASK-033 composition (discovery/state/availability on the wire), the
+  verified-transport composition (discovery/state/availability on the wire), the
   availability will on an unclean kill, and the negative cases (a client signed
   by an unknown CA, a hostname-mismatch endpoint, a plaintext CONNECT against
   the TLS port) with verification never bypassed;

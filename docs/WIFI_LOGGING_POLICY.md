@@ -1,4 +1,4 @@
-# Wi-Fi Logging Policy — No Credential Logs (TASK-120)
+# Wi-Fi Logging Policy — No Credential Logs
 
 ## Guarantee
 

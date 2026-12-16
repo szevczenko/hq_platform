@@ -33,7 +33,7 @@ test below requires the configure step to fail with its expected message.
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration (`HQ_THINGSBOARD`) |
 | `mqtt_message_bound_too_small.defconfig` | `MQTT_APP_MESSAGE_MAX_LEN` below its documented minimum (512), so the message bound could not carry a discovery document |
 
-The last two were added by TASK-035 for the Kconfig surface of the Home
+The last two were added for the Kconfig surface of the Home
 Assistant plan: `MQTT_APP_MESSAGE_MAX_LEN` is the only Kconfig symbol that plan
 introduced (raised in lock-step with `HA_DISCOVERY_PAYLOAD_MAX_BYTES` for the
 dimmable light document), and `homeassistant_without_mqtt.defconfig` mirrors the

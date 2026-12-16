@@ -1,8 +1,7 @@
 # hq_platform MQTT topic and payload contract, version 1.
 #
 # Source of truth for the broker-facing interface of every hq_platform device.
-# Reference: c4_model/documentation/03-protokoly-i-kontrakty.md, section 5
-# ("Kontrakt tematów MQTT (v1)"). Format documentation: docs/CONTRACTS.md.
+# Format documentation: docs/CONTRACTS.md.
 #
 # Conventions of this document
 # ----------------------------
