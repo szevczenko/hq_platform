@@ -26,7 +26,7 @@ jobs:
       # Blocking mode: a dependency cycle, an #include of a component that is
       # not declared as a dependency, or a dependency the layer matrix
       # (tools/layers.yml) forbids fails the job. The matrix describes the
-      # target state of the migration (docs/MIGRATION_PLAN.md, M2 exit
+      # target state of the migration (docs/archive/MIGRATION_PLAN.md, M2 exit
       # criterion: zero violations).
       - name: Check component dependencies
         run: python3 tools/check_deps.py --strict

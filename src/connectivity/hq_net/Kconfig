@@ -40,7 +40,8 @@ config HQ_NET_ETH
     Provide the network service on top of an Ethernet interface, for devices
     that carry no Wi-Fi component at all. The ESP-IDF esp_eth backend is
     introduced when Ethernet hardware is part of a product; until then the
-    backend implements the interface and reports that the link cannot be
-    brought up, so an Ethernet-only configuration still compiles and links.
+    backend is a SKELETON: it implements the interface and reports that the
+    link cannot be brought up, so an Ethernet-only configuration still
+    compiles and links but has no working network.
 
 endmenu

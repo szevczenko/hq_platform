@@ -11,7 +11,7 @@ the component sources, builds the component dependency graph and reports:
   (``REQUIRES`` / ``PRIV_REQUIRES``) of the including component,
 * layer-matrix violations: ``tools/layers.yml`` maps every component to an
   architectural layer and lists the layers each layer may depend on.  The
-  shipped matrix reflects the target state from ``docs/MIGRATION_PLAN.md``.
+  shipped matrix reflects the target state from ``docs/archive/MIGRATION_PLAN.md``.
 
 The dependency graph used for the cycle and layer checks is the union of the
 declared dependencies and the dependencies derived from ``#include``

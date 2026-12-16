@@ -1,7 +1,7 @@
 # POSIX core-only profile: the platform core plus the diagnostic CLI.
 #
 # The smallest complete image of the platform and the reference for the
-# downward-only dependency direction (docs/MIGRATION_PLAN.md, M2 exit
+# downward-only dependency direction (docs/archive/MIGRATION_PLAN.md, M2 exit
 # criterion): exactly the six core components are built -
 #
 #   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd

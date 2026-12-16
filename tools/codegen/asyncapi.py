@@ -9,8 +9,7 @@ The document is an AsyncAPI 3.0 document with two hq extensions per channel
 contract instead of in the C code. This module validates the structure the
 generator relies on and turns every channel into a :class:`Topic`.
 
-The format is documented in ``docs/CONTRACTS.md``; the topic namespace follows
-``c4_model/documentation/03-protokoly-i-kontrakty.md`` section 5.
+The format and the topic namespace are documented in ``docs/CONTRACTS.md``.
 """
 
 from __future__ import annotations

@@ -5,8 +5,7 @@
  * @file hq_puzzle_gpio_input.h
  * @brief Sample puzzle implementation: digital input -> solved.
  *
- * Reference architecture: c4_model/documentation/02-escape-room.md, section 3
- * (the `button_sequence`/`gpio_combo` style puzzle of the class diagram).  This
+ * It follows the `button_sequence`/`gpio_combo` style puzzle.  This
  * implementation exists to exercise the hq_puzzle API in the unit tests - it is
  * not a product driver: it reads the digital level through an injected
  * callback instead of the HAL, so the test controls the input without any

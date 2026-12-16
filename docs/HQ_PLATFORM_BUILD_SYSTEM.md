@@ -502,7 +502,7 @@ the `hq_` prefix. The current map is:
 | `hq_cmd` | `src/tools/hq_cmd` | tools |
 
 The directories are the layer layout of the target architecture
-(`docs/MIGRATION_PLAN.md` section 3, `docs/ARCHITECTURE.md`).
+(`docs/archive/MIGRATION_PLAN.md` section 3, `docs/ARCHITECTURE.md`).
 
 The Kconfig symbols are **not** renamed: `HQ_OSAL`, `HQ_WIFI`,
 `HQ_WIFI_PROVISIONING` and `HQ_THINGSBOARD` stay as they are (they are
@@ -536,6 +536,6 @@ Each rename was checked against the components shipped with ESP-IDF
 No component kept a prefix-less name, so no exception has to be recorded here.
 Since the project has no products and no releases, no alias, shim or
 deprecation path is provided for the old names: no build description, script,
-test or path of the current tree uses them any more. `docs/MIGRATION_BASELINE.md`
+test or path of the current tree uses them any more. `docs/archive/MIGRATION_BASELINE.md`
 keeps the pre-migration component names only inside its historical measurement
 snapshot, which is not a build input.

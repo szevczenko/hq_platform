@@ -1,6 +1,6 @@
 """Contract tests for the core-only profiles and the strict dependency gate.
 
-TASK-016 of the migration plan (``docs/MIGRATION_PLAN.md``, M2 exit criterion)
+The migration plan (``docs/archive/MIGRATION_PLAN.md``, M2 exit criterion)
 adds two build-system contracts:
 
 * ``defconfig/posix_core_only.defconfig`` and

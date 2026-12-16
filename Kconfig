@@ -18,18 +18,6 @@ config HQ_PLATFORM_ESP
   help
     Build for ESP32 microcontroller
 
-config HQ_PLATFORM_STM32
-  bool "STM32 (ARM Cortex-M)"
-  depends on BROKEN
-  help
-    Build for STM32 microcontroller family
-
-config HQ_PLATFORM_NXP
-  bool "NXP (i.MX/MCUX)"
-  depends on BROKEN
-  help
-    Build for NXP i.MX or MCUX platforms
-
 endchoice
 
 endmenu
@@ -77,8 +65,8 @@ config HQ_INTEGRATION_NODERED
   bool "Node-RED bridge"
   depends on HQ_MQTT
   help
-    Node-RED bridge. The component follows in a later migration stage; the
-    option reserves the integration slot.
+    Reserved integration slot: there is no component behind it yet. It is
+    kept because the escape-room game controller (Node-RED) will use it.
 
 endchoice
 

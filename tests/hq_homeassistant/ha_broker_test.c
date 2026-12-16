@@ -57,7 +57,7 @@
 
 /* The harness starts a dedicated plaintext broker for this suite. Plain MQTT
  * keeps the case independent of the generated certificate set: the light
- * entity, not the PKI, is what it verifies (TASK-034 owns the mTLS case). */
+ * entity, not the PKI, is what it verifies (the mTLS suite owns that case). */
 #define BROKER_PORT 1889
 #define BROKER_URL_ENV "HQ_HA_LIGHT_BROKER_URL"
 #define BROKER_URL_DEFAULT "mqtt://127.0.0.1:1889"
@@ -212,7 +212,7 @@ static void observer_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
 	switch (ev) {
 	case MG_EV_CONNECT:
 		/* Only an mqtts:// broker needs TLS here; the harness broker is
-		 * plaintext and the PKI is TASK-034's case. */
+		 * plaintext and the PKI is the mTLS suite's case. */
 		if (mg_url_is_ssl(broker_url())) {
 			struct mg_tls_opts tls;
 

@@ -2,7 +2,7 @@
 #
 # scripts/image_size_report.sh - image size report for the reference profiles
 #
-# The M6 quality gate of docs/MIGRATION_PLAN.md asks for the size of the
+# The M6 quality gate of docs/archive/MIGRATION_PLAN.md asks for the size of the
 # core-only image versus the smart-home (Wi-Fi) image: the core-only profile is
 # the smallest complete platform image and the smart-home profile is the
 # reference product image. The report reads the ESP-IDF application binaries

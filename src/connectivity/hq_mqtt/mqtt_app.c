@@ -809,7 +809,7 @@ static void mqtt_connect(void)
 	}
 
 	if (!address || address[0] == '\0') {
-		osal_log_error("MQTT address is empty");
+		osal_log_error("MQTT address is empty: provide mqtt.json or set CONFIG_MQTT_DEFAULT_ADDRESS");
 		return;
 	}
 

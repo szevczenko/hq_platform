@@ -1,10 +1,8 @@
 # Contracts and code generation
 
-Status: implemented (`contracts/`, `tools/codegen/`). Related:
-`c4_model/documentation/03-protokoly-i-kontrakty.md` (protocol analysis and the
-topic namespace), `c4_model/documentation/04-hq-platform-repo-layout.md`
-(section 3: `contracts/` is the source of truth), `docs/MIGRATION_PLAN.md`
-(stage M4).
+Status: implemented (`contracts/`, `tools/codegen/`). `contracts/` is the source of
+truth for the topic namespace and the device contracts. History: stage M4 of
+`docs/archive/MIGRATION_PLAN.md`.
 
 ## 1. Why contracts
 
@@ -60,7 +58,7 @@ cmake/codegen.cmake               build-time generation helper
 ```
 
 The CANopen object-dictionary mapping of the same entities, commands and
-parameters is added later by `hq_platform-can-tasks.md` TASK-103, which extends
+parameters is added later by the CAN backlog (ARCH-12), which extends
 the device schema with a `canopen` section and the generator with the
 object-dictionary sources. It is deliberately not part of the format yet.
 
@@ -402,7 +400,7 @@ the generated header.
 ## 7. Extending the format
 
 1. **New member of a device descriptor** (for example the `canopen` section of
-   TASK-103): add it to `contracts/devices/schema.json`, extend
+   ARCH-12): add it to `contracts/devices/schema.json`, extend
    `tools/codegen/contract.py` (model plus semantic checks) and
    `tools/codegen/cheader.py` (rendering), and add tests. The schema rejects
    unknown members on purpose, so a document cannot carry a section the

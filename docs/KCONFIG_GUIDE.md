@@ -9,12 +9,11 @@ hq_platform uses [Kconfig](https://www.kernel.org/doc/html/latest/kbuild/kconfig
 (via Python [kconfiglib](https://github.com/ulfalber/Kconfiglib)) for
 compile-time configuration. The system is architecture-independent and works
 across all supported targets. POSIX and ESP32 profiles are implemented;
-the STM32/NXP platform symbols exist but are marked `BROKEN` until the
-backends land.
+other platforms (STM32, NXP) have no symbol until a real port lands.
 
 ```
 Kconfig (root)
-├── platform choice: HQ_PLATFORM_{POSIX,ESP,STM32,NXP}
+├── platform choice: HQ_PLATFORM_{POSIX,ESP}
 ├── integration choice: HQ_INTEGRATION_{NONE,THINGSBOARD,HOMEASSISTANT,NODERED}
 ├── lifecycle gates: HQ_APP_GATE_{NETWORK,PROVISIONING,TLS,SYNC,HEARTBEAT}
 ├── source "src/core/hq_osal/Kconfig"
@@ -243,8 +242,6 @@ Platform selection is a choice:
 |--------|---------|---------|
 | `HQ_PLATFORM_POSIX` | POSIX (Linux/Windows/macOS) | `y` |
 | `HQ_PLATFORM_ESP` | ESP32 (ESP-IDF) | `n` |
-| `HQ_PLATFORM_STM32` | STM32 (not implemented, `depends on BROKEN`) | `n` |
-| `HQ_PLATFORM_NXP` | NXP (not implemented, `depends on BROKEN`) | `n` |
 
 Integration selection is a choice — exactly one integration per image, and
 every option requires the MQTT client:
@@ -254,7 +251,7 @@ every option requires the MQTT client:
 | `HQ_INTEGRATION_NONE` | No integration | `n` |
 | `HQ_INTEGRATION_THINGSBOARD` | ThingsBoard (`HQ_THINGSBOARD`) | `y` |
 | `HQ_INTEGRATION_HOMEASSISTANT` | Home Assistant MQTT discovery (`HQ_HOMEASSISTANT`) | `n` |
-| `HQ_INTEGRATION_NODERED` | Node-RED bridge (component follows) | `n` |
+| `HQ_INTEGRATION_NODERED` | Node-RED bridge (reserved slot, no component yet) | `n` |
 
 `HQ_THINGSBOARD` and `HQ_HOMEASSISTANT` have no prompt: each follows its
 `HQ_INTEGRATION_*` option, so the integration and the component it builds can
@@ -268,7 +265,7 @@ selectable, so "no backend" is exactly "no network":
 |--------|---------|------------|---------|
 | `HQ_NET` | Network service (IP connectivity) | `HQ_OSAL`; a backend (`HQ_NET_WIFI \|\| HQ_NET_ETH`) | `y` |
 | `HQ_NET_WIFI` | Wi-Fi network backend | `HQ_WIFI` | `y` |
-| `HQ_NET_ETH` | Ethernet network backend (ESP stub until `esp_eth` lands) | `HQ_PLATFORM_ESP` | `n` |
+| `HQ_NET_ETH` | Ethernet network backend (skeleton, no working link until `esp_eth` lands) | `HQ_PLATFORM_ESP` | `n` |
 
 Consequences of the closure:
 
@@ -306,7 +303,7 @@ added:
 |--------|---------|-----------------|
 | `HQ_MQTT_BACKEND_MONGOOSE` | MQTT transport backend (choice `HQ_MQTT_BACKEND`) | `y` (the only backend today) |
 | `MQTT_APP_MESSAGE_MAX_LEN` | Bound of one published/received MQTT message, including the NUL | `512..65536`, default `1536` |
-| `MQTT_DEFAULT_ADDRESS` | Broker URL used when `mqtt.json` is absent | string |
+| `MQTT_DEFAULT_ADDRESS` | Broker URL used when `mqtt.json` is absent (empty by default: the client then reports "MQTT address is empty") | string |
 | `MQTT_DEFAULT_SSL` | TLS mode used when `mqtt.json` is absent | `n` |
 
 `MQTT_APP_MESSAGE_MAX_LEN` defaults to `HA_DISCOVERY_PAYLOAD_MAX_BYTES`

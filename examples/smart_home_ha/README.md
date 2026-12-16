@@ -131,9 +131,9 @@ does nothing else about TLS: the adapter composes the verified session with
 reconnect and releases the snapshot on `hq_integration_deinit()`. The example
 never calls `mqtt_config_apply_verified()`, `mqtt_config_set_*()` or
 `mqtt_app_set_will()` itself — a second transport owner is a documented reject
-(see [docs/adr/0002-ha-product-enablement.md](../../docs/adr/0002-ha-product-enablement.md)
+(see [docs/archive/0002-ha-product-enablement.md](../../docs/archive/0002-ha-product-enablement.md)
 and the platform README, "Home Assistant integration contract"). This is the
-same composition `hq_led_lamp` uses in its TASK-502.
+same composition `hq_led_lamp` uses in its product build.
 
 ## Published topics and payloads
 

@@ -1,10 +1,9 @@
 # HQ Platform Architecture
 
 Status: implementation of the target layout, final state of the migration
-(M6 / TASK-026). Sources of truth:
-`c4_model/documentation/04-hq-platform-repo-layout.md`,
-`c4_model/decisions/0004-hq-platform-repo-layout.md` and
-`docs/MIGRATION_PLAN.md` (sections 2, 3 and 6).
+(M6). This document is the current description of the architecture; the
+migration records it came from are kept in `docs/archive/` (`MIGRATION_PLAN.md`,
+sections 2, 3 and 6).
 
 This document describes the layer tree that the repository implements today,
 the dependency matrix that is enforced by `tools/check_deps.py --strict`, and
@@ -45,8 +44,7 @@ The domain layer is populated by `hq_safety` (heartbeat watchdog, manual mode,
 timeout policy) and `hq_puzzle` (escape-room puzzle API: C vtable, state
 machine, static puzzle list and startup configuration loading). A domain
 component may use only the core and io interfaces; channels, storage, clock and
-transport are injected by the profile (see
-`c4_model/documentation/02-escape-room.md`).
+transport are injected by the profile.
 
 One layer of the C4 target model is not populated yet:
 
@@ -58,9 +56,8 @@ No layer directory is created for a layer without components.
 
 ## 2. Dependency matrix
 
-Dependencies point downwards only. The matrix below is the normative one and
-mirrors section 4 of
-`c4_model/documentation/04-hq-platform-repo-layout.md`:
+Dependencies point downwards only. The matrix below is the normative one; it is
+enforced by `tools/check_deps.py` from `tools/layers.yml`:
 
 | from \ to | core | hal | io | domain | connectivity | fieldbus | integrations |
 | --------- | ---- | --- | -- | ------ | ------------ | -------- | ------------ |
@@ -92,7 +89,7 @@ Consequences visible in the current tree:
   both — it applies the `hq_integration_config_t` TLS material itself and
   registers the availability will — so an application publishes only its state
   document and answers commands (see the platform README, "Home Assistant
-  integration contract", and `docs/adr/0002-ha-product-enablement.md`).
+  integration contract", and `docs/archive/0002-ha-product-enablement.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph
@@ -175,7 +172,7 @@ tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
 gate result is **26 passed, 0 failed, 0 skipped** with ESP-IDF
 (`20 passed, 0 failed, 6 skipped` without it); the recorded results are in
-`docs/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
+`docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,
 the Home Assistant mTLS suite and the two ThingsBoard suites) against local

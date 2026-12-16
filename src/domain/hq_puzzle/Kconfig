@@ -10,8 +10,7 @@ config HQ_PUZZLE
     type, state, attempt counter, solved flag, persistent configuration), the
     compile-time puzzle list and the startup configuration loading through an
     injected store. A sample implementation (digital input -> solved) is part
-    of the component for the unit tests. See
-    c4_model/documentation/02-escape-room.md.
+    of the component for the unit tests.
 
     The component has no I/O, network or fieldbus dependency: channels,
     storage and transport are injected by the profile.

@@ -5,9 +5,7 @@
  * @file hq_puzzle.h
  * @brief Escape-room puzzle API: C vtable, state machine and common traits.
  *
- * Reference architecture: c4_model/documentation/02-escape-room.md, sections 2
- * (firmware layers), 3 ("API `Puzzle` (poziom kodu, w C)") and 5 ("Konfiguracja
- * zagadek").  A puzzle is pure domain logic: it knows its states, its attempt
+ * A puzzle is pure domain logic: it knows its states, its attempt
  * counter and its persistent configuration, and it knows nothing about MQTT,
  * CANopen, GPIO or time.  Physical channels and the transport are injected by
  * the profile through the vtable and through the callbacks of this header.

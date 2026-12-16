@@ -1449,7 +1449,7 @@ if(NOT ESP_PLATFORM)
 
     message(STATUS "Tests: Building Home Assistant integration test application (hq_homeassistant_tests)")
 
-    # ---- Home Assistant verified-TLS transport composition (TASK-033) ----
+    # ---- Home Assistant verified-TLS transport composition ----
     # Drives the real adapter against the REAL mqtt_config codec (the one that
     # resolves `/cert/...` paths, keeps the verified snapshot and registers the
     # configuration-owner gate) while mqtt_app stays the recording double
@@ -1613,8 +1613,8 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building Home Assistant dimmable light broker test (hq_homeassistant_broker_tests)")
 
     # ---- Home Assistant adapter over mutual TLS against a real broker ----
-    # (TASK-034) The mTLS end-to-end case: the adapter connects through the
-    # verified-transport composition of TASK-033 (mqtts:// + CA + client
+    # The mTLS end-to-end case: the adapter connects through the
+    # verified-transport composition (mqtts:// + CA + client
     # certificate/key) to a TLS Mosquitto that demands a client certificate.
     # The certificates come from scripts/generate_mqtt_test_certs.sh (and the
     # harness-generated unknown-CA/hostname-mismatch set under the gitignored
@@ -1622,7 +1622,7 @@ if(NOT ESP_PLATFORM)
     # certificate
     # or key is committed and the suite prints none.  Discovery, state and
     # availability publications are asserted on the wire, the availability
-    # will (TASK-030) is observed on an unclean kill, and the negative cases
+    # will is observed on an unclean kill, and the negative cases
     # (unknown client CA, hostname mismatch, plaintext against the TLS port)
     # run with verification never bypassed.
     #

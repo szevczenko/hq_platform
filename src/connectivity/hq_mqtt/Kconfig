@@ -65,9 +65,13 @@ config MQTT_APP_MESSAGE_MAX_LEN
 
 config MQTT_DEFAULT_ADDRESS
   string "MQTT default broker address"
-  default "mqtt://192.168.1.169:1883"
+  default ""
   help
-    Default broker URL used when mqtt.json is not present.
+    Default broker URL used when mqtt.json is not present. Empty by default:
+    there is no site-neutral broker address, so a device without mqtt.json (or
+    a profile that sets this option, for example "mqtt://broker.local:1883")
+    fails to connect with "MQTT address is empty" instead of silently
+    contacting an unrelated host.
 
 config MQTT_DEFAULT_SSL
   bool "MQTT default SSL enabled"

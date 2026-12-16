@@ -4,7 +4,7 @@
  * The component is pure domain logic: the tests drive the state machine, the
  * vtable dispatch, the compile-time puzzle list and the startup configuration
  * loading with doubles only (a recording ops table, an in-memory store and a
- * scripted digital input).  Reference: c4_model/documentation/02-escape-room.md.
+ * scripted digital input).
  */
 
 #include <stdbool.h>

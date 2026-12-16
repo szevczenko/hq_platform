@@ -89,13 +89,13 @@ messages only.
 
 | Id | Question | Blocks | Recommended default |
 | --- | --- | --- | --- |
-| H1 | Delete the untracked `src/osal/` directory (a stray littlefs checkout with its own `.git`)? It is not referenced by any build file. | nothing | delete |
+| H1 | **Done (deleted).** Delete the untracked `src/osal/` directory (a stray littlefs checkout with its own `.git`)? It is not referenced by any build file. | nothing | delete |
 | H2 | Are the keys in `cert/` test-only material? | ARCH-05 | yes, generate them instead |
 | H3 | Where does `c4_model/` live? 15 files cite it as the source of truth and it is not in this repository. | ARCH-04 | import the cited documents into `docs/`, or drop the references |
 | H4 | CANopen stack: adopt an existing one (for example CANopenNode) or write a minimal subset? | ARCH-13 | adopt an existing stack |
 | H5 | Is STM32 (or another non-ESP MCU) a real target for CAN nodes or agricultural controllers? | ARCH-31 priority | — |
 | H6 | Rename `hq_safety`? It is a heartbeat watchdog and a manual-mode flag, not functional safety. | ARCH-33 | rename to `hq_liveness` |
-| H7 | Does a product need Ethernet soon (the escape-room gateway might)? | ARCH-03 | remove the stub now, add a real backend when hardware exists |
+| H7 | Does a product need Ethernet soon (the escape-room gateway might)? | ARCH-03 | **Decided:** a board with Ethernet exists, a backend is planned; keep `HQ_NET_ETH` (skeleton). Node-RED slot kept for the escape room |
 
 ## 3. Order of work
 
@@ -175,6 +175,11 @@ the "defaults to y" paragraph in `docs/ARCHITECTURE.md` are corrected.
 
 ### ARCH-03 Remove options that have no implementation
 
+> **Status: partly done.** STM32/NXP removed. `HQ_NET_ETH` and
+> `HQ_INTEGRATION_NODERED` deliberately kept (see H7); their help texts now say
+> they are a skeleton / reserved slot. The "no symbol without code" criterion is
+> therefore not met for these two.
+
 **Problem.** The Kconfig tree advertises things that do not exist:
 
 - `HQ_INTEGRATION_NODERED` — a choice entry with no component.
@@ -204,6 +209,12 @@ column of the table in `src/integrations/hq_integration/include/hq_integration.h
 green.
 
 ### ARCH-04 Documentation and defaults cleanup
+
+> **Status: done.** `c4_model` references removed (H3 resolved as "drop the
+> references": the cited documents are not available, the explanations stay in
+> the text); migration records moved to `docs/archive/`; `TASK-nnn` markers
+> removed from code and docs outside the archive; `MQTT_DEFAULT_ADDRESS` is
+> empty; `hq_led_lamp/docs/MIGRATION_PLAN.md` deleted by the owner's decision.
 
 **Problem.**
 - 15 files cite `c4_model/...` as the source of truth; the directory is not in

@@ -5,8 +5,7 @@
 # A component always may depend on components of its own layer.
 #
 # The matrix mirrors the target state of the migration:
-#   docs/MIGRATION_PLAN.md, section 3 (docelowa struktura repo)
-#   c4_model/documentation/04-hq-platform-repo-layout.md, section 4
+#   docs/archive/MIGRATION_PLAN.md, section 3 (docelowa struktura repo)
 #
 # `components` maps a component (the ESP-IDF component name, which is the
 # directory basename and carries the `hq_` prefix in both build branches) to
