@@ -148,7 +148,8 @@ config HQ_APP_GATE_HEARTBEAT
   default y
   depends on HQ_APP_SERVICES
   help
-    Wait for the first heartbeat of the local safety logic. The gate has no
+    Wait for the first heartbeat reported through the app-services
+    heartbeat API (hq_app_state); it does not need hq_safety. The gate has no
     connectivity dependency: a device with no network still reports liveness,
     and a fieldbus-only profile reaches ONLINE through this gate. A profile
     with no network gate waits in HEARTBEAT for a valid beat before ONLINE;

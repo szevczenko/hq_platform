@@ -76,6 +76,14 @@ ALLOWED_ENABLED_SYMBOLS = {
 }
 
 
+#: Domain logic is opt-in. posix_core_only enables it so the gate (which runs
+#: ``ctest -L unit`` on that profile) still executes the domain unit tests.
+DOMAIN_SYMBOLS_BY_PROFILE = {
+    "posix_core_only": {"HQ_SAFETY", "HQ_PUZZLE"},
+    "esp_core_only": set(),
+}
+
+
 def load_profile(name: str):
     """The Kconfig tree evaluated with the given profile."""
 
@@ -168,7 +176,8 @@ def test_core_only_defconfig_names_only_core_symbols(profile: str) -> None:
     unexpected = {
         symbol
         for symbol in _ENABLED_RE.findall(text)
-        if symbol.startswith("HQ_") and symbol not in ALLOWED_ENABLED_SYMBOLS
+        if symbol.startswith("HQ_")
+        and symbol not in ALLOWED_ENABLED_SYMBOLS | DOMAIN_SYMBOLS_BY_PROFILE[profile]
     }
 
     assert unexpected == set()

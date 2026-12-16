@@ -136,22 +136,25 @@ component and none of its integration-specific headers are built.
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
 | `posix` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
-| `posix_minimal` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` | Provisioning-focused host image and demo |
-| `posix_no_net` | POSIX | `hq_safety`, `hq_puzzle` | Production-like core image without a shell or any connectivity component |
+| `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_safety`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_safety`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
-| `esp` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
-| `esp_provisioning` | ESP32 | same as `posix` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
-| `esp_core_only` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_cmd` | ESP32 counterpart of `posix_core_only` |
-| `smart_home_wifi` | ESP32 | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
-| `smart_home_ha` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
+| `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
+| `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
+| `esp_core_only` | ESP32 | `hq_cmd` | ESP32 counterpart of `posix_core_only` |
+| `smart_home_wifi` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Smart-home image of `examples/smart_home_button` (ThingsBoard) |
+| `smart_home_ha` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_homeassistant` | Home Assistant image of `examples/smart_home_ha` (MQTT discovery) |
 | `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` plus `hq_cmd` | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
 `hq_app_services`, `hq_hal` and `hq_input`. The two domain components
-`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and
-default to `y`, so they are part of every image as well; the profile table
-lists them explicitly. `hq_cmd` remains optional: the core-only profile ships
+`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and are
+opt-in: both default to `n`, so a product image (for example the smart-home
+profiles) does not link the escape-room API. Only `posix` and
+`posix_core_only` enable them explicitly; they keep the domain unit tests
+(`ctest -L domain`) in the gate, which runs `ctest -L unit` on
+`posix_core_only`. The profile table lists the components each profile enables. `hq_cmd` remains optional: the core-only profile ships
 it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,
 and the ESP profiles enable it because the root ESP-IDF project builds the
 CLI demo.
