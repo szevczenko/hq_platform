@@ -646,8 +646,10 @@ cmake --build build
 ctest --test-dir build -L unit --output-on-failure
 
 # Broker-backed integration tests (Mosquitto/TLS containers; needs Docker and
-# `bash scripts/generate_mqtt_test_certs.sh`). Cases whose infrastructure is
-# missing are reported NOT RUN, never as a pass.
+# openssl). The test-only TLS material is generated into the gitignored cert/
+# directory by scripts/generate_mqtt_test_certs.sh, which the script calls
+# itself. Cases whose infrastructure is missing are reported NOT RUN, never as
+# a pass.
 bash scripts/validate_broker_integration_tests.sh build
 
 # Python tool tests (dependency checker and contract codegen).

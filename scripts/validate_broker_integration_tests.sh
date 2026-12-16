@@ -6,7 +6,8 @@
 # their documented harnesses:
 #
 #   * mqtt_functional_tests         local TLS broker on 127.0.0.1:8883
-#                                   (certificates from the repo `cert/` dir)
+#                                   (certificates generated into the gitignored
+#                                   `cert/` dir by scripts/generate_mqtt_test_certs.sh)
 #   * mqtt_will_broker_tests        plaintext Mosquitto on 127.0.0.1:1887;
 #                                   asserts the broker last will: a clean
 #                                   mqtt_app_deinit() does not publish it,
@@ -210,6 +211,16 @@ if ! command -v openssl >/dev/null 2>&1; then
     openssl_ok=0
 fi
 
+# The test-only TLS material is never committed: generate it into the
+# gitignored cert/ directory (a complete existing set is kept).
+if [ "$openssl_ok" -eq 1 ]; then
+    bash "$PROJECT_DIR/scripts/generate_mqtt_test_certs.sh" >/dev/null 2>&1 || \
+        note "certificate generation failed; TLS cases will be skipped"
+    # The keys are test-only; the broker containers run as another uid and
+    # must be able to read the bind-mounted files.
+    chmod 644 "$PROJECT_DIR"/cert/*.key 2>/dev/null || true
+fi
+
 # -----------------------------------------------------------------------------
 # 1) mqtt_functional_tests — TLS broker on 127.0.0.1:8883.
 # -----------------------------------------------------------------------------
@@ -220,7 +231,7 @@ if [ ! -x "$FUNC_BIN" ]; then
 elif [ "$docker_ok" -ne 1 ]; then
     skip "Docker unavailable; TLS broker on 8883 not started"
 elif [ ! -f "$PROJECT_DIR/cert/server.crt" ] || [ ! -f "$PROJECT_DIR/cert/server.key" ]; then
-    skip "repo certificates under cert/ missing (required to serve TLS on 8883)"
+    skip "certificates under cert/ missing and could not be generated (openssl needed; required to serve TLS on 8883)"
 else
     WORKDIR="$BUILD_DIR/t529_func"
     mkdir -p "$WORKDIR"

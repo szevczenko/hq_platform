@@ -247,6 +247,13 @@ on the old default address.
 
 ### ARCH-05 Generate test certificates instead of committing keys
 
+> **Status: done.** `cert/*.key|crt|pem` are gitignored and removed from the
+> index (H2 assumed: test-only material). `scripts/generate_mqtt_test_certs.sh`
+> is idempotent (`--force` regenerates); `validate_broker_integration_tests.sh`
+> and the `cmd_demo` ESP example generate `cert/` when it is empty.
+> **The old keys are still in the git history** and must be treated as public;
+> rewriting history is left to a human. Nothing but tests may trust that CA.
+
 **Problem.** `cert/` holds committed private keys (`ca.key`, `server.key`,
 `client.key`). `scripts/generate_mqtt_test_certs.sh` already exists.
 
@@ -261,19 +268,6 @@ ignored directory; `cert/*.key` and `cert/*.crt` leave the index.
 **Constraint.** Depends on H2. Removing the files from the index does not
 remove them from history; the plan states that and leaves history rewriting to
 a human.
-
-### ARCH-06 Reduce the ThingsBoard demo set (later)
-
-**Problem.** `examples/` contains 12 ThingsBoard demos, each with an ESP-IDF
-project and most with their own README. They exercise `tb_*.h` directly rather
-than `hq_integration.h`.
-
-**Goal.** Keep the demos that document something unique (firmware update,
-provisioning/claiming, TLS) and one product-style example per integration
-(`smart_home_button`, `smart_home_ha`). Fold the rest into tests.
-
-**Start after** ARCH-20, because the example set should demonstrate the
-revised integration contract.
 
 ---
 
@@ -468,6 +462,19 @@ migration note.
 **Done when.** `grep -i light src/integrations/hq_integration` returns
 nothing; both smart-home examples pass their smoke tests unchanged on the
 wire.
+
+### ARCH-06 Reduce the ThingsBoard demo set (later)
+
+**Problem.** `examples/` contains 12 ThingsBoard demos, each with an ESP-IDF
+project and most with their own README. They exercise `tb_*.h` directly rather
+than `hq_integration.h`.
+
+**Goal.** Keep the demos that document something unique (firmware update,
+provisioning/claiming, TLS) and one product-style example per integration
+(`smart_home_button`, `smart_home_ha`). Fold the rest into tests.
+
+**Start after** ARCH-20, because the example set should demonstrate the
+revised integration contract.
 
 ### ARCH-21 Generate entity descriptors from `contracts/`
 

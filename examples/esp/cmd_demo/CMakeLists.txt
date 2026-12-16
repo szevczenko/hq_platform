@@ -22,6 +22,15 @@ include(${HQ_REPO_ROOT}/cmake/hq_components.cmake)
 hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS hq_osal hq_mqtt hq_cmd hq_mongoose hq_wifi hq_thingsboard hq_integration hq_app_services)
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
+# cert/ holds generated, gitignored test material: create it when absent.
+if(NOT EXISTS ${HQ_REPO_ROOT}/cert/ca.crt)
+  execute_process(COMMAND bash ${HQ_REPO_ROOT}/scripts/generate_mqtt_test_certs.sh
+                  RESULT_VARIABLE HQ_CERT_RESULT)
+  if(NOT HQ_CERT_RESULT EQUAL 0)
+    message(FATAL_ERROR "cert/ is empty and scripts/generate_mqtt_test_certs.sh failed (openssl required)")
+  endif()
+endif()
+
 if(COMMAND littlefs_create_partition_image)
   littlefs_create_partition_image(storage ${HQ_REPO_ROOT}/cert FLASH_IN_PROJECT)
 else()

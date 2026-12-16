@@ -250,7 +250,7 @@ binary-level half of the verification that `ctest` cannot do (it needs real
 brokers, TLS endpoints and an unclean client kill).
 
 ```bash
-bash scripts/generate_mqtt_test_certs.sh          # cert/ (gitignored)
+bash scripts/generate_mqtt_test_certs.sh          # optional: the gate generates cert/ itself when it is empty (gitignored, test-only keys)
 bash scripts/validate_broker_integration_tests.sh build
 ```
 
