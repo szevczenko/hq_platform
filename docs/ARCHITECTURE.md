@@ -184,13 +184,13 @@ The ESP-IDF application images built by the gate on `esp32` (ESP-IDF v5.5.4):
 
 | Profile | `hq_platform.bin` | Purpose |
 | ------- | ----------------- | ------- |
-| `esp_core_only` | **229 984 B** (224.6 KiB) | core-only reference image |
-| `esp` | 995 968 B (972.6 KiB) | full ESP image without provisioning |
-| `esp_provisioning` | 995 968 B (972.6 KiB) | full ESP image with provisioning |
-| `smart_home_wifi` | **995 968 B** (972.6 KiB) | smart-home product image (ThingsBoard) |
-| `smart_home_ha_esp` | 982 400 B (959.4 KiB) | smart-home product image (Home Assistant) |
+| `esp_core_only` | **229 664 B** (224.3 KiB) | core-only reference image |
+| `esp` | 990 736 B (967.6 KiB) | full ESP image without provisioning |
+| `esp_provisioning` | 990 768 B (967.6 KiB) | full ESP image with provisioning |
+| `smart_home_wifi` | **990 768 B** (967.6 KiB) | smart-home product image (ThingsBoard) |
+| `smart_home_ha_esp` | 977 280 B (954.4 KiB) | smart-home product image (Home Assistant) |
 
 The size report required by the M6 quality gate compares the core-only image
 with the smart-home Wi-Fi image: `smart_home_wifi - esp_core_only =
-765 984 B` (748.0 KiB, 4.33x). `scripts/image_size_report.sh` prints the
+761 104 B` (743.3 KiB, 4.31x). `scripts/image_size_report.sh` prints the
 table and the delta from the build directories left by the gate.

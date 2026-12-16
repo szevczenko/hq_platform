@@ -41,6 +41,12 @@ suffix, then by unique basename.  Directives that do not resolve to a
 component header (system/toolchain/third-party headers, generated files) are
 ignored.
 
+One exception: a component whose ``CMakeLists.txt`` names a ``third_party/<dir>``
+tree (``hq_mongoose`` -> ``third_party/mongoose``) *exposes* the headers that sit
+directly in that directory (``mongoose.h``).  They are owned by that component,
+so a consumer must declare it in ``REQUIRES``/``PRIV_REQUIRES`` exactly as if
+the header lived below ``src/``.
+
 Modes
 -----
 ``--report`` (default)  print the violations, always exit 0
@@ -358,6 +364,21 @@ def _wrapper_child(directory: Path) -> Optional[Path]:
     return None
 
 
+_THIRD_PARTY_RE = re.compile(r"third_party/([A-Za-z0-9_.-]+)")
+
+
+def _exposed_third_party_headers(directory: Path, root: Path) -> List[str]:
+    """Top-level headers of the ``third_party/<dir>`` trees the component names."""
+
+    text = _strip_cmake_comments(_read_text(directory / "CMakeLists.txt"))
+    headers: Set[str] = set()
+    for name in _THIRD_PARTY_RE.findall(text):
+        tree = root / "third_party" / name
+        if tree.is_dir():
+            headers.update(path.name for path in tree.glob("*.h"))
+    return sorted(headers)
+
+
 def discover_components(src_root: Path, root: Path) -> List[Component]:
     """Discover all components below ``src_root``."""
 
@@ -394,6 +415,9 @@ def discover_components(src_root: Path, root: Path) -> List[Component]:
             _relative_posix(path, directory)
             for path in _iter_files(directory, ".h")
         ]
+        component.headers.extend(
+            _exposed_third_party_headers(directory, root)
+        )
         components.append(component)
 
     return _resolve_duplicate_names(components)
