@@ -1,0 +1,80 @@
+/**
+ * @file er_node.h
+ * @brief Escape-room puzzle node: one GPIO-input puzzle, a heartbeat
+ *        supervision and a CAN link.
+ *
+ * Threading: the CAN receive callbacks only record what arrived (atomics).
+ * Everything that touches the puzzle and the safety logic runs inside
+ * er_node_step(), which the owner calls from one task every few milliseconds.
+ *
+ * Supervision: the game-master heartbeat is counted only while the puzzle is
+ * ACTIVE. A node that has not been started cannot time out, and a node that
+ * boots before the gateway does not unlock anything. When the heartbeat is
+ * missing for heartbeat_timeout_ms while ACTIVE, the node applies its
+ * fail-safe policy (hq_puzzle_on_failsafe) and reports the failsafe flag.
+ */
+
+#ifndef ER_NODE_H
+#define ER_NODE_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "er_proto.h"
+#include "hq_can.h"
+#include "hq_puzzle_gpio_input.h"
+#include "hq_safety.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct er_node_config {
+	hq_can_t *can; /**< Started instance; the node subscribes to it. */
+	uint8_t node_id; /**< 1 .. ER_NODE_ID_MAX */
+	hq_puzzle_gpio_input_level_fn read_level;
+	void *read_level_context;
+	bool active_level; /**< Level that solves the puzzle. */
+	uint32_t heartbeat_timeout_ms; /**< 0: HQ_SAFETY_DEFAULT_TIMEOUT_MS */
+	uint32_t status_period_ms; /**< Periodic status; 0: 1000 */
+	hq_safety_policy_t policy;
+	uint32_t (*now_ms)(void *context); /**< Optional clock; default OSAL. */
+	void *now_ms_context;
+} er_node_config_t;
+
+typedef struct er_node {
+	er_node_config_t config;
+	char puzzle_id[16]; /* the puzzle descriptor keeps a pointer to it */
+	hq_puzzle_gpio_input_t puzzle;
+	hq_safety_t safety;
+	hq_safety_clock_t clock;
+	hq_can_consumer_t command_consumer;
+	hq_can_consumer_t heartbeat_consumer;
+	atomic_uint pending_commands; /* bit n set: er_command_t n arrived */
+	atomic_bool heartbeat_seen;
+	bool failsafe_latched;
+	bool status_sent;
+	er_status_t last_status;
+	uint32_t last_status_ms;
+	bool initialized;
+} er_node_t;
+
+/** Prepare the node, apply the default puzzle configuration, subscribe. */
+bool er_node_init(er_node_t *node, const er_node_config_t *config);
+void er_node_deinit(er_node_t *node);
+
+/**
+ * Process received commands and heartbeats, sample the input, run the
+ * supervision, and send a status frame on change and periodically.
+ */
+void er_node_step(er_node_t *node);
+
+/** Current status as it would be sent. */
+void er_node_get_status(const er_node_t *node, er_status_t *status);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ER_NODE_H */

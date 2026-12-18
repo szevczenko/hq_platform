@@ -140,6 +140,8 @@ component and none of its integration-specific headers are built.
 | `posix_provisioning` | POSIX | same as `posix` without `hq_safety`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_safety`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
+| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_safety`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
+| `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway: CAN nodes to MQTT (`examples/escape_room`) |
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
 | `esp_core_only` | ESP32 | `hq_cmd` | ESP32 counterpart of `posix_core_only` |
@@ -173,8 +175,8 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-gate result is **28 passed, 0 failed, 0 skipped** with ESP-IDF
-(`21 passed, 0 failed, 7 skipped` without it); the recorded results are in
+gate result is **30 passed, 0 failed, 0 skipped** with ESP-IDF
+(`23 passed, 0 failed, 7 skipped` without it); the recorded results are in
 `docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,

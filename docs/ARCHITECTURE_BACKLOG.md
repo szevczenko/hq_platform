@@ -432,6 +432,19 @@ clean.
 
 ### ARCH-12 Reference: escape-room gateway and one puzzle node, end to end
 
+> **Status: done.** `examples/escape_room` (README with the CAN layout and the
+> "Findings" section): `escape_room_lib` (`er_proto` holds the whole
+> provisional layout, `er_node`, `er_gateway`), two POSIX mains, profiles
+> `escape_room_node` (no Wi-Fi, no MQTT) and `escape_room_gateway`. The test
+> `escape_room_tests` (ASan/UBSan/TSan clean) runs a gateway and two nodes on
+> the virtual bus and checks node state to MQTT, command to node state, and
+> heartbeat loss to the node's fail-safe. Also run by hand on the bench `can0`
+> against a local mosquitto. Eight findings for ARCH-22/ARCH-30 are in the
+> README; the main ones: no retain flag in `mqtt_app_post_data`, a blocking
+> `mqtt_app_subscribe` that cannot run in the connect callback, MQTT only with
+> `HQ_NET`+`HQ_WIFI`, no wall clock for `ts`/`expires_at`, and no lifecycle
+> gate for the CAN side. Not done: the ESP build of the two apps (POSIX only).
+
 **Problem.** `hq_puzzle` is not used by anything. Nothing proves that the
 platform pieces compose into the escape-room product.
 
