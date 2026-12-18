@@ -17,7 +17,7 @@
  *
  * The command set of an image therefore follows the defconfig and nothing
  * else: a core-only profile registers the core commands only, the full profile
- * registers the Wi-Fi, MQTT and ThingsBoard commands as well. Adding the
+ * registers the Wi-Fi, MQTT, ThingsBoard and CAN commands as well. Adding the
  * commands of a new module means adding one provider file and one guarded line
  * here - hq_cmd never depends on the module itself, and no module depends on
  * hq_cmd, so the component graph stays acyclic.
@@ -35,6 +35,7 @@ extern void hq_cmd_fs_register(void);
 extern void hq_cmd_wifi_register(void);
 extern void hq_cmd_mqtt_register(void);
 extern void hq_cmd_tb_register(void);
+extern void hq_cmd_can_register(void);
 
 void hq_cmd_register_builtin_commands(void)
 {
@@ -53,5 +54,9 @@ void hq_cmd_register_builtin_commands(void)
 
 #if CONFIG_HQ_THINGSBOARD
 	hq_cmd_tb_register();
+#endif
+
+#if CONFIG_HQ_CAN
+	hq_cmd_can_register();
 #endif
 }

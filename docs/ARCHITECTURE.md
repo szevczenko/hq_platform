@@ -34,6 +34,7 @@ The paths below `src/` are the ones that exist in this tree:
 | ----- | --------------------- |
 | core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
 | hal | `src/hal/hq_hal` |
+| fieldbus | `src/fieldbus/hq_can` |
 | io | `src/io/hq_input` |
 | domain | `src/domain/hq_safety`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
@@ -46,11 +47,13 @@ machine, static puzzle list and startup configuration loading). A domain
 component may use only the core and io interfaces; channels, storage, clock and
 transport are injected by the profile.
 
-One layer of the C4 target model is not populated yet:
+The fieldbus layer is populated by `hq_can` (the CAN service: controller
+ownership, dispatch to consumers by identifier and mask, serialised transmit,
+bus-off recovery policy, health counters; one instance per bus). The protocol
+components of the C4 target model are not there yet:
 
-* **fieldbus** — `hq_can`, `hq_canopen`, `hq_j1939`, `hq_isobus`,
-  `hq_update_can`, deferred to the CAN task plan. The layer already has a row
-  in the matrix so the direction is fixed before the components land.
+* **fieldbus** — `hq_canopen`, `hq_j1939`, `hq_isobus`, `hq_update_can`,
+  deferred to the CAN task plan. They are built on `hq_can`, not on the HAL.
 
 No layer directory is created for a layer without components.
 

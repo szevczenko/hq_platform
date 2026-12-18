@@ -1,0 +1,9 @@
+# The CAN service runs on the CAN HAL (hal_can.h); without HQ_HAL_CAN there is
+# no controller for it to own.
+#
+# expect: CONFIG_HQ_CAN=y
+# expect: CONFIG_HQ_HAL_CAN=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_HAL_CAN is not set
+CONFIG_HQ_CAN=y

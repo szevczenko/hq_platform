@@ -1,0 +1,14 @@
+menu "can_demo"
+
+config CAN_DEMO_LOOPBACK
+    bool "Loopback test mode"
+    default n
+    help
+        Run the controller in loopback + self-test mode: every frame the demo
+        sends (the heartbeat) is received back by the same node and no other
+        node has to acknowledge it. Use it to check the pin configuration and
+        the driver without a bus; on the classic ESP32 the TX pin may have to
+        be wired to the RX pin (no transceiver) for the controller to read
+        its own bits.
+
+endmenu

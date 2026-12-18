@@ -31,6 +31,7 @@ test below requires the configure step to fail with its expected message.
 | `eth_backend_without_wifi.defconfig` | the ESP-only Ethernet backend requested on a POSIX profile |
 | `gate_tls_without_mqtt.defconfig` | `HQ_APP_GATE_TLS` without `HQ_MQTT` |
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration (`HQ_THINGSBOARD`) |
+| `can_service_without_hal_can.defconfig` | `HQ_CAN` (the CAN service) without `HQ_HAL_CAN` (the CAN HAL) |
 | `mqtt_message_bound_too_small.defconfig` | `MQTT_APP_MESSAGE_MAX_LEN` below its documented minimum (512), so the message bound could not carry a discovery document |
 
 The last two were added for the Kconfig surface of the Home

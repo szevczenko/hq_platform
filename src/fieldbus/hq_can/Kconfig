@@ -1,0 +1,44 @@
+menu "Fieldbus"
+
+# The CAN service owns one HAL controller per instance. It is the interface
+# protocol stacks (CANopen, J1939) and applications use instead of calling
+# hal_can.h directly.
+config HQ_CAN
+  bool "CAN service (hq_can)"
+  default n
+  depends on HQ_OSAL
+  depends on HQ_HAL_CAN
+  help
+    Build the CAN service: controller ownership (start/stop), bus-off
+    recovery with a bounded number of attempts, dispatch of received frames
+    to registered consumers by identifier and mask, serialised transmit and
+    bus health counters. Every call takes an instance handle, so a gateway can
+    run one instance per CAN bus.
+
+if HQ_CAN
+
+config HQ_CAN_MAX_CONSUMERS
+  int "Consumers per CAN instance"
+  default 8
+  range 1 64
+  help
+    Size of the fixed consumer table of one hq_can instance. The table lives
+    inside the caller-provided hq_can_t; nothing is allocated for it.
+
+config HQ_CAN_RX_TASK_STACK_SIZE
+  int "Receive task stack size (bytes)"
+  default 16384 if HQ_PLATFORM_POSIX
+  default 4096
+  range 2048 65536
+  help
+    Stack of the task that reads frames and runs the consumer callbacks.
+    Consumer callbacks execute on it.
+
+config HQ_CAN_RX_TASK_PRIORITY
+  int "Receive task priority"
+  default 5
+  range 1 25
+
+endif
+
+endmenu

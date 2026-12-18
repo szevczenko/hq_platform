@@ -48,6 +48,8 @@ static void test_hal_status_error_is_negative(void)
     TEST_ASSERT_TRUE((int)HAL_ERR_BUSY < 0);
     TEST_ASSERT_TRUE((int)HAL_ERR_PERMISSION < 0);
     TEST_ASSERT_TRUE((int)HAL_ERR_INTERNAL < 0);
+    TEST_ASSERT_TRUE((int)HAL_ERR_QUEUE_FULL < 0);
+    TEST_ASSERT_TRUE((int)HAL_ERR_TIMEOUT < 0);
 }
 
 static void test_hal_status_codes_are_distinct(void)
@@ -57,6 +59,7 @@ static void test_hal_status_codes_are_distinct(void)
         HAL_ERR_NOT_INITIALIZED, HAL_ERR_ALREADY_INITIALIZED,
         HAL_ERR_OUT_OF_RANGE, HAL_ERR_NOT_SUPPORTED, HAL_ERR_NO_RESOURCE,
         HAL_ERR_BUSY, HAL_ERR_PERMISSION, HAL_ERR_INTERNAL,
+        HAL_ERR_QUEUE_FULL, HAL_ERR_TIMEOUT,
     };
     const size_t count = sizeof(codes) / sizeof(codes[0]);
     size_t i;

@@ -122,6 +122,58 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building HAL POSIX backend test (hal_posix_backend_tests)")
 
+  # ---- CAN HAL (hal_can.h) ----
+  # hal_can_tests: the API contract on the in-process virtual bus; needs no
+  # kernel support and no hardware.
+  # hal_can_socketcan_tests: the same API on a Linux SocketCAN interface
+  # (vcan0 by default, HQ_TEST_CAN_IFACE overrides). It exits 77 (CTest:
+  # skipped) with a clear message when the interface does not exist.
+  if(CONFIG_HQ_HAL_CAN)
+    find_package(Threads REQUIRED)
+
+    foreach(can_test hal_can_tests hal_can_socketcan_tests)
+      if(can_test STREQUAL "hal_can_tests")
+        set(can_source ${CMAKE_CURRENT_SOURCE_DIR}/hal/hal_can_test.c)
+      else()
+        set(can_source ${CMAKE_CURRENT_SOURCE_DIR}/hal/hal_can_socketcan_test.c)
+      endif()
+      add_executable(${can_test} ${can_source})
+      target_include_directories(${can_test}
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+        PRIVATE ${HQ_CONFIG_DIR}
+      )
+      target_compile_options(${can_test} PRIVATE -Wall -Wextra -Werror -Wpedantic)
+      target_link_libraries(${can_test} hq_hal unity Threads::Threads)
+      add_test(NAME ${can_test} COMMAND ${can_test})
+      set_tests_properties(${can_test} PROPERTIES LABELS "unit;hal;can")
+    endforeach()
+    set_tests_properties(hal_can_socketcan_tests PROPERTIES SKIP_RETURN_CODE 77)
+
+    message(STATUS "Tests: Building CAN HAL tests (hal_can_tests, hal_can_socketcan_tests)")
+  endif()
+
+  # ---- hq_can service tests ----
+  # Two hq_can instances on the in-process virtual CAN bus (no kernel support,
+  # no hardware): lifecycle, dispatch by identifier and mask, serialised
+  # transmit, bus-off recovery policy, several buses.
+  if(CONFIG_HQ_CAN)
+    find_package(Threads REQUIRED)
+    add_executable(hq_can_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/fieldbus/hq_can_test.c
+    )
+    target_include_directories(hq_can_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+    target_compile_options(hq_can_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_can_tests hq_can hq_hal hq_osal unity Threads::Threads)
+    add_test(NAME hq_can_tests COMMAND hq_can_tests)
+    set_tests_properties(hq_can_tests PROPERTIES LABELS "unit;fieldbus;can")
+
+    message(STATUS "Tests: Building hq_can service tests (hq_can_tests)")
+  endif()
+
   # ---- HAL API contract host unit tests ----
   # Host unit tests validating the portable HAL contract against the real
   # POSIX GPIO/PWM backends.  Like hal_posix_backend_tests they link the
@@ -201,6 +253,38 @@ if(NOT ESP_PLATFORM)
 
     message(STATUS "Tests: Building HAL ESP PWM backend test (${test_name}, IDF ${idf_major}.${idf_minor})")
   endforeach()
+
+  # ---- CAN HAL on the ESP-IDF TWAI backend, against a driver test double ----
+  # Compiles the real dispatcher (hal_can_esp.c) and TWAI backend
+  # (hal_can_twai.c) on the host. esp_driver_twai is replaced by
+  # tests/hal_esp/twai_mock.c (+ mock/esp_twai*.h) and the OSAL queue/mutex by
+  # osal_mock.c, so the translation of hal_can_config_t into the driver
+  # configuration, the transmit pool, the ISR-to-queue bridge and the error
+  # mapping are verified without hardware.
+  find_package(Threads REQUIRED)
+  add_executable(hal_can_twai_tests
+    ${HAL_ESP_TEST_DIR}/hal_can_twai_test.c
+    ${HAL_ESP_TEST_DIR}/twai_mock.c
+    ${HAL_ESP_TEST_DIR}/osal_mock.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/esp/hal_can_esp.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/esp/hal_can_twai.c
+  )
+  target_include_directories(hal_can_twai_tests
+    PRIVATE ${HAL_ESP_MOCK_DIR}
+    PRIVATE ${HAL_ESP_TEST_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/esp
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+  # No -Wpedantic: the esp_driver_twai headers (mirrored by the mock) use
+  # anonymous structs, which ESP-IDF builds as GNU C.
+  target_compile_options(hal_can_twai_tests PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(hal_can_twai_tests unity Threads::Threads)
+  add_test(NAME hal_can_twai_tests COMMAND hal_can_twai_tests)
+  set_tests_properties(hal_can_twai_tests PROPERTIES LABELS "unit;hal;can")
+  message(STATUS "Tests: Building CAN HAL TWAI backend test (hal_can_twai_tests)")
 
   # POSIX platform: unified test application
   add_executable(osal_tests

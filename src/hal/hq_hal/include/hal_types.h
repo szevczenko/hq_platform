@@ -68,7 +68,11 @@ typedef enum hal_status {
 	HAL_ERR_BUSY = -9, /**< Resource is temporarily busy; retry later. */
 	HAL_ERR_PERMISSION =
 		-10, /**< Operation is not permitted in the current state. */
-	HAL_ERR_INTERNAL = -11 /**< Unexpected internal or backend error. */
+	HAL_ERR_INTERNAL = -11, /**< Unexpected internal or backend error. */
+	HAL_ERR_QUEUE_FULL =
+		-12, /**< A bounded queue is full; the item was not accepted (e.g. CAN transmit). */
+	HAL_ERR_TIMEOUT =
+		-13 /**< A bounded wait expired without the awaited event (e.g. CAN receive). */
 } hal_status_t;
 
 /* --------------------------------------------------------------------- */
