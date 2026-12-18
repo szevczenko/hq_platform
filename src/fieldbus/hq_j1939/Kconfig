@@ -1,0 +1,38 @@
+menu "Fieldbus: J1939"
+
+# J1939 is a communication building block on top of the CAN service. It has
+# no catalogue of parameter groups and is not a functional-safety element.
+config HQ_J1939
+  bool "J1939 stack (hq_j1939)"
+  default n
+  depends on HQ_OSAL
+  depends on HQ_CAN
+  help
+    Build the SAE J1939 stack: address claim with contention handling,
+    transmit and receive of parameter groups, and the multi-packet transport
+    protocol (BAM and RTS/CTS). The application chooses and encodes its own
+    PGNs. ISOBUS (ISO 11783) is not covered. This is a communication
+    building block, not a functional-safety element.
+
+if HQ_J1939
+
+config HQ_J1939_MAX_MESSAGE
+  int "Longest message (bytes)"
+  default 256
+  range 9 1785
+  help
+    Size of the buffer of every transport-protocol session. The instance
+    holds one outgoing and HQ_J1939_RX_SESSIONS incoming buffers, so the
+    storage is (RX_SESSIONS + 1) x this value. 1785 is the protocol limit.
+
+config HQ_J1939_RX_SESSIONS
+  int "Incoming transport-protocol sessions"
+  default 2
+  range 1 8
+  help
+    Multi-packet messages that can be received at the same time (BAM and
+    RTS/CTS together).
+
+endif
+
+endmenu

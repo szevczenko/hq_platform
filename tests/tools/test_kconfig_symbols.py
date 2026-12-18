@@ -157,6 +157,17 @@ def test_can_symbols_are_visible_and_layered(config):
     assert {"HQ_HAL_CAN", "HQ_OSAL"} <= expression_names(config.syms["HQ_CAN"].direct_dep)
 
 
+def test_j1939_symbols_are_visible_and_need_the_can_service(config):
+    """The J1939 stack is opt-in and runs on the CAN service, not on the HAL."""
+
+    for name in ("HQ_J1939", "HQ_J1939_MAX_MESSAGE", "HQ_J1939_RX_SESSIONS"):
+        symbol = config.syms[name]
+        assert is_documented(symbol), name
+    assert is_prompted(config.syms["HQ_J1939"])
+    assert config.syms["HQ_J1939"].str_value == "n"
+    assert {"HQ_CAN", "HQ_OSAL"} <= expression_names(config.syms["HQ_J1939"].direct_dep)
+
+
 def test_lifecycle_gates_are_visible_symbols(config):
     """Every lifecycle gate is a prompted, documented symbol of the root tree."""
 

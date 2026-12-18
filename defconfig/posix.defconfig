@@ -4,6 +4,7 @@ CONFIG_HQ_CMD=y
 # Domain logic is opt-in: the full host image keeps it so the domain tests run.
 CONFIG_HQ_HAL_CAN=y
 CONFIG_HQ_CAN=y
+CONFIG_HQ_J1939=y
 CONFIG_HQ_SAFETY=y
 CONFIG_HQ_PUZZLE=y
 CONFIG_CMD_INPUT_TASK_STACK_SIZE=65536

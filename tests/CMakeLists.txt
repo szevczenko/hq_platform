@@ -174,6 +174,27 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building hq_can service tests (hq_can_tests)")
   endif()
 
+  # ---- hq_j1939 tests ----
+  # Two J1939 nodes on the in-process virtual CAN bus with a fake protocol
+  # clock: address claim and contention, single-frame and multi-packet
+  # transfers, protocol timeouts.
+  if(CONFIG_HQ_J1939)
+    find_package(Threads REQUIRED)
+    add_executable(hq_j1939_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/j1939/hq_j1939_test.c
+    )
+    target_include_directories(hq_j1939_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+    target_compile_options(hq_j1939_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_j1939_tests hq_j1939 hq_can hq_hal hq_osal unity Threads::Threads)
+    add_test(NAME hq_j1939_tests COMMAND hq_j1939_tests)
+    set_tests_properties(hq_j1939_tests PROPERTIES LABELS "unit;fieldbus;j1939" TIMEOUT 120)
+
+    message(STATUS "Tests: Building hq_j1939 tests (hq_j1939_tests)")
+  endif()
+
   # ---- HAL API contract host unit tests ----
   # Host unit tests validating the portable HAL contract against the real
   # POSIX GPIO/PWM backends.  Like hal_posix_backend_tests they link the

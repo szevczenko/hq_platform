@@ -214,6 +214,7 @@ hq_register_component(hq_osal             DIR src/core/hq_osal                  
 hq_register_component(hq_hal              DIR src/hal/hq_hal                            SYMBOL HQ_HAL)
 # Fieldbus layer: CAN service on top of the CAN HAL (hal_can.h).
 hq_register_component(hq_can              DIR src/fieldbus/hq_can                       SYMBOL HQ_CAN)
+hq_register_component(hq_j1939            DIR src/fieldbus/hq_j1939                     SYMBOL HQ_J1939)
 hq_register_component(hq_storage          DIR src/core/hq_storage                       SYMBOL HQ_STORAGE)
 hq_register_component(hq_app_services     DIR src/core/hq_app_services                  SYMBOL HQ_APP_SERVICES)
 hq_register_component(hq_input            DIR src/io/hq_input                           SYMBOL HQ_INPUT)

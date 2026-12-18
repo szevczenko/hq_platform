@@ -34,7 +34,7 @@ The paths below `src/` are the ones that exist in this tree:
 | ----- | --------------------- |
 | core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
 | hal | `src/hal/hq_hal` |
-| fieldbus | `src/fieldbus/hq_can` |
+| fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939` |
 | io | `src/io/hq_input` |
 | domain | `src/domain/hq_safety`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
@@ -49,11 +49,14 @@ transport are injected by the profile.
 
 The fieldbus layer is populated by `hq_can` (the CAN service: controller
 ownership, dispatch to consumers by identifier and mask, serialised transmit,
-bus-off recovery policy, health counters; one instance per bus). The protocol
-components of the C4 target model are not there yet:
+bus-off recovery policy, health counters; one instance per bus) and by
+`hq_j1939` (SAE J1939: address claim, PGN transmit and receive, multi-packet
+transport protocol BAM and RTS/CTS; no PGN catalogue; a communication building
+block, not a functional-safety element). The other protocol components of the
+C4 target model are not there yet:
 
-* **fieldbus** — `hq_canopen`, `hq_j1939`, `hq_isobus`, `hq_update_can`,
-  deferred to the CAN task plan. They are built on `hq_can`, not on the HAL.
+* **fieldbus** — `hq_canopen`, `hq_isobus`, `hq_update_can`, deferred to the CAN
+  task plan. They are built on `hq_can`, not on the HAL.
 
 No layer directory is created for a layer without components.
 
@@ -175,8 +178,8 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-gate result is **30 passed, 0 failed, 0 skipped** with ESP-IDF
-(`23 passed, 0 failed, 7 skipped` without it); the recorded results are in
+gate result is **31 passed, 0 failed, 0 skipped** with ESP-IDF
+(`24 passed, 0 failed, 7 skipped` without it); the recorded results are in
 `docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,

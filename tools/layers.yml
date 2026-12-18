@@ -44,6 +44,7 @@ components:
   hq_hal: hal
   # fieldbus
   hq_can: fieldbus
+  hq_j1939: fieldbus
   # io
   hq_input: io
   # domain

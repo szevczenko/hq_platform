@@ -500,6 +500,22 @@ ARCH-21). Licence compatibility of an adopted stack.
 
 ### ARCH-14 J1939 for agricultural controllers
 
+> **Status: core done, PGNs open (owner decision 2026-12-18: variant A, the
+> mechanism without a PGN catalogue).** `src/fieldbus/hq_j1939` (`HQ_J1939`,
+> default `n`, needs `HQ_CAN`; in `posix.defconfig`): address claim with
+> contention (lower NAME wins, arbitrary-address move, cannot-claim, answer to
+> the request for address claim), `hq_j1939_send()` / `on_message` /
+> `hq_j1939_request()`, transport protocol BAM and RTS/CTS up to
+> `CONFIG_HQ_J1939_MAX_MESSAGE` (default 256, protocol limit 1785) with T1-T4
+> timeouts, abort and bad-sequence handling; one outgoing and
+> `CONFIG_HQ_J1939_RX_SESSIONS` incoming sessions. Time advances in
+> `hq_j1939_poll()` (at least every 10 ms). Tests: `hq_j1939_tests` (12 cases,
+> fake protocol clock, virtual bus) and the negative config
+> `j1939_without_can`. Not done: the list of PGNs of the first product (needs a
+> product and its specification), DM1 diagnostics, retransmission after a lost
+> data packet (the receiver aborts), more than one outgoing transfer at a time,
+> ISOBUS.
+
 **Goal.** `src/fieldbus/hq_j1939`: address claim, PGN transmit/receive,
 transport protocol (BAM and RTS/CTS) for multi-packet messages, on top of
 `hq_can`. ISOBUS (ISO 11783) is a separate, later package.
