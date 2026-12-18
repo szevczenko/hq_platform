@@ -43,13 +43,9 @@ Use that token as the demo username/access token.
 
 ## 4. Token/Secret Cheat Sheet For Demos
 
-- Telemetry/Attributes demo:
+- RGB lamp (product-style example; telemetry, attributes and RPC):
   - Needed: Access Token
   - Used as: username/access token in tb_client_config
-- Attributes demo (next):
-  - Needed: Access Token
-- RPC demo (next):
-  - Needed: Access Token
 - Claim demo (next):
   - Needed: Access Token, optional claim secret key
 - Provision demo (next):

@@ -589,6 +589,14 @@ wire.
 
 ### ARCH-06 Reduce the ThingsBoard demo set (later)
 
+> **Status: done.** Removed `thingboard_telemetry_attributes_demo`,
+> `thingboard_attributes_demo` and `thingboard_rpc_demo` (ESP projects, POSIX
+> targets, shared sources, READMEs, CI matrix entries). Their behaviour is
+> covered by `tests/thingsboard/tb_tests_telemetry.c` and
+> `tb_tests_attributes_rpc.c`, and used end to end by `thingboard_rgb_lamp`.
+> Kept: firmware update, provisioning, claiming, TLS (each documents something
+> unique) and `thingboard_rgb_lamp`, plus the two product-style examples.
+
 **Problem.** `examples/` contains 12 ThingsBoard demos, each with an ESP-IDF
 project and most with their own README. They exercise `tb_*.h` directly rather
 than `hq_integration.h`.

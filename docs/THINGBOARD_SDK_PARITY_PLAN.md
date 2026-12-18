@@ -120,6 +120,10 @@ meaningful. Add the POSIX targets to `examples/posix/CMakeLists.txt`. Each demo
 must support compile-time overrides for MQTT URL, client ID, token/password,
 and device name, and must log its connection lifecycle.
 
+> **ARCH-06:** the telemetry/attributes, attributes and RPC demos were removed.
+> Their behaviour is covered by `tests/thingsboard` (`tb_tests_telemetry.c`,
+> `tb_tests_attributes_rpc.c`) and exercised end to end by `thingboard_rgb_lamp`.
+
 - [ ] **`thingboard_telemetry_attributes_demo`**
   - Send scalar telemetry, timestamped telemetry JSON, client attributes, and
     a small telemetry batch.
