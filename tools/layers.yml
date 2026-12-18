@@ -42,6 +42,8 @@ components:
   hq_app_services: core
   # hal
   hq_hal: hal
+  # fieldbus
+  hq_can: fieldbus
   # io
   hq_input: io
   # domain

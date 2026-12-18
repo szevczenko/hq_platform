@@ -79,6 +79,56 @@ static void drain(hal_can_controller_t node)
 		;
 }
 
+/*
+ * Send with a retry while the transmit queue is full. On a live bus the
+ * kernel queue drains only when the other node acknowledges, so a burst can
+ * legitimately find it full for a moment.
+ */
+static hal_status_t send_retry(hal_can_controller_t node,
+			       const hal_can_frame_t *tx)
+{
+	hal_status_t st = HAL_ERR_QUEUE_FULL;
+	unsigned attempt;
+
+	for (attempt = 0; attempt < 2000u && st == HAL_ERR_QUEUE_FULL; ++attempt) {
+		st = hal_can_send(node, tx);
+		if (st == HAL_ERR_QUEUE_FULL) {
+			struct timespec pause = { .tv_sec = 0, .tv_nsec = 1000000L };
+
+			nanosleep(&pause, NULL);
+		}
+	}
+	return st;
+}
+
+/*
+ * Receive the next standard frame with identifier @p id, skipping any other
+ * traffic. On a live bus other nodes (the ESP32 heartbeat and echo) share the
+ * wire, so an unfiltered receive could return a frame that is not ours.
+ */
+static hal_status_t receive_id(hal_can_controller_t node, uint32_t id,
+			       hal_can_frame_t *rx, uint32_t timeout_ms)
+{
+	struct timespec start;
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		hal_status_t st = hal_can_receive(node, rx, 10u);
+		long elapsed;
+
+		if (st == HAL_OK && !rx->extended && rx->id == id)
+			return HAL_OK;
+		if (st != HAL_OK && st != HAL_ERR_TIMEOUT)
+			return st;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		elapsed = (now.tv_sec - start.tv_sec) * 1000L +
+			  (now.tv_nsec - start.tv_nsec) / 1000000L;
+		if (elapsed >= (long)timeout_ms)
+			return HAL_ERR_TIMEOUT;
+	}
+}
+
 void setUp(void)
 {
 }
@@ -170,10 +220,11 @@ static void test_frames_arrive_in_order(void)
 	for (i = 0; i < 16u; ++i) {
 		hal_can_frame_t tx = frame(0x100u + i, false, i);
 
-		TEST_ASSERT_EQUAL_INT(HAL_OK, hal_can_send(NODE_A, &tx));
+		TEST_ASSERT_EQUAL_INT(HAL_OK, send_retry(NODE_A, &tx));
 	}
 	for (i = 0; i < 16u; ++i) {
-		TEST_ASSERT_EQUAL_INT(HAL_OK, hal_can_receive(NODE_B, &rx, 1000u));
+		TEST_ASSERT_EQUAL_INT(HAL_OK,
+				      receive_id(NODE_B, 0x100u + i, &rx, 2000u));
 		TEST_ASSERT_EQUAL_UINT8(i, rx.data[0]);
 	}
 }
@@ -188,15 +239,15 @@ static void test_sender_gets_its_own_frame_only_in_loopback_mode(void)
 	drain(NODE_A);
 	drain(NODE_B);
 
-	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_can_send(NODE_A, &tx));
-	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_can_receive(NODE_B, &rx, 1000u));
+	TEST_ASSERT_EQUAL_INT(HAL_OK, send_retry(NODE_A, &tx));
+	TEST_ASSERT_EQUAL_INT(HAL_OK, receive_id(NODE_B, 0x2B0u, &rx, 1000u));
 	TEST_ASSERT_EQUAL_UINT8(0x42u, rx.data[0]);
-	TEST_ASSERT_EQUAL_INT(HAL_ERR_TIMEOUT, hal_can_receive(NODE_A, &rx, 50u));
+	TEST_ASSERT_EQUAL_INT(HAL_ERR_TIMEOUT, receive_id(NODE_A, 0x2B0u, &rx, 50u));
 
 	/* B in loopback mode also receives its own frame. */
 	tx.data[0] = 0x43u;
-	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_can_send(NODE_B, &tx));
-	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_can_receive(NODE_B, &rx, 1000u));
+	TEST_ASSERT_EQUAL_INT(HAL_OK, send_retry(NODE_B, &tx));
+	TEST_ASSERT_EQUAL_INT(HAL_OK, receive_id(NODE_B, 0x2B0u, &rx, 1000u));
 	TEST_ASSERT_EQUAL_UINT8(0x43u, rx.data[0]);
 }
 
@@ -268,7 +319,8 @@ static void test_receive_timeout(void)
 	open_pair();
 	drain(NODE_A);
 	clock_gettime(CLOCK_MONOTONIC, &start);
-	TEST_ASSERT_EQUAL_INT(HAL_ERR_TIMEOUT, hal_can_receive(NODE_A, &rx, 80u));
+	/* 0x7FE is sent by no node: other traffic on a live bus is skipped. */
+	TEST_ASSERT_EQUAL_INT(HAL_ERR_TIMEOUT, receive_id(NODE_A, 0x7FEu, &rx, 80u));
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	ms = (long)(now.tv_sec - start.tv_sec) * 1000L +
 	     (now.tv_nsec - start.tv_nsec) / 1000000L;

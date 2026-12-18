@@ -275,19 +275,44 @@ a human.
 
 ### ARCH-10 CAN in the HAL
 
-> **Status: POSIX part done, ESP-IDF part open.** Implemented: `hal_can.h`
+> **Status: done.** Implemented: `hal_can.h`
 > (classic frames, 11/29-bit ids, remote frames, bounded non-blocking transmit
 > with `HAL_ERR_QUEUE_FULL`, polled receive with timeout, up to 8 acceptance
-> filters, bus state/counters, recovery), `HQ_HAL_CAN` (default `n`, POSIX
-> only for now), the in-process virtual bus (`loop[:name]`) and the Linux
-> SocketCAN backend (`vcan0`, `can0`, `slcan0`), selected per controller with
-> `hal_posix_can_bind()` or `HQ_CAN<n>_IFACE`. Decision for the open point
-> "callback or polled read": **polled**, so the same API fits an ISR-fed
-> FreeRTOS task and a reader thread and the HAL never owns a thread.
-> Tests: `hal_can_tests` (virtual bus, 33 cases) and `hal_can_socketcan_tests`
-> (13 cases, exits 77 = skipped when `vcan0` is missing). Still to do: the
-> TWAI backend with a mock-based host test (`tests/hal_esp/` style) and the
-> ESP profile build.
+> filters, bus state/counters, recovery), `HQ_HAL_CAN` (default `n`). Decision
+> for the open point "callback or polled read": **polled**, so the same API
+> fits an ISR-fed FreeRTOS task and a reader thread and the HAL never owns a
+> thread. Each platform has one dispatcher and a table of backends
+> (`hal_can_backend.h`): POSIX = in-process virtual bus (`loop[:name]`) and
+> Linux SocketCAN (`vcan0`, `can0`, `slcan0`), selected per controller with
+> `hal_posix_can_bind()` or `HQ_CAN<n>_IFACE`; ESP-IDF = on-chip TWAI
+> (`esp_driver_twai` node API, controller 0, pins `HQ_HAL_CAN_TWAI_TX_GPIO` /
+> `_RX_GPIO`, default 17/18; GPIO16/17 are PSRAM on WROVER boards). Controller
+> 1 is reserved for an external MCP2515 backend (`HAL_ERR_NOT_SUPPORTED` until
+> it exists). The TWAI driver queues a pointer to the frame, so the backend
+> keeps a pool of frame slots released in `on_tx_done`; acceptance filters
+> are applied in software on the receive side. Tests: `hal_can_tests`
+> (virtual bus, 33 cases), `hal_can_socketcan_tests` (13 cases, exit 77 =
+> skipped when the interface is missing; `HQ_TEST_CAN_IFACE` selects it;
+> frames that other nodes put on a live bus are skipped, and transmit retries
+> on `HAL_ERR_QUEUE_FULL`, so the tests pass on `can0` with traffic),
+> `hal_can_twai_tests` (25 cases: the real ESP dispatcher and backend on the
+> host against a driver test double; one regression case checks that a frame
+> is queued once even when the driver returns a stale frame on an empty
+> buffer). ESP profile: `defconfig/esp_can.defconfig`. Wiring and bring-up:
+> `docs/CAN.md`.
+>
+> **Bench validation (ESP32-WROOM-32 + Waveshare CAN module, 500 kbit/s):**
+> TX on GPIO5, RX on GPIO4. Heartbeat frames from the ESP reach the host and
+> an echo request gets its reply; the SocketCAN tests pass 13/13 on a live
+> `can0` (CANable 2.0, slcan) with the ESP as the other node. The defaults
+> 17/18 in Kconfig are unchanged; the board-specific pins live in the
+> `esp_can` defconfig. GPIO25/26 did not receive on this board. Frame
+> duplication found during bring-up (one frame read per receive callback
+> loop) is fixed and covered by the regression case.
+>
+> **Review 2026-12-18.** The TWAI driver callbacks call flash-resident OSAL
+> code, so `hal_can_twai.c` now refuses to build with
+> `CONFIG_TWAI_ISR_CACHE_SAFE` instead of crashing during a flash write.
 
 **Problem.** `src/hal/hq_hal/include` offers GPIO and PWM only. Two of the
 four product families need CAN.
@@ -329,6 +354,41 @@ interface exists; the ESP backend compiles in an ESP profile and has a
 mock-based host test following `tests/hal_esp/`.
 
 ### ARCH-11 Fieldbus layer and the `hq_can` service
+
+> **Status: done.** `src/fieldbus/hq_can` (`HQ_CAN`, default `n`, needs
+> `HQ_HAL_CAN`), enabled in `posix.defconfig`. The instance is a caller-owned
+> `hq_can_t` (static storage, fixed consumer table of
+> `CONFIG_HQ_CAN_MAX_CONSUMERS`), every call takes the handle; the only shared
+> state is a lock-free "one owner per controller" table that
+> `hq_can_find()` exposes for diagnostics. One receive task per instance reads
+> the HAL and runs the consumer callbacks. Bus-off policy: bounded recovery
+> (`recovery_max_retries`, back-off n x `recovery_backoff_ms`), then
+> `HQ_CAN_HEALTH_FAILED` until `hq_can_recover()`; the budget returns after
+> `recovery_stable_ms` of error-active. Commands: `can status|send|dump`
+> (`docs/HQ_CMD.md`). Tests: `hq_can_tests` (33 cases on the virtual bus;
+> ASan/UBSan/TSan clean). The virtual bus got one more test hook,
+> `hal_posix_can_loopback_set_recover_fails()`. HAL acceptance filters are
+> not used by the service yet: dispatch is in software, which is enough until
+> a controller with a small hardware filter bank is on a busy bus.
+>
+> **Open checks.** The `can` commands were checked on the host only (through
+> the POSIX virtual bus and `can0`), not from the `hq_cmd` CLI on the ESP
+> board. The ESP demo `examples/esp/can_demo` runs `hq_can` on controller 0
+> with a heartbeat, an echo and the `hq_cmd` shell; it builds for esp32 and
+> was run on the bench with the Waveshare module.
+>
+> **Review 2026-12-18.** Fixed: the instance state is atomic (read by sending
+> tasks while start/stop write it); `hq_can_start()` marks the instance running
+> and healthy before the receive task exists, so the task's first supervision
+> is not overwritten and a consumer may send from the first frame;
+> `recovery_max_retries = 0` reports `FAILED` at the bus-off instead of after
+> one back-off; `can dump` takes its duration in decimal milliseconds and runs
+> one dump at a time. Added: the negative config
+> `can_service_without_hal_can.defconfig` and a Kconfig symbol test (§2.2
+> step 6). Known limit: `hq_can_find()` hands the `can` commands a pointer
+> that is not protected against a concurrent `hq_can_stop()`/`hq_can_deinit()`
+> of that instance; products that stop the bus at run time must not run the
+> `can` commands at the same moment.
 
 **Problem.** The `fieldbus` layer exists in `tools/layers.yml` and has no
 component.

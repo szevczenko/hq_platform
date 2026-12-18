@@ -50,6 +50,7 @@ typedef struct node {
 	ring_t rx;
 	ring_t tx;
 	bool tx_blocked;
+	bool recover_fails; /* test hook: recover() leaves bus-off in place */
 	hal_can_status_t status;
 } node_t;
 
@@ -273,7 +274,7 @@ static hal_status_t lb_recover(void *ctx)
 	node_t *node = ctx;
 
 	pthread_mutex_lock(&s_lock);
-	if (node->status.state == HAL_CAN_STATE_BUS_OFF) {
+	if (node->status.state == HAL_CAN_STATE_BUS_OFF && !node->recover_fails) {
 		node->status.state = HAL_CAN_STATE_ERROR_ACTIVE;
 		node->status.tx_error_counter = 0u;
 		node->status.rx_error_counter = 0u;
@@ -338,6 +339,25 @@ hal_status_t hal_posix_can_loopback_set_bus_state(
 		node->status.tx_error_counter = tx_error_counter;
 		node->status.rx_error_counter = rx_error_counter;
 	}
+	pthread_mutex_unlock(&s_lock);
+	return status;
+}
+
+hal_status_t hal_posix_can_loopback_set_recover_fails(
+	hal_can_controller_t controller, bool fails)
+{
+	node_t *node;
+	hal_status_t status = HAL_OK;
+
+	if (controller >= HAL_CAN_MAX_CONTROLLERS)
+		return HAL_ERR_OUT_OF_RANGE;
+	node = &s_nodes[controller];
+
+	pthread_mutex_lock(&s_lock);
+	if (!node->open)
+		status = HAL_ERR_NOT_INITIALIZED;
+	else
+		node->recover_fails = fails;
 	pthread_mutex_unlock(&s_lock);
 	return status;
 }

@@ -91,6 +91,13 @@ if(CONFIG_HQ_THINGSBOARD)
   list(APPEND CMD_DEPENDENCIES hq_thingsboard hq_integration)
 endif()
 
+if(CONFIG_HQ_CAN)
+  list(APPEND CMD_COMMAND_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/commands/hq_cmd_can.c
+  )
+  list(APPEND CMD_DEPENDENCIES hq_can)
+endif()
+
 if(CONFIG_CMD_ESP_OUTPUT_UART)
   list(APPEND CMD_DEPENDENCIES driver)
 endif()

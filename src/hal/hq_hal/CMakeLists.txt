@@ -37,12 +37,35 @@ if(ESP_PLATFORM)
   # on the ESP-IDF `driver` component (GPIO + LEDC) is implementation-private
   # (PRIV_REQUIRES): it is required to compile the backend sources but must
   # never leak into the public interface, which stays pure C99.
+  #
+  # CAN (hal_can.h): with CONFIG_HQ_HAL_CAN the dispatcher and the on-chip TWAI
+  # backend are compiled and the component additionally needs
+  # `esp_driver_twai` (the controller) and `hq_osal` (receive queue, locks) -
+  # both private. ESP-IDF evaluates this file twice, the first time before the
+  # Kconfig variables exist (requirements expansion), so the generated
+  # fragment is read here exactly as hq_net does.
+  set(HAL_ESP_SOURCES
+    ${CMAKE_CURRENT_LIST_DIR}/esp/hal_gpio_esp.c
+    ${CMAKE_CURRENT_LIST_DIR}/esp/hal_pwm_esp.c
+  )
+  set(HAL_ESP_PRIV_REQUIRES driver)
+  set(HAL_ESP_PRIV_INCLUDES "")
+  if(NOT DEFINED CONFIG_HQ_HAL_CAN AND DEFINED ENV{HQ_CONFIG_CMAKE})
+    include("$ENV{HQ_CONFIG_CMAKE}")
+  endif()
+  if(CONFIG_HQ_HAL_CAN)
+    list(APPEND HAL_ESP_SOURCES
+      ${CMAKE_CURRENT_LIST_DIR}/esp/hal_can_esp.c
+      ${CMAKE_CURRENT_LIST_DIR}/esp/hal_can_twai.c
+    )
+    list(APPEND HAL_ESP_PRIV_REQUIRES esp_driver_twai hq_osal)
+    list(APPEND HAL_ESP_PRIV_INCLUDES ${HQ_CONFIG_DIR})
+  endif()
   idf_component_register(
-    SRCS
-      ${CMAKE_CURRENT_LIST_DIR}/esp/hal_gpio_esp.c
-      ${CMAKE_CURRENT_LIST_DIR}/esp/hal_pwm_esp.c
+    SRCS ${HAL_ESP_SOURCES}
     INCLUDE_DIRS ${HAL_PUBLIC_INCLUDES}
-    PRIV_REQUIRES driver
+    PRIV_INCLUDE_DIRS ${HAL_ESP_PRIV_INCLUDES}
+    PRIV_REQUIRES ${HAL_ESP_PRIV_REQUIRES}
   )
 else()
   # Host/POSIX branch.  `hq_hal` is a STATIC library that compiles exactly the

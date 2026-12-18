@@ -66,6 +66,9 @@ void hq_cmd_register_builtin_commands(void)
 #if CONFIG_HQ_THINGSBOARD
 	hq_cmd_tb_register();
 #endif
+#if CONFIG_HQ_CAN
+	hq_cmd_can_register();
+#endif
 }
 ```
 
@@ -89,7 +92,7 @@ Consequences:
   dependency list of `hq_cmd` is assembled from the enabled modules; with
   `HQ_CMD=y` and every module disabled the component links `hq_osal` alone.
 * **The component graph stays acyclic.** The dependency always points from the
-  tool down to the module (`hq_cmd` → `hq_wifi`/`hq_mqtt`/`hq_thingsboard`), never the
+  tool down to the module (`hq_cmd` → `hq_wifi`/`hq_mqtt`/`hq_thingsboard`/`hq_can`), never the
   other way round: no module includes a `hq_cmd` header. This is why the
   provider files live in `src/tools/hq_cmd/commands/` and not inside the modules.
   `tools/layers.yml` documents the rule (`tools` may depend on every layer
@@ -149,3 +152,16 @@ cmake --build build_full
 # architecture check
 python3 tools/check_deps.py --strict  # no violation for hq_cmd
 ```
+
+## CAN commands
+
+With `CONFIG_HQ_CAN=y` hq_cmd registers `can` (`commands/hq_cmd_can.c`). It
+works on the `hq_can` instance that is running on a controller
+(`hq_can_find()`); it never starts or owns one. `<bus>` is the controller
+index; identifiers and bytes are hexadecimal, the dump duration is decimal.
+
+| Command | Effect |
+| ------- | ------ |
+| `can status [bus]` | health, bus state, error counters, frame counters, recovery attempts |
+| `can send <bus> <id> [-e] [byte ...]` | transmit one frame (29-bit when the id is above 7FF or `-e` is given; up to 8 bytes) |
+| `can dump <bus> [ms]` | print received frames for `ms` milliseconds (decimal, default 1000, at most 60000; at most 32 frames shown; one dump at a time) |

@@ -12,12 +12,31 @@ config HQ_HAL_CAN
   bool "CAN controller API (hal_can.h)"
   default n
   depends on HQ_HAL
-  depends on HQ_PLATFORM_POSIX
+  depends on HQ_PLATFORM_POSIX || HQ_PLATFORM_ESP
   help
     Build the CAN HAL: classic CAN frames (11/29-bit), bounded transmit queue,
     polled receive, acceptance filters, bus state and bus-off recovery.
-    The POSIX backend talks to Linux SocketCAN (vcan0, can0, slcan0) or to an
-    in-process virtual bus used by the unit tests. The ESP-IDF TWAI backend
-    is not implemented yet, hence the platform dependency.
+    POSIX: Linux SocketCAN (vcan0, can0, slcan0) or an in-process virtual bus
+    used by the unit tests. ESP-IDF: the on-chip TWAI controller (controller
+    0). An external controller (MCP2515) is a later backend behind the same
+    API (controller 1).
+
+config HQ_HAL_CAN_TWAI_TX_GPIO
+  int "TWAI TX GPIO (controller 0)"
+  default 17
+  depends on HQ_HAL_CAN && HQ_PLATFORM_ESP
+  range 0 48
+  help
+    GPIO connected to the TX pin (TXD) of the CAN transceiver. GPIO16 and 17
+    are used by PSRAM on WROVER modules and boards (e.g. ESP-WROVER-KIT); pick
+    other pins there.
+
+config HQ_HAL_CAN_TWAI_RX_GPIO
+  int "TWAI RX GPIO (controller 0)"
+  default 18
+  depends on HQ_HAL_CAN && HQ_PLATFORM_ESP
+  range 0 48
+  help
+    GPIO connected to the RX pin (RXD) of the CAN transceiver.
 
 endmenu

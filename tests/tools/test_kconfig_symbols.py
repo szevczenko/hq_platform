@@ -144,6 +144,19 @@ def test_network_service_is_not_bound_to_wifi(config):
     assert "HQ_WIFI" not in expression_names(config.syms["HQ_NET"].direct_dep)
 
 
+def test_can_symbols_are_visible_and_layered(config):
+    """The CAN HAL and the CAN service are opt-in, and the service needs the HAL."""
+
+    for name in ("HQ_HAL_CAN", "HQ_CAN"):
+        symbol = config.syms[name]
+        assert is_prompted(symbol), name
+        assert is_documented(symbol), name
+        assert symbol.str_value == "n", name
+
+    assert "HQ_HAL" in expression_names(config.syms["HQ_HAL_CAN"].direct_dep)
+    assert {"HQ_HAL_CAN", "HQ_OSAL"} <= expression_names(config.syms["HQ_CAN"].direct_dep)
+
+
 def test_lifecycle_gates_are_visible_symbols(config):
     """Every lifecycle gate is a prompted, documented symbol of the root tree."""
 

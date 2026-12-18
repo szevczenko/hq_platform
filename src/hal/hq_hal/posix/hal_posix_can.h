@@ -75,6 +75,13 @@ hal_status_t hal_posix_can_loopback_set_bus_state(
 	hal_can_controller_t controller, hal_can_state_t state,
 	uint32_t tx_error_counter, uint32_t rx_error_counter);
 
+/**
+ * @brief Make hal_can_recover() leave a bus-off node in bus-off (virtual bus
+ *        only). The flag is cleared when the controller is initialized again.
+ */
+hal_status_t hal_posix_can_loopback_set_recover_fails(
+	hal_can_controller_t controller, bool fails);
+
 #ifdef __cplusplus
 }
 #endif
