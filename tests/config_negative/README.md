@@ -33,6 +33,7 @@ test below requires the configure step to fail with its expected message.
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration (`HQ_THINGSBOARD`) |
 | `can_service_without_hal_can.defconfig` | `HQ_CAN` (the CAN service) without `HQ_HAL_CAN` (the CAN HAL) |
 | `j1939_without_can.defconfig` | `HQ_J1939` (the J1939 stack) without `HQ_CAN` (the CAN service) |
+| `canopen_without_can.defconfig` | `HQ_CANOPEN` (CANopenNode) without `HQ_CAN` (the CAN service) |
 | `mqtt_message_bound_too_small.defconfig` | `MQTT_APP_MESSAGE_MAX_LEN` below its documented minimum (512), so the message bound could not carry a discovery document |
 
 The last two were added for the Kconfig surface of the Home

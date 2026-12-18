@@ -71,6 +71,21 @@ static void on_status_frame(hq_can_t *can, const hal_can_frame_t *frame,
 	atomic_store(&gw->nodes[node_id].packed, pack_status(&status));
 }
 
+/* Boot-up and heartbeat of a puzzle node: remembered for step(), which starts
+ * a node that waits in pre-operational (NMT start). */
+static void on_node_heartbeat(hq_can_t *can, const hal_can_frame_t *frame,
+			      void *user)
+{
+	er_gateway_t *gw = user;
+	uint8_t node_id;
+	uint8_t state;
+
+	(void)can;
+	if (er_proto_decode_node_heartbeat(frame, &node_id, &state)) {
+		atomic_store(&gw->nodes[node_id].nmt_event, 0x100u | state);
+	}
+}
+
 bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 {
 	hal_can_filter_t filter;
@@ -98,6 +113,7 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 	for (i = 0; i <= ER_NODE_ID_MAX; i++) {
 		atomic_init(&gw->nodes[i].packed, 0);
 		atomic_init(&gw->nodes[i].last_seen_ms, 0);
+		atomic_init(&gw->nodes[i].nmt_event, 0);
 	}
 
 	/* One consumer for all status ids: 0x180 .. 0x19f. */
@@ -106,6 +122,14 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 	filter.mask = 0x7e0u;
 	if (hq_can_subscribe(config->can, &filter, on_status_frame, gw,
 			     &gw->status_consumer) != HQ_CAN_OK) {
+		return false;
+	}
+	/* NMT error control: 0x701 .. 0x71f (boot-up and heartbeat). */
+	filter.id = ER_ID_HEARTBEAT_BASE;
+	filter.mask = 0x7e0u;
+	if (hq_can_subscribe(config->can, &filter, on_node_heartbeat, gw,
+			     &gw->nmt_consumer) != HQ_CAN_OK) {
+		(void)hq_can_unsubscribe(config->can, gw->status_consumer);
 		return false;
 	}
 	gw->boot_id = gw_now(gw);
@@ -118,6 +142,7 @@ void er_gateway_deinit(er_gateway_t *gw)
 	if (gw == NULL || !gw->initialized) {
 		return;
 	}
+	(void)hq_can_unsubscribe(gw->config.can, gw->nmt_consumer);
 	(void)hq_can_unsubscribe(gw->config.can, gw->status_consumer);
 	gw->initialized = false;
 }
@@ -191,12 +216,31 @@ static void send_heartbeat(er_gateway_t *gw, uint32_t now)
 {
 	hal_can_frame_t frame;
 
-	er_proto_encode_heartbeat(&frame, gw->heartbeat_seq);
+	er_proto_encode_heartbeat(&frame);
 	if (hq_can_send(gw->config.can, &frame, ER_GATEWAY_TX_TIMEOUT_MS) ==
 	    HQ_CAN_OK) {
-		gw->heartbeat_seq++;
 		gw->last_heartbeat_ms = now;
 		gw->heartbeat_sent = true;
+	}
+}
+
+/* Start the nodes that announce boot-up or wait in pre-operational. A node
+ * sends its heartbeat every 500 ms, so a lost command is repeated. */
+static void start_waiting_nodes(er_gateway_t *gw)
+{
+	for (unsigned id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		unsigned event = atomic_exchange(&gw->nodes[id].nmt_event, 0u);
+		unsigned state = event & 0xffu;
+
+		if ((event & 0x100u) != 0u &&
+		    (state == ER_NMT_BOOTUP || state == ER_NMT_PRE_OPERATIONAL)) {
+			hal_can_frame_t frame;
+
+			er_proto_encode_nmt(&frame, ER_NMT_CMD_START,
+					    (uint8_t)id);
+			(void)hq_can_send(gw->config.can, &frame,
+					  ER_GATEWAY_TX_TIMEOUT_MS);
+		}
 	}
 }
 
@@ -298,6 +342,8 @@ void er_gateway_step(er_gateway_t *gw)
 		return;
 	}
 	now = gw_now(gw);
+
+	start_waiting_nodes(gw);
 
 	if (game_master_present(gw, now) &&
 	    (!gw->heartbeat_sent ||

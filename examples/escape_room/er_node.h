@@ -3,6 +3,12 @@
  * @brief Escape-room puzzle node: one GPIO-input puzzle, a heartbeat
  *        supervision and a CAN link.
  *
+ * CANopen: the node is a CANopenNode device (hq_canopen) with the object
+ * dictionary of canopen/OD.c. The status is TPDO1 (0x180 + id), the command
+ * RPDO1 (0x200 + id), the node announces itself with a boot-up message and
+ * heartbeat, and waits in pre-operational until the gateway sends NMT start.
+ * One node per process: the object dictionary is global.
+ *
  * Threading: the CAN receive callbacks only record what arrived (atomics).
  * Everything that touches the puzzle and the liveness logic runs inside
  * er_node_step(), which the owner calls from one task every few milliseconds.
@@ -24,6 +30,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "CANopen.h"
 #include "er_proto.h"
 #include "hq_can.h"
 #include "hq_puzzle_gpio_input.h"
@@ -42,7 +49,7 @@ typedef struct er_node_config {
 	void *read_level_context;
 	bool active_level; /**< Level that solves the puzzle. */
 	uint32_t heartbeat_timeout_ms; /**< 0: HQ_LIVENESS_DEFAULT_TIMEOUT_MS */
-	uint32_t status_period_ms; /**< Periodic status; 0: 1000 */
+	uint32_t status_period_ms; /**< TPDO1 event timer; 0: 1000 */
 	hq_liveness_policy_t policy;
 	uint32_t (*now_ms)(void *context); /**< Optional clock; default OSAL. Called from the stepping task only. */
 	void *now_ms_context;
@@ -54,8 +61,11 @@ typedef struct er_node {
 	hq_puzzle_gpio_input_t puzzle;
 	hq_liveness_t liveness;
 	hq_liveness_clock_t clock;
-	hq_can_consumer_t command_consumer;
 	hq_can_consumer_t heartbeat_consumer;
+	CO_t *co; /* CANopenNode instance; one per process (global OD) */
+	OD_extension_t command_extension;
+	uint32_t last_step_ms;
+	bool stepped;
 	/* Single-producer (CAN task) single-consumer (step) command ring. */
 	atomic_uint cmd_head;
 	atomic_uint cmd_tail;
@@ -64,7 +74,6 @@ typedef struct er_node {
 	bool failsafe_latched;
 	bool status_sent;
 	er_status_t last_status;
-	uint32_t last_status_ms;
 	bool initialized;
 } er_node_t;
 

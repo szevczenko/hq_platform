@@ -7,11 +7,21 @@
 # Profiles: defconfig/escape_room_node.defconfig (node: no Wi-Fi, no MQTT, no
 # integration) and defconfig/escape_room_gateway.defconfig (gateway).
 
-if(CONFIG_HQ_CAN AND CONFIG_HQ_PUZZLE AND CONFIG_HQ_LIVENESS AND
-   CONFIG_HQ_PLATFORM_POSIX)
+if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_PUZZLE AND
+   CONFIG_HQ_LIVENESS AND CONFIG_HQ_PLATFORM_POSIX)
 
   set(ER_DIR ${CMAKE_CURRENT_LIST_DIR})
   set(ER_HAL_POSIX_DIR ${CMAKE_CURRENT_LIST_DIR}/../../src/hal/hq_hal/posix)
+
+  # CANopenNode's CANopen.c needs the node's object dictionary (OD.h), so it
+  # is built here with canopen/OD.c, not inside hq_canopen. Third-party style,
+  # so without -Werror.
+  add_library(escape_room_canopen STATIC
+    ${HQ_CANOPEN_NODE_SOURCE}
+    ${ER_DIR}/canopen/OD.c
+  )
+  target_include_directories(escape_room_canopen PUBLIC ${ER_DIR}/canopen)
+  target_link_libraries(escape_room_canopen PUBLIC hq_canopen)
 
   add_library(escape_room_lib STATIC
     ${ER_DIR}/er_proto.c
@@ -20,7 +30,7 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_PUZZLE AND CONFIG_HQ_LIVENESS AND
   )
   target_include_directories(escape_room_lib PUBLIC ${ER_DIR})
   target_compile_options(escape_room_lib PRIVATE -Wall -Wextra -Werror -Wpedantic)
-  target_link_libraries(escape_room_lib PUBLIC hq_can hq_puzzle hq_liveness hq_osal)
+  target_link_libraries(escape_room_lib PUBLIC escape_room_canopen hq_can hq_puzzle hq_liveness hq_osal)
 
   add_executable(escape_room_node ${ER_DIR}/escape_room_node.c)
   target_include_directories(escape_room_node PRIVATE ${ER_HAL_POSIX_DIR})

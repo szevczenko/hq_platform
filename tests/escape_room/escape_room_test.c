@@ -1,10 +1,13 @@
 /*
  * Escape-room reference, end to end on the in-process virtual CAN bus.
  *
- * A gateway (controller 1) and two puzzle nodes share one virtual bus. The
- * HAL has two controllers, so both nodes use the hq_can instance of controller
- * 0 (consumers and transmit are per instance, so this is legal); on hardware
- * each node is its own MCU. MQTT is replaced by a recording publish function and by
+ * A gateway (controller 1) and two puzzle nodes share one virtual bus. Node A
+ * is the real node (er_node: CANopenNode with the node object dictionary);
+ * node B is a small CANopen stand-in (boot-up, NMT start, TPDO1/RPDO1) because
+ * the object dictionary is global and a process holds one CANopenNode
+ * instance; on hardware each node is its own MCU. Both use the hq_can instance
+ * of controller 0 (the HAL has two controllers; consumers and transmit are per
+ * instance, so this is legal). MQTT is replaced by a recording publish function and by
  * direct calls of er_gateway_on_mqtt_message(). The tests cover:
  *   - a node's state reaches the gateway and is published,
  *   - a command received over MQTT changes the node state,
@@ -12,6 +15,7 @@
  */
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -42,7 +46,22 @@ typedef struct pub {
 static pub_t s_pubs[LOG_MAX];
 static unsigned s_pub_count;
 static hq_can_t s_can_a, s_can_gw;
-static er_node_t s_node_a, s_node_b;
+static er_node_t s_node_a;
+
+/* CANopen stand-in for the second node: same wire behaviour as er_node. */
+typedef struct fake_node {
+	hq_puzzle_gpio_input_t puzzle;
+	char id[8];
+	hq_can_t *can;
+	uint8_t node_id;
+	atomic_bool operational;
+	atomic_uint cmd_head, cmd_tail;
+	uint8_t cmds[16];
+	uint32_t last_status_ms;
+	bool bootup_sent;
+	hq_can_consumer_t consumer;
+} fake_node_t;
+static fake_node_t s_node_b;
 static er_gateway_t s_gw;
 static bool s_level_a, s_level_b;
 static bool s_publish_fails;
@@ -92,13 +111,116 @@ static const pub_t *find_pub(const char *topic, const char *needle)
 	return NULL;
 }
 
+static bool read_level(void *context);
+
+static void fake_on_frame(hq_can_t *can, const hal_can_frame_t *frame, void *user)
+{
+	fake_node_t *n = user;
+
+	(void)can;
+	if (frame->id == ER_ID_NMT && frame->len >= 2 &&
+	    frame->data[0] == ER_NMT_CMD_START &&
+	    (frame->data[1] == 0 || frame->data[1] == n->node_id)) {
+		atomic_store(&n->operational, true);
+	} else if (frame->id == ER_ID_NODE_COMMAND_BASE + n->node_id &&
+		   frame->len >= 1 && atomic_load(&n->operational)) {
+		unsigned head = atomic_load(&n->cmd_head);
+
+		n->cmds[head % 16u] = frame->data[0];
+		atomic_store(&n->cmd_head, head + 1u);
+	}
+}
+
+static void fake_node_init(fake_node_t *n, hq_can_t *can, uint8_t node_id,
+			   bool *level)
+{
+	hq_puzzle_gpio_input_config_t input = { 0 };
+	hal_can_filter_t filter = { .id = 0, .mask = 0, .extended = false };
+
+	memset(n, 0, sizeof(*n));
+	n->can = can;
+	n->node_id = node_id;
+	atomic_init(&n->operational, false);
+	atomic_init(&n->cmd_head, 0);
+	atomic_init(&n->cmd_tail, 0);
+	snprintf(n->id, sizeof(n->id), "node%u", (unsigned)node_id);
+	input.id = n->id;
+	input.read_level = read_level;
+	input.context = level;
+	input.active_level = true;
+	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_OK, hq_puzzle_gpio_input_init(&n->puzzle, &input));
+	{
+		hq_puzzle_config_t puzzle_config;
+
+		hq_puzzle_config_defaults(&puzzle_config);
+		TEST_ASSERT_EQUAL_INT(
+			HQ_PUZZLE_OK,
+			hq_puzzle_apply_config(&n->puzzle.base, &puzzle_config));
+	}
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_subscribe(can, &filter, fake_on_frame, n,
+					       &n->consumer));
+}
+
+static void fake_node_step(fake_node_t *n)
+{
+	hal_can_frame_t frame;
+	er_status_t status;
+	unsigned command = 0;
+	unsigned applied = 0;
+	uint32_t now = osal_task_get_time_ms();
+
+	if (!n->bootup_sent) {
+		memset(&frame, 0, sizeof(frame));
+		frame.id = ER_ID_HEARTBEAT_BASE + n->node_id;
+		frame.len = 1;
+		frame.data[0] = ER_NMT_BOOTUP;
+		n->bootup_sent = hq_can_send(n->can, &frame, 20) == HQ_CAN_OK;
+	}
+	while (atomic_load(&n->cmd_tail) != atomic_load(&n->cmd_head)) {
+		unsigned tail = atomic_load(&n->cmd_tail);
+
+		command = n->cmds[tail % 16u];
+		atomic_store(&n->cmd_tail, tail + 1u);
+		applied++;
+		if (command == ER_CMD_START) {
+			(void)hq_puzzle_start(&n->puzzle.base);
+		} else if (command == ER_CMD_STOP) {
+			(void)hq_puzzle_stop(&n->puzzle.base);
+		} else if (command == ER_CMD_RESET) {
+			(void)hq_puzzle_reset(&n->puzzle.base);
+		} else if (command == ER_CMD_SOLVE) {
+			(void)hq_puzzle_solve(&n->puzzle.base,
+					      HQ_PUZZLE_SOLVE_GM_OVERRIDE);
+		}
+	}
+	(void)hq_puzzle_gpio_input_sample(&n->puzzle);
+	if (atomic_load(&n->operational) &&
+	    (applied != 0 || (uint32_t)(now - n->last_status_ms) >= 50u)) {
+		status.state = (uint8_t)hq_puzzle_get_state(&n->puzzle.base);
+		status.solve_reason =
+			(uint8_t)hq_puzzle_get_solve_reason(&n->puzzle.base);
+		status.attempts = hq_puzzle_get_attempts(&n->puzzle.base);
+		status.flags = 0;
+		er_proto_encode_status(&frame, n->node_id, &status);
+		(void)hq_can_send(n->can, &frame, 20);
+		n->last_status_ms = now;
+	}
+}
+
+static void fake_node_deinit(fake_node_t *n)
+{
+	(void)hq_can_unsubscribe(n->can, n->consumer);
+	hq_puzzle_gpio_input_deinit(&n->puzzle);
+}
+
 static void pump(unsigned ms)
 {
 	unsigned t;
 
 	for (t = 0; t < ms; t += 5) {
 		er_node_step(&s_node_a);
-		er_node_step(&s_node_b);
+		fake_node_step(&s_node_b);
 		er_gateway_step(&s_gw);
 		osal_task_delay_ms(5);
 	}
@@ -180,14 +302,14 @@ void setUp(void)
 	start_can(&s_can_a, 0);
 	start_can(&s_can_gw, 1);
 	init_node(&s_node_a, &s_can_a, NODE_A, &s_level_a, 300);
-	init_node(&s_node_b, &s_can_a, NODE_B, &s_level_b, 300);
+	fake_node_init(&s_node_b, &s_can_a, NODE_B, &s_level_b);
 }
 
 void tearDown(void)
 {
 	er_gateway_deinit(&s_gw);
 	er_node_deinit(&s_node_a);
-	er_node_deinit(&s_node_b);
+	fake_node_deinit(&s_node_b);
 	(void)hq_can_deinit(&s_can_a);
 	(void)hq_can_deinit(&s_can_gw);
 	memset(&s_can_a, 0, sizeof(s_can_a));
@@ -230,7 +352,8 @@ static void test_node_state_reaches_gateway_and_mqtt(void)
 	TEST_ASSERT_TRUE_MESSAGE(state->retain, "gateway requests retain");
 	TEST_ASSERT_NOT_NULL(strstr(state->payload, "\"entity\":\"puzzle\""));
 	TEST_ASSERT_NOT_NULL(strstr(state->payload, "\"online\":true"));
-	/* Both nodes are tracked. */
+	/* Both nodes are tracked (B's first frame may trail A's). */
+	pump(300);
 	TEST_ASSERT_NOT_NULL(find_pub(STATE_TOPIC(2), "\"state\":\"armed\""));
 }
 
@@ -349,10 +472,10 @@ static void test_gateway_forwards_heartbeat_only_with_game_master(void)
 	/* The game master goes silent: the CAN heartbeat stops. */
 	pump(400);
 	{
-		uint8_t seq = s_gw.heartbeat_seq;
+		uint32_t last = s_gw.last_heartbeat_ms;
 
 		pump(200);
-		TEST_ASSERT_EQUAL_UINT8(seq, s_gw.heartbeat_seq);
+		TEST_ASSERT_EQUAL_UINT32(last, s_gw.last_heartbeat_ms);
 	}
 }
 
@@ -378,7 +501,8 @@ static void test_protocol_round_trip(void)
 	er_status_t in = { 3, 1, 0x0102, ER_STATUS_FLAG_FAILSAFE };
 	er_status_t out;
 	er_command_t command;
-	uint8_t seq;
+	uint8_t node_id;
+	uint8_t nmt_state;
 
 	er_proto_encode_status(&frame, 7, &in);
 	TEST_ASSERT_EQUAL_UINT8(7, er_proto_decode_status(&frame, &out));
@@ -393,13 +517,157 @@ static void test_protocol_round_trip(void)
 	frame.data[0] = 9;
 	TEST_ASSERT_FALSE(er_proto_decode_command(&frame, 7, &command));
 
-	er_proto_encode_heartbeat(&frame, 42);
-	TEST_ASSERT_TRUE(er_proto_decode_heartbeat(&frame, &seq));
-	TEST_ASSERT_EQUAL_UINT8(42, seq);
+	/* The game-master heartbeat is the CANopen heartbeat of ER_GM_NODE_ID. */
+	er_proto_encode_heartbeat(&frame);
+	TEST_ASSERT_EQUAL_UINT32(0x700u + ER_GM_NODE_ID, frame.id);
+	TEST_ASSERT_EQUAL_UINT8(ER_NMT_OPERATIONAL, frame.data[0]);
+	TEST_ASSERT_TRUE(er_proto_decode_heartbeat(&frame));
 	frame.extended = true;
-	TEST_ASSERT_FALSE(er_proto_decode_heartbeat(&frame, &seq));
+	TEST_ASSERT_FALSE(er_proto_decode_heartbeat(&frame));
+
+	/* NMT start and a node's boot-up. */
+	er_proto_encode_nmt(&frame, ER_NMT_CMD_START, 5);
+	TEST_ASSERT_EQUAL_UINT32(0u, frame.id);
+	TEST_ASSERT_EQUAL_UINT8(5, frame.data[1]);
+	memset(&frame, 0, sizeof(frame));
+	frame.id = 0x700u + 5u;
+	frame.len = 1;
+	TEST_ASSERT_TRUE(er_proto_decode_node_heartbeat(&frame, &node_id, &nmt_state));
+	TEST_ASSERT_EQUAL_UINT8(5, node_id);
+	TEST_ASSERT_EQUAL_UINT8(ER_NMT_BOOTUP, nmt_state);
+	frame.id = 0x700u + ER_GM_NODE_ID; /* not a puzzle node */
+	TEST_ASSERT_FALSE(er_proto_decode_node_heartbeat(&frame, &node_id, &nmt_state));
 }
 
+
+/* ---- CANopen conformance of the node (raw master on the gateway side) ---- */
+
+#define CAP_MAX 64
+static hal_can_frame_t s_cap[CAP_MAX];
+static atomic_uint s_cap_count;
+
+static void cap_on_frame(hq_can_t *can, const hal_can_frame_t *frame, void *user)
+{
+	unsigned n = atomic_load(&s_cap_count);
+
+	(void)can;
+	(void)user;
+	if (n < CAP_MAX) {
+		s_cap[n] = *frame;
+		atomic_store(&s_cap_count, n + 1u);
+	}
+}
+
+static hq_can_consumer_t start_capture(void)
+{
+	hal_can_filter_t any = { .id = 0, .mask = 0, .extended = false };
+	hq_can_consumer_t consumer;
+
+	atomic_store(&s_cap_count, 0u);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_subscribe(&s_can_gw, &any, cap_on_frame, NULL,
+					       &consumer));
+	return consumer;
+}
+
+/* Number of captured frames with @p id whose first data byte is @p byte0
+ * (byte0 < 0: any). */
+static unsigned cap_count(uint32_t id, int byte0)
+{
+	unsigned n = 0;
+
+	for (unsigned i = 0; i < atomic_load(&s_cap_count); i++) {
+		if (s_cap[i].id == id &&
+		    (byte0 < 0 || (s_cap[i].len > 0 && s_cap[i].data[0] == byte0))) {
+			n++;
+		}
+	}
+	return n;
+}
+
+static void send_raw(uint32_t id, const uint8_t *data, uint8_t len)
+{
+	hal_can_frame_t frame = { 0 };
+
+	frame.id = id;
+	frame.len = len;
+	memcpy(frame.data, data, len);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_send(&s_can_gw, &frame, 20));
+}
+
+static void pump_node_only(unsigned ms)
+{
+	for (unsigned t = 0; t < ms; t += 5) {
+		er_node_step(&s_node_a);
+		osal_task_delay_ms(5);
+	}
+}
+
+static void test_node_boots_preoperational_and_waits_for_nmt_start(void)
+{
+	static const uint8_t start[2] = { ER_NMT_CMD_START, NODE_A };
+	hq_can_consumer_t consumer = start_capture();
+
+	pump_node_only(700);
+	/* Boot-up message, then pre-operational heartbeats; no TPDO yet. */
+	TEST_ASSERT_EQUAL_UINT(1, cap_count(0x700u + NODE_A, ER_NMT_BOOTUP));
+	TEST_ASSERT_TRUE(cap_count(0x700u + NODE_A, ER_NMT_PRE_OPERATIONAL) >= 1);
+	TEST_ASSERT_EQUAL_UINT(0, cap_count(0x180u + NODE_A, -1));
+
+	/* RPDO1 is not accepted before NMT start. */
+	{
+		const uint8_t cmd[1] = { ER_CMD_START };
+
+		send_raw(0x200u + NODE_A, cmd, 1);
+		pump_node_only(50);
+		TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_STATE_ARMED,
+				      hq_puzzle_get_state(&s_node_a.puzzle.base));
+	}
+
+	send_raw(ER_ID_NMT, start, 2);
+	pump_node_only(300);
+	TEST_ASSERT_TRUE(cap_count(0x700u + NODE_A, ER_NMT_OPERATIONAL) >= 1);
+	TEST_ASSERT_TRUE(cap_count(0x180u + NODE_A, -1) >= 1); /* TPDO1 */
+	(void)hq_can_unsubscribe(&s_can_gw, consumer);
+}
+
+static void test_sdo_reads_and_writes_a_node_parameter(void)
+{
+	/* Expedited upload of 0x2000:0 (liveness timeout, 300 ms in these tests). */
+	static const uint8_t upload[8] = { 0x40, 0x00, 0x20, 0x00, 0, 0, 0, 0 };
+	/* Expedited download of 0x1017:0 (heartbeat producer time) = 100 ms. */
+	static const uint8_t download[8] = { 0x2B, 0x17, 0x10, 0x00, 100, 0, 0, 0 };
+	hq_can_consumer_t consumer = start_capture();
+	unsigned i;
+	bool found = false;
+
+	pump_node_only(100);
+	send_raw(0x600u + NODE_A, upload, 8);
+	pump_node_only(50);
+	for (i = 0; i < atomic_load(&s_cap_count); i++) {
+		if (s_cap[i].id == 0x580u + NODE_A) {
+			TEST_ASSERT_EQUAL_HEX8(0x43, s_cap[i].data[0]); /* 4 bytes */
+			TEST_ASSERT_EQUAL_UINT32(300u,
+						 (uint32_t)(s_cap[i].data[4] |
+							    (s_cap[i].data[5] << 8)));
+			found = true;
+		}
+	}
+	TEST_ASSERT_TRUE(found);
+
+	atomic_store(&s_cap_count, 0u);
+	send_raw(0x600u + NODE_A, download, 8);
+	pump_node_only(50);
+	found = false;
+	for (i = 0; i < atomic_load(&s_cap_count); i++) {
+		if (s_cap[i].id == 0x580u + NODE_A) {
+			TEST_ASSERT_EQUAL_HEX8(0x60, s_cap[i].data[0]); /* ack */
+			found = true;
+		}
+	}
+	TEST_ASSERT_TRUE(found);
+	(void)hq_can_unsubscribe(&s_can_gw, consumer);
+}
 
 static unsigned count_pubs(const char *topic, const char *needle)
 {
@@ -438,16 +706,20 @@ static void test_fail_secure_keeps_the_lock_closed(void)
 	TEST_ASSERT_TRUE(s_node_a.failsafe_latched);
 }
 
-static void test_commands_are_applied_in_arrival_order(void)
+static void test_commands_are_applied_in_order_across_steps(void)
 {
 	init_gateway(0);
 	TEST_ASSERT_TRUE(pump_until(node_a_published, 1000));
-	/* start then stop within one step: the node must end ARMED. */
+	/* One RPDO has a single receive slot, so commands closer together than
+	 * a node step can coalesce (documented); across steps they apply in
+	 * order: start -> ACTIVE, then stop -> ARMED. */
 	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
 						    "{}", 2));
+	pump(200);
+	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_STATE_ACTIVE,
+			      hq_puzzle_get_state(&s_node_a.puzzle.base));
 	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "stop"),
 						    "{}", 2));
-	osal_task_delay_ms(50); /* both frames are queued before the next step */
 	pump(200);
 	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_STATE_ARMED,
 			      hq_puzzle_get_state(&s_node_a.puzzle.base));
@@ -487,7 +759,10 @@ static void test_failed_publish_is_retried_with_online_and_events(void)
 		}
 	}
 	s_publish_fails = false;
-	/* Back up: the solved state, the offline flag and the event arrive. */
+	/* Back up: the solved state, the offline flag and the event arrive. The
+	 * gateway steps alone first: a node stepped at the same time sends a
+	 * fresh status at once and would win the race against the retry. */
+	er_gateway_step(&s_gw);
 	pump(100);
 	TEST_ASSERT_NOT_NULL(find_pub(STATE_TOPIC(1), "\"online\":false"));
 	TEST_ASSERT_EQUAL_UINT(1, count_pubs(EVENT_TOPIC(1), "\"name\":\"solved\""));
@@ -507,6 +782,8 @@ int main(void)
 {
 	UNITY_BEGIN();
 	RUN_TEST(test_protocol_round_trip);
+	RUN_TEST(test_node_boots_preoperational_and_waits_for_nmt_start);
+	RUN_TEST(test_sdo_reads_and_writes_a_node_parameter);
 	RUN_TEST(test_node_state_reaches_gateway_and_mqtt);
 	RUN_TEST(test_mqtt_command_changes_node_state);
 	RUN_TEST(test_unknown_or_foreign_messages_are_ignored);
@@ -515,7 +792,7 @@ int main(void)
 	RUN_TEST(test_gateway_forwards_heartbeat_only_with_game_master);
 	RUN_TEST(test_offline_node_is_reported);
 	RUN_TEST(test_fail_secure_keeps_the_lock_closed);
-	RUN_TEST(test_commands_are_applied_in_arrival_order);
+	RUN_TEST(test_commands_are_applied_in_order_across_steps);
 	RUN_TEST(test_topic_parsing_is_strict);
 	RUN_TEST(test_failed_publish_is_retried_with_online_and_events);
 	RUN_TEST(test_clock_wrap_gives_no_false_offline);

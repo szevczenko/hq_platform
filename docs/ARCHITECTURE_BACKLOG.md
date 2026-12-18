@@ -484,6 +484,27 @@ policy.
 
 ### ARCH-13 CANopen for the escape room
 
+> **Status: done (H4: CANopenNode adopted).** `third_party/CANopenNode`
+> (submodule, Apache-2.0 - compatible), component `src/fieldbus/hq_canopen`
+> (`HQ_CANOPEN`, driver on `hq_can`), object dictionary
+> `examples/escape_room/canopen/OD.c` (hand-adapted from the DS301 example).
+> The escape-room node is a CANopenNode device: NMT boot-up/heartbeat, TPDO1
+> status (`0x180+id`), RPDO1 command (`0x200+id`), SDO parameters (`0x2000`
+> liveness timeout, `0x1017`). The gateway starts nodes with NMT and decodes the
+> TPDOs; the game-master heartbeat is the CANopen heartbeat of node 100.
+> Tests: 15 in `escape_room_tests` (boot-up and NMT gating, RPDO refused in
+> pre-operational, SDO upload/download, plus the previous 13 end-to-end cases;
+> node B is a wire-level stand-in because a process holds one CANopenNode
+> instance). Not done: generating the OD from `contracts/` (ARCH-21 gave the
+> entity table, not the OD), node-id assignment strategy (LSS), storage, a full
+> NMT master in the gateway, hardware run on the bench. Known limit: one
+> CANopen node per process (global OD). Known limits from review: one RPDO has
+> a single receive slot, so two commands closer together than a node step
+> coalesce (the last wins); NMT reset-node/reset-communication are acknowledged
+> but not acted on; SDO writes to communication objects (0x14xx/0x16xx/0x18xx/
+> 0x1A00) persist in the process-global OD across `er_node_init`; 0x2000 is
+> writable but not yet wired to `hq_liveness`.
+
 **Goal.** Replace the provisional layout from ARCH-12 with CANopen: NMT,
 heartbeat, PDO for puzzle state and commands, SDO for configuration
 parameters. Node id assignment strategy is part of the plan.

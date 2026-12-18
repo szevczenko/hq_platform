@@ -64,6 +64,7 @@ typedef struct er_gateway_config {
 typedef struct er_gateway_node {
 	atomic_uint_least64_t packed; /* see er_gateway.c; 0: nothing seen */
 	atomic_uint last_seen_ms;
+	atomic_uint nmt_event; /* 0x100 | NMT state of the last heartbeat; 0: handled */
 	bool published; /* step-private from here on */
 	bool online;
 	er_status_t status;
@@ -75,9 +76,9 @@ typedef struct er_gateway {
 	er_gateway_config_t config;
 	er_gateway_node_t nodes[ER_NODE_ID_MAX + 1u]; /* indexed by node id */
 	hq_can_consumer_t status_consumer;
+	hq_can_consumer_t nmt_consumer;
 	uint32_t last_heartbeat_ms;
 	bool heartbeat_sent;
-	uint8_t heartbeat_seq;
 	atomic_uint last_gm_ms;
 	atomic_bool gm_seen;
 	uint32_t event_seq;

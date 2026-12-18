@@ -4,33 +4,51 @@ Two POSIX applications that prove the platform pieces compose into the
 escape-room product (ARCH-12):
 
 - **`escape_room_node`**: one `hq_puzzle_gpio_input` puzzle supervised by the
-  game-master heartbeat (`hq_liveness`), on CAN. No Wi-Fi, no MQTT.
+  game-master heartbeat (`hq_liveness`), a CANopen device on CAN. No Wi-Fi,
+  no MQTT.
   Profile `defconfig/escape_room_node.defconfig`.
 - **`escape_room_gateway`**: tracks the nodes on CAN, sends the game-master
   heartbeat and bridges node state and commands to MQTT using the topics of
   `contracts/mqtt.asyncapi.yaml`.
   Profile `defconfig/escape_room_gateway.defconfig`.
 
-The logic is in `escape_room_lib` (`er_proto`, `er_node`, `er_gateway`); the two
+The logic is in `escape_room_lib` (`er_proto`, `er_node`, `er_gateway`, plus
+`escape_room_canopen` = CANopenNode `CANopen.c` and `canopen/OD.c`); the two
 `escape_room_*.c` files are thin POSIX mains. The MQTT side of the gateway is a
 publish function plus `er_gateway_on_mqtt_message()`, so the host test runs the
 whole chain without a broker.
 
-## Provisional CAN layout
+## CANopen layout
 
-Isolated in `er_proto.h` / `er_proto.c`; ARCH-13 replaces exactly these files.
-Classic frames, 11-bit identifiers, no acknowledgements.
+The nodes are CANopen devices (CiA 301, CANopenNode via `hq_canopen`); the
+gateway is a lightweight NMT master. Frames are classic, 11-bit, 125/250/500
+kbit/s as configured on the bus. `er_proto` holds the identifiers.
 
-| id | direction | data |
-| --- | --- | --- |
-| `0x100` | gateway to all | game-master heartbeat: `[seq]` |
-| `0x180 + node_id` | node to gateway | status: `[state, solve_reason, attempts lo, attempts hi, flags]` |
-| `0x200 + node_id` | gateway to node | command: `[1 start, 2 stop, 3 reset, 4 solve]` |
+| COB-ID | CANopen object | direction | data |
+| --- | --- | --- | --- |
+| `0x000` | NMT command | gateway to nodes | `[1 start, node_id]` |
+| `0x700 + node_id` | boot-up / heartbeat | node to bus | `[NMT state]`: `0` boot-up, `0x7F` pre-operational, `5` operational |
+| `0x700 + 100` | heartbeat of the game master | gateway to nodes | `[5]` (every 200 ms) |
+| `0x180 + node_id` | TPDO1 (status) | node to gateway | `[state, solve_reason, attempts lo, attempts hi, flags]` = objects `0x6000`, `0x6001`, `0x6002`, `0x6003` |
+| `0x200 + node_id` | RPDO1 (command) | gateway to node | `[1 start, 2 stop, 3 reset, 4 solve]` = object `0x6200` |
+| `0x580/0x600 + node_id` | SDO | both | parameter access, e.g. `0x2000` liveness timeout (ms), `0x1017` heartbeat period |
 
-`node_id` is 1..31. `state` and `solve_reason` are the numeric values of
-`hq_puzzle_state_t` and `hq_puzzle_solve_reason_t`. `flags` bit 0: the node's
-fail-safe policy has fired. A node sends its status on every change and every
-second.
+The object dictionary is `canopen/OD.c` (derived from the CANopenNode DS301
+example; application objects `0x2000`, `0x6000`-`0x6003`, `0x6200` and the
+default PDO set added by hand). `node_id` is 1..31; ids are assigned by the
+build (`ER_NODE_ID`); the node-id strategy for production (LSS or DIP switches)
+is not decided. `state` and `solve_reason` are the numeric values of
+`hq_puzzle_state_t` and `hq_puzzle_solve_reason_t`; `flags` bit 0: the node's
+fail-safe policy has fired. A node boots pre-operational, sends its boot-up
+message and a heartbeat every 500 ms, and sends no PDO until the gateway has
+started it; the gateway sends NMT start whenever it sees a boot-up or a
+pre-operational heartbeat. TPDO1 goes out on every change and every second
+(event timer). RPDO1 is accepted only in operational.
+
+Limits of this stage: one CANopenNode instance per process (global object
+dictionary), no object storage to flash (`CO_CONFIG_STORAGE` off), no LSS, no
+SDO client and no SYNC in use; the gateway does not run a full NMT master
+(no node guarding, no SDO configuration of nodes yet).
 
 ## Behaviour
 

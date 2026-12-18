@@ -45,6 +45,7 @@ components:
   # fieldbus
   hq_can: fieldbus
   hq_j1939: fieldbus
+  hq_canopen: fieldbus
   # io
   hq_input: io
   # domain
