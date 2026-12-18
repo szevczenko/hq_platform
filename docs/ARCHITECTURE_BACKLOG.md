@@ -118,6 +118,10 @@ teaches.
 
 ### ARCH-01 Build Mongoose from one source
 
+> **Status: done.** `mongoose.c`/`mongoose.h` are no longer in `src/`;
+> `hq_mongoose` compiles `third_party/mongoose/mongoose.c` and exposes its
+> include path (`HQ_MONGOOSE_*` in `cmake/modules.cmake`). Gate green.
+
 **Problem.** `src/connectivity/hq_mongoose/mongoose.c` and `mongoose.h` are
 byte-identical copies of the files in the `third_party/mongoose` submodule
 (version 7.23, about 38 000 lines). The component globs its own directory for
@@ -147,6 +151,11 @@ the table is updated.
 files; the plan must not depend on them.
 
 ### ARCH-02 Make domain components opt-in
+
+> **Status: done.** `HQ_PUZZLE` and `HQ_SAFETY` default to `n`; only `posix`
+> and `posix_core_only` enable them, so the domain tests stay in the gate.
+> `HQ_APP_GATE_HEARTBEAT` was left without a `depends on HQ_SAFETY` because
+> `hq_app_state.c` does not use the component.
 
 **Problem.** `HQ_PUZZLE` and `HQ_SAFETY` are `default y`, so the escape-room
 puzzle API is linked into every image, including the smart-home lamp. No

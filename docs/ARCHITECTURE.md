@@ -173,8 +173,8 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-gate result is **26 passed, 0 failed, 0 skipped** with ESP-IDF
-(`20 passed, 0 failed, 6 skipped` without it); the recorded results are in
+gate result is **28 passed, 0 failed, 0 skipped** with ESP-IDF
+(`21 passed, 0 failed, 7 skipped` without it); the recorded results are in
 `docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,
