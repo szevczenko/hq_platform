@@ -111,7 +111,7 @@ int main(void)
 	config.read_level = read_level;
 	config.active_level = true;
 	config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000);
-	config.policy = HQ_SAFETY_POLICY_FAIL_SAFE;
+	config.policy = HQ_LIVENESS_POLICY_FAIL_SAFE;
 	if (!er_node_init(&node, &config)) {
 		fprintf(stderr, "[er-node] node init failed (id %u)\n",
 			(unsigned)config.node_id);

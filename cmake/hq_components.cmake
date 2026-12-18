@@ -220,7 +220,7 @@ hq_register_component(hq_app_services     DIR src/core/hq_app_services          
 hq_register_component(hq_input            DIR src/io/hq_input                           SYMBOL HQ_INPUT)
 # Pure domain logic: no I/O, no component dependency. The clock and the
 # persistent manual-mode flag are injected through the public header.
-hq_register_component(hq_safety           DIR src/domain/hq_safety                      SYMBOL HQ_SAFETY)
+hq_register_component(hq_liveness          DIR src/domain/hq_liveness                     SYMBOL HQ_LIVENESS)
 # Escape-room puzzle API (vtable, state machine, static puzzle list, startup
 # configuration loading). Pure domain logic as well: the I/O channels, the
 # configuration store and the transport are injected by the profile.

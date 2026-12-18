@@ -20,7 +20,7 @@ hq_platform/
 ├─ core/            hq_osal, hq_storage, hq_app_services
 ├─ hal/             hq_hal
 ├─ io/              hq_input
-├─ domain/          hq_safety, hq_puzzle
+├─ domain/          hq_liveness, hq_puzzle
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard,
@@ -36,12 +36,20 @@ The paths below `src/` are the ones that exist in this tree:
 | hal | `src/hal/hq_hal` |
 | fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939` |
 | io | `src/io/hq_input` |
-| domain | `src/domain/hq_safety`, `src/domain/hq_puzzle` |
+| domain | `src/domain/hq_liveness`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
 | integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant` |
 | tools | `src/tools/hq_cmd` |
 
-The domain layer is populated by `hq_safety` (heartbeat watchdog, manual mode,
+**What the platform claims about safety.** `hq_liveness` is a heartbeat
+watchdog with a manual-mode flag and a fail-safe / fail-secure timeout policy;
+`hq_can` and `hq_j1939` are communication building blocks and `hq_puzzle` is
+game logic. No component of the platform is a functional-safety element, and
+the platform makes no claim to ISO 25119, ISO 13849 or IEC 61508. A product that
+needs one must provide it outside the platform. (`hq_app_state` has its own
+"safe-off" state; that is a lifecycle state, not a safety claim.)
+
+The domain layer is populated by `hq_liveness` (heartbeat watchdog, manual mode,
 timeout policy) and `hq_puzzle` (escape-room puzzle API: C vtable, state
 machine, static puzzle list and startup configuration loading). A domain
 component may use only the core and io interfaces; channels, storage, clock and
@@ -138,12 +146,12 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_safety`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
 | `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` without `hq_safety`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
-| `posix_core_only` | POSIX | `hq_safety`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
-| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_safety`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
+| `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
+| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
 | `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway: CAN nodes to MQTT (`examples/escape_room`) |
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
@@ -154,7 +162,7 @@ component and none of its integration-specific headers are built.
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
 `hq_app_services`, `hq_hal` and `hq_input`. The two domain components
-`hq_safety` and `hq_puzzle` are pure logic (no I/O, no connectivity) and are
+`hq_liveness` and `hq_puzzle` are pure logic (no I/O, no connectivity) and are
 opt-in: both default to `n`, so a product image (for example the smart-home
 profiles) does not link the escape-room API. Only `posix` and
 `posix_core_only` enable them explicitly; they keep the domain unit tests

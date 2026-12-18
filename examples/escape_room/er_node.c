@@ -50,14 +50,14 @@ static void on_heartbeat_frame(hq_can_t *can, const hal_can_frame_t *frame,
 	}
 }
 
-/* Runs inside hq_safety_poll(), i.e. inside er_node_step(). */
-static void on_safety_timeout(hq_safety_t *safety, hq_safety_policy_t policy,
+/* Runs inside hq_liveness_poll(), i.e. inside er_node_step(). */
+static void on_liveness_timeout(hq_liveness_t *liveness, hq_liveness_policy_t policy,
 			      void *user)
 {
 	er_node_t *node = user;
 
-	(void)safety;
-	if (policy == HQ_SAFETY_POLICY_FAIL_SECURE) {
+	(void)liveness;
+	if (policy == HQ_LIVENESS_POLICY_FAIL_SECURE) {
 		/* Keep the secure (locked) state; only report the loss. */
 		node->failsafe_latched = true;
 		return;
@@ -71,7 +71,7 @@ static void on_safety_timeout(hq_safety_t *safety, hq_safety_policy_t policy,
 bool er_node_init(er_node_t *node, const er_node_config_t *config)
 {
 	hq_puzzle_gpio_input_config_t input;
-	hq_safety_config_t safety;
+	hq_liveness_config_t liveness;
 	hq_puzzle_config_t puzzle_config;
 	hal_can_filter_t filter;
 
@@ -108,7 +108,7 @@ bool er_node_init(er_node_t *node, const er_node_config_t *config)
 		return false;
 	}
 	hq_puzzle_config_defaults(&puzzle_config);
-	puzzle_config.failsafe = config->policy == HQ_SAFETY_POLICY_FAIL_SECURE ?
+	puzzle_config.failsafe = config->policy == HQ_LIVENESS_POLICY_FAIL_SECURE ?
 					 HQ_PUZZLE_FAILSAFE_FAIL_SECURE :
 					 HQ_PUZZLE_FAILSAFE_FAIL_SAFE;
 	if (hq_puzzle_apply_config(&node->puzzle.base, &puzzle_config) !=
@@ -116,13 +116,13 @@ bool er_node_init(er_node_t *node, const er_node_config_t *config)
 		goto fail_puzzle;
 	}
 
-	memset(&safety, 0, sizeof(safety));
-	safety.clock = &node->clock;
-	safety.timeout_ms = config->heartbeat_timeout_ms;
-	safety.policy = config->policy;
-	safety.on_timeout = on_safety_timeout;
-	safety.on_timeout_user_data = node;
-	if (hq_safety_init(&node->safety, &safety) != HQ_SAFETY_OK) {
+	memset(&liveness, 0, sizeof(liveness));
+	liveness.clock = &node->clock;
+	liveness.timeout_ms = config->heartbeat_timeout_ms;
+	liveness.policy = config->policy;
+	liveness.on_timeout = on_liveness_timeout;
+	liveness.on_timeout_user_data = node;
+	if (hq_liveness_init(&node->liveness, &liveness) != HQ_LIVENESS_OK) {
 		goto fail_puzzle;
 	}
 
@@ -131,7 +131,7 @@ bool er_node_init(er_node_t *node, const er_node_config_t *config)
 	filter.mask = 0x7ffu;
 	if (hq_can_subscribe(config->can, &filter, on_command_frame, node,
 			     &node->command_consumer) != HQ_CAN_OK) {
-		goto fail_safety;
+		goto fail_liveness;
 	}
 	filter.id = ER_ID_GM_HEARTBEAT;
 	if (hq_can_subscribe(config->can, &filter, on_heartbeat_frame, node,
@@ -144,8 +144,8 @@ bool er_node_init(er_node_t *node, const er_node_config_t *config)
 
 fail_command:
 	(void)hq_can_unsubscribe(config->can, node->command_consumer);
-fail_safety:
-	hq_safety_deinit(&node->safety);
+fail_liveness:
+	hq_liveness_deinit(&node->liveness);
 fail_puzzle:
 	hq_puzzle_gpio_input_deinit(&node->puzzle);
 	return false;
@@ -158,7 +158,7 @@ void er_node_deinit(er_node_t *node)
 	}
 	(void)hq_can_unsubscribe(node->config.can, node->heartbeat_consumer);
 	(void)hq_can_unsubscribe(node->config.can, node->command_consumer);
-	hq_safety_deinit(&node->safety);
+	hq_liveness_deinit(&node->liveness);
 	hq_puzzle_gpio_input_deinit(&node->puzzle);
 	node->initialized = false;
 }
@@ -240,13 +240,13 @@ void er_node_step(er_node_t *node)
 	(void)hq_puzzle_gpio_input_sample(&node->puzzle);
 
 	if (atomic_exchange(&node->heartbeat_seen, false)) {
-		(void)hq_safety_heartbeat(&node->safety);
+		(void)hq_liveness_heartbeat(&node->liveness);
 	}
 	if (hq_puzzle_get_state(&node->puzzle.base) == HQ_PUZZLE_STATE_ACTIVE) {
-		(void)hq_safety_poll(&node->safety);
+		(void)hq_liveness_poll(&node->liveness);
 	} else {
 		/* Not supervised: keep the timeout period from running. */
-		(void)hq_safety_reset(&node->safety);
+		(void)hq_liveness_reset(&node->liveness);
 	}
 
 	er_node_get_status(node, &status);

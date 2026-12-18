@@ -137,7 +137,7 @@ config HQ_APP_GATE_HEARTBEAT
   depends on HQ_APP_SERVICES
   help
     Wait for the first heartbeat reported through the app-services
-    heartbeat API (hq_app_state); it does not need hq_safety. The gate has no
+    heartbeat API (hq_app_state); it does not need hq_liveness. The gate has no
     connectivity dependency: a device with no network still reports liveness,
     and a fieldbus-only profile reaches ONLINE through this gate. A profile
     with no network gate waits in HEARTBEAT for a valid beat before ONLINE;
@@ -146,7 +146,7 @@ config HQ_APP_GATE_HEARTBEAT
 endmenu
 
 source "src/core/hq_osal/Kconfig"
-source "src/domain/hq_safety/Kconfig"
+source "src/domain/hq_liveness/Kconfig"
 source "src/domain/hq_puzzle/Kconfig"
 source "src/hal/hq_hal/Kconfig"
 source "src/fieldbus/hq_can/Kconfig"

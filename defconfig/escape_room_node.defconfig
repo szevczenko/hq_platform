@@ -13,7 +13,7 @@ CONFIG_HQ_HAL_CAN=y
 CONFIG_HQ_CAN=y
 
 # --- domain logic ----------------------------------------------------------
-CONFIG_HQ_SAFETY=y
+CONFIG_HQ_LIVENESS=y
 CONFIG_HQ_PUZZLE=y
 
 # --- no connectivity -------------------------------------------------------

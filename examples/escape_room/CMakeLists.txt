@@ -7,7 +7,7 @@
 # Profiles: defconfig/escape_room_node.defconfig (node: no Wi-Fi, no MQTT, no
 # integration) and defconfig/escape_room_gateway.defconfig (gateway).
 
-if(CONFIG_HQ_CAN AND CONFIG_HQ_PUZZLE AND CONFIG_HQ_SAFETY AND
+if(CONFIG_HQ_CAN AND CONFIG_HQ_PUZZLE AND CONFIG_HQ_LIVENESS AND
    CONFIG_HQ_PLATFORM_POSIX)
 
   set(ER_DIR ${CMAKE_CURRENT_LIST_DIR})
@@ -20,7 +20,7 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_PUZZLE AND CONFIG_HQ_SAFETY AND
   )
   target_include_directories(escape_room_lib PUBLIC ${ER_DIR})
   target_compile_options(escape_room_lib PRIVATE -Wall -Wextra -Werror -Wpedantic)
-  target_link_libraries(escape_room_lib PUBLIC hq_can hq_puzzle hq_safety hq_osal)
+  target_link_libraries(escape_room_lib PUBLIC hq_can hq_puzzle hq_liveness hq_osal)
 
   add_executable(escape_room_node ${ER_DIR}/escape_room_node.c)
   target_include_directories(escape_room_node PRIVATE ${ER_HAL_POSIX_DIR})

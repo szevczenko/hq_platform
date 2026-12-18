@@ -116,7 +116,7 @@
  * accepts NETWORK for DISCONNECT-class events (no behavior difference —
  * this just makes the already-widened owner set explicit here and in the
  * encoded table).  Heartbeat events are accepted from any reporting context
- * (the local safety logic is not tied to a transport).
+ * (the local liveness logic is not tied to a transport).
  *
  * A successful transition back to #HQ_APP_STATE_SAFE_OFF/... is produced by
  * the events above; the module enforces them and drops everything else as
@@ -436,7 +436,7 @@ typedef enum hq_app_transition_owner {
 	HQ_APP_OWNER_OTA, /**< OTA supervisor context. */
 	HQ_APP_OWNER_WATCHDOG, /**< The application watchdog. */
 	HQ_APP_OWNER_EXTERNAL, /**< External/provisioning/reset context. */
-	HQ_APP_OWNER_HEARTBEAT /**< Local safety-logic liveness context. */
+	HQ_APP_OWNER_HEARTBEAT /**< Local liveness-logic context. */
 } hq_app_transition_owner_t;
 
 /* --------------------------------------------------------------------- */

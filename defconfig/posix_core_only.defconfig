@@ -9,7 +9,7 @@
 # and nothing else. No connectivity stack at all: no Wi-Fi component, no
 # Mongoose, no network service, no MQTT client and no broker integration
 # (HQ_INTEGRATION_NONE). The only other components the configuration enables
-# are the pure domain logic components (hq_safety, hq_puzzle: opt-in, on
+# are the pure domain logic components (hq_liveness, hq_puzzle: opt-in, on
 # here so the gate runs their unit tests; no I/O, no connectivity dependency) and the header-only hq_integration
 # contract (HQ_INTEGRATION_API, a non-prompt symbol): it publishes
 # hq_integration.h and adds neither code nor a dependency to the image.
@@ -33,7 +33,7 @@ CONFIG_HQ_HAL=y
 CONFIG_HQ_INPUT=y
 
 # --- domain logic (opt-in; this profile runs its unit tests in the gate) ---
-CONFIG_HQ_SAFETY=y
+CONFIG_HQ_LIVENESS=y
 CONFIG_HQ_PUZZLE=y
 
 # --- the diagnostic CLI ----------------------------------------------------

@@ -84,7 +84,7 @@ CANopen, J1939/ISOBUS, CAN FOTA); no component lives there yet.
 | `src/core/hq_app_services` | `hq_app_services` | core | JSON documents, device info, application lifecycle state machine |
 | `src/hal/hq_hal` | `hq_hal` | hal | Hardware abstraction layer; public API in `src/hal/hq_hal/include`. The directory basename is the ESP-IDF component name, so it never shadows the framework `hal` component |
 | `src/io/hq_input` | `hq_input` | io | Buttons / input events on top of the HAL |
-| `src/domain/hq_safety` | `hq_safety` | domain | Pure heartbeat/watchdog and fail-safe logic (injected clock, no I/O) |
+| `src/domain/hq_liveness` | `hq_liveness` | domain | Pure heartbeat/watchdog and fail-safe logic (injected clock, no I/O) |
 | `src/domain/hq_puzzle` | `hq_puzzle` | domain | Escape-room puzzle API: C vtable, state machine, static puzzle list |
 | `src/connectivity/hq_wifi` | `hq_wifi` | connectivity | Wi-Fi management |
 | `src/connectivity/hq_mongoose` | `hq_mongoose` | connectivity | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
@@ -135,7 +135,7 @@ my_app/
 │     │  ├─ core/hq_osal/
 │     │  ├─ hal/hq_hal/
 │     │  ├─ io/hq_input/
-│     │  ├─ domain/hq_safety/
+│     │  ├─ domain/hq_liveness/
 │     │  ├─ domain/hq_puzzle/
 │     │  ├─ connectivity/hq_wifi/
 │     │  ├─ connectivity/hq_mongoose/

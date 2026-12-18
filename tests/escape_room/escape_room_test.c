@@ -131,7 +131,7 @@ static void start_can(hq_can_t *can, hal_can_controller_t controller)
 
 static void init_node_policy(er_node_t *node, hq_can_t *can, uint8_t id,
 			     bool *level, uint32_t hb_timeout_ms,
-			     hq_safety_policy_t policy)
+			     hq_liveness_policy_t policy)
 {
 	er_node_config_t config = { 0 };
 
@@ -150,7 +150,7 @@ static void init_node(er_node_t *node, hq_can_t *can, uint8_t id, bool *level,
 		      uint32_t hb_timeout_ms)
 {
 	init_node_policy(node, can, id, level, hb_timeout_ms,
-			 HQ_SAFETY_POLICY_FAIL_SAFE);
+			 HQ_LIVENESS_POLICY_FAIL_SAFE);
 }
 
 static void init_gateway(uint32_t gm_timeout_ms)
@@ -418,7 +418,7 @@ static void test_fail_secure_keeps_the_lock_closed(void)
 {
 	er_node_deinit(&s_node_a);
 	init_node_policy(&s_node_a, &s_can_a, NODE_A, &s_level_a, 300,
-			 HQ_SAFETY_POLICY_FAIL_SECURE);
+			 HQ_LIVENESS_POLICY_FAIL_SECURE);
 	init_gateway(0);
 	TEST_ASSERT_TRUE(pump_until(node_a_published, 1000));
 	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),

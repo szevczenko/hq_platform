@@ -2,26 +2,26 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
-  # ---- hq_safety domain logic tests ----
+  # ---- hq_liveness domain logic tests ----
   # The component is pure logic: the tests inject a fake clock and a fake
   # manual-mode store, so timeout, heartbeat refresh, manual mode, restart
   # restore and 32-bit wrap-around are verified without real time.
-  if(CONFIG_HQ_SAFETY)
-    add_executable(hq_safety_tests
-      ${CMAKE_CURRENT_SOURCE_DIR}/hq_safety/hq_safety_test.c
+  if(CONFIG_HQ_LIVENESS)
+    add_executable(hq_liveness_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_liveness/hq_liveness_test.c
     )
 
-    target_compile_options(hq_safety_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_compile_options(hq_liveness_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
 
-    target_link_libraries(hq_safety_tests
-      hq_safety
+    target_link_libraries(hq_liveness_tests
+      hq_liveness
       unity
     )
 
-    add_test(NAME hq_safety_tests COMMAND hq_safety_tests)
-    set_tests_properties(hq_safety_tests PROPERTIES LABELS "unit;domain;safety")
+    add_test(NAME hq_liveness_tests COMMAND hq_liveness_tests)
+    set_tests_properties(hq_liveness_tests PROPERTIES LABELS "unit;domain;liveness")
 
-    message(STATUS "Tests: Building hq_safety domain test application (hq_safety_tests)")
+    message(STATUS "Tests: Building hq_liveness domain test application (hq_liveness_tests)")
   endif()
 
   # ---- hq_puzzle domain logic tests ----

@@ -4,7 +4,7 @@
  *        supervision and a CAN link.
  *
  * Threading: the CAN receive callbacks only record what arrived (atomics).
- * Everything that touches the puzzle and the safety logic runs inside
+ * Everything that touches the puzzle and the liveness logic runs inside
  * er_node_step(), which the owner calls from one task every few milliseconds.
  *
  * Supervision: the game-master heartbeat is counted only while the puzzle is
@@ -27,7 +27,7 @@
 #include "er_proto.h"
 #include "hq_can.h"
 #include "hq_puzzle_gpio_input.h"
-#include "hq_safety.h"
+#include "hq_liveness.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,9 +41,9 @@ typedef struct er_node_config {
 	hq_puzzle_gpio_input_level_fn read_level;
 	void *read_level_context;
 	bool active_level; /**< Level that solves the puzzle. */
-	uint32_t heartbeat_timeout_ms; /**< 0: HQ_SAFETY_DEFAULT_TIMEOUT_MS */
+	uint32_t heartbeat_timeout_ms; /**< 0: HQ_LIVENESS_DEFAULT_TIMEOUT_MS */
 	uint32_t status_period_ms; /**< Periodic status; 0: 1000 */
-	hq_safety_policy_t policy;
+	hq_liveness_policy_t policy;
 	uint32_t (*now_ms)(void *context); /**< Optional clock; default OSAL. Called from the stepping task only. */
 	void *now_ms_context;
 } er_node_config_t;
@@ -52,8 +52,8 @@ typedef struct er_node {
 	er_node_config_t config;
 	char puzzle_id[16]; /* the puzzle descriptor keeps a pointer to it */
 	hq_puzzle_gpio_input_t puzzle;
-	hq_safety_t safety;
-	hq_safety_clock_t clock;
+	hq_liveness_t liveness;
+	hq_liveness_clock_t clock;
 	hq_can_consumer_t command_consumer;
 	hq_can_consumer_t heartbeat_consumer;
 	/* Single-producer (CAN task) single-consumer (step) command ring. */

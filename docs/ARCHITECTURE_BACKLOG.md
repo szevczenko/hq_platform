@@ -748,6 +748,14 @@ any file under `hq_platform/`.
 
 ### ARCH-33 Rename `hq_safety`
 
+> **Status: done (H6: `hq_liveness`).** Component, directory, Kconfig symbol
+> (`HQ_LIVENESS`), API prefix (`hq_liveness_*`), tests (`hq_liveness_tests`,
+> label `liveness`) and the escape-room example renamed in one step; the
+> paragraph on what the platform does and does not claim is in
+> `docs/ARCHITECTURE.md`. `mqtt_app_set_safety_callbacks` and the `hq_app_state`
+> safe-off state are out of scope (different concepts, kept). History in
+> `docs/archive/` still says `hq_safety`.
+
 **Problem.** The component is a heartbeat watchdog with a manual-mode flag and
 a timeout policy. For agricultural machinery the name suggests functional
 safety (ISO 25119), which the platform does not provide.

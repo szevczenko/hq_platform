@@ -4,7 +4,7 @@ Two POSIX applications that prove the platform pieces compose into the
 escape-room product (ARCH-12):
 
 - **`escape_room_node`**: one `hq_puzzle_gpio_input` puzzle supervised by the
-  game-master heartbeat (`hq_safety`), on CAN. No Wi-Fi, no MQTT.
+  game-master heartbeat (`hq_liveness`), on CAN. No Wi-Fi, no MQTT.
   Profile `defconfig/escape_room_node.defconfig`.
 - **`escape_room_gateway`**: tracks the nodes on CAN, sends the game-master
   heartbeat and bridges node state and commands to MQTT using the topics of
@@ -109,7 +109,7 @@ ARCH-30. No platform component was changed.
 6. **No lifecycle for the CAN side.** `hq_app_state` gates know the network and
    the broker, not the bus. The gateway has no state machine: it sends
    heartbeats from the first loop, before the broker is up. ARCH-30.
-7. **Domain logic has no thread model.** `hq_puzzle` and `hq_safety` are not
+7. **Domain logic has no thread model.** `hq_puzzle` and `hq_liveness` are not
    thread-safe by design, so the node funnels CAN callbacks through a
    single-producer ring into one stepping task, which applies commands in
    arrival order.

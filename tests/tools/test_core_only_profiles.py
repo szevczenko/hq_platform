@@ -79,7 +79,7 @@ ALLOWED_ENABLED_SYMBOLS = {
 #: Domain logic is opt-in. posix_core_only enables it so the gate (which runs
 #: ``ctest -L unit`` on that profile) still executes the domain unit tests.
 DOMAIN_SYMBOLS_BY_PROFILE = {
-    "posix_core_only": {"HQ_SAFETY", "HQ_PUZZLE"},
+    "posix_core_only": {"HQ_LIVENESS", "HQ_PUZZLE"},
     "esp_core_only": set(),
 }
 
