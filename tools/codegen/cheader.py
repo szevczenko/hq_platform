@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Sequence
 
 from asyncapi import TOPIC_PREFIX, MqttContract, Topic
-from contract import DeviceContract, ValueField
+from contract import ContractError, DeviceContract, ValueField
 
 TOPICS_HEADER_NAME = "hq_mqtt_topics.h"
 TOPICS_HEADER_GUARD = "HQ_MQTT_TOPICS_H"
@@ -139,6 +139,7 @@ def render_device_header(
     out.extend(_render_commands(device, prefix))
     out.extend(_render_parameters(device, prefix))
     out.extend(_render_metadata(device, prefix))
+    out.extend(_render_integration_entities(device, prefix))
 
     out.append(f"#endif /* {guard} */")
     out.append("")
@@ -188,6 +189,94 @@ def _render_entities(device: DeviceContract, prefix: str) -> list[str]:
         out.append(f"#define {entity_prefix}_KIND {prefix}_KIND_{entity.kind.upper()}")
         out.append(f"#define {entity_prefix}_STATE_COUNT {len(entity.state)}u")
         out.append(f"#define {entity_prefix}_EVENT_COUNT {len(entity.events)}u")
+    out.append("")
+    return out
+
+
+ENTITY_ID_MAX = 32  # HQ_INTEGRATION_ENTITY_ID_MAX_LEN
+ENTITIES_MAX = 8  # HQ_INTEGRATION_ENTITIES_MAX
+
+
+def integration_entities(device: DeviceContract) -> list[dict[str, str]]:
+    """Entity descriptors (hq_integration_entity_t members) of ``device``.
+
+    An entity with an ``integration`` block becomes one dimmable light. Every
+    other entity contributes one sensor per numeric, string or enum state field;
+    bool state fields have no sensor form and are left out.
+    """
+
+    rows: list[dict[str, str]] = []
+    for entity in device.entities:
+        if entity.light is not None:
+            light = entity.light
+            level = next((f for f in entity.state if f.id == light.level), None)
+            row = {
+                "id": entity.id,
+                "name": entity.name,
+                "kind": "LIGHT",
+                "state_path": f"{entity.id}.{light.power}",
+                "command": light.power_command,
+            }
+            if level is not None:
+                row["level_path"] = f"{entity.id}.{level.id}"
+                row["level_command"] = light.level_command
+                row["level_max"] = str(int(level.maximum))
+            rows.append(row)
+            continue
+        for field in entity.state:
+            if field.type == "bool":
+                continue
+            row = {
+                "id": f"{entity.id}_{field.id}",
+                "name": f"{entity.name} {field.id}",
+                "kind": "SENSOR",
+                "state_path": f"{entity.id}.{field.id}",
+            }
+            if field.unit:
+                row["unit"] = field.unit
+            rows.append(row)
+
+    for row in rows:
+        if len(row["id"]) > ENTITY_ID_MAX:
+            raise ContractError(
+                f"{device.id}: generated entity id '{row['id']}' is longer than {ENTITY_ID_MAX} characters"
+            )
+    if len(rows) > ENTITIES_MAX:
+        raise ContractError(
+            f"{device.id}: {len(rows)} integration entities, the limit is {ENTITIES_MAX}"
+        )
+    return rows
+
+
+def _render_integration_entities(device: DeviceContract, prefix: str) -> list[str]:
+    rows = integration_entities(device)
+    out = [
+        "/* ---- integration entity table ----",
+        " * Opt in with `#define HQ_CONTRACT_INTEGRATION_ENTITIES` before including",
+        " * this header. The table feeds hq_integration_config_t::entities. State",
+        " * paths are <entity>.<state field> inside the state document the product",
+        " * publishes. */",
+        "#ifdef HQ_CONTRACT_INTEGRATION_ENTITIES",
+        '#include "hq_integration.h"',
+        "",
+        f"#define {prefix}_INTEGRATION_ENTITY_COUNT {len(rows)}u",
+    ]
+    if rows:
+        out.append(f"static const hq_integration_entity_t {prefix.lower()}_integration_entities[{len(rows)}] = {{")
+        for row in rows:
+            out.append("\t{")
+            out.append(f"\t\t.id = {_c_string(row['id'])},")
+            out.append(f"\t\t.name = {_c_string(row['name'])},")
+            out.append(f"\t\t.kind = HQ_INTEGRATION_ENTITY_{row['kind']},")
+            out.append(f"\t\t.state_path = {_c_string(row['state_path'])},")
+            for key in ("unit", "command", "level_path", "level_command"):
+                if key in row:
+                    out.append(f"\t\t.{key} = {_c_string(row[key])},")
+            if "level_max" in row:
+                out.append(f"\t\t.level_max = {row['level_max']},")
+            out.append("\t},")
+        out.append("};")
+    out.append("#endif /* HQ_CONTRACT_INTEGRATION_ENTITIES */")
     out.append("")
     return out
 

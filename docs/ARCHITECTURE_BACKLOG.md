@@ -533,6 +533,17 @@ and is not a functional-safety element.
 
 ### ARCH-20 Let the product supply its entity set
 
+> **Status: done.** `hq_integration_config_t` takes `entities` / `entity_count`
+> (`hq_integration_entity_t`: id, name, kind sensor/binary sensor/light, state
+> path, on value, unit, device/state class, command, optional level and colour
+> path+command). `rgb_light` and `HQ_INTEGRATION_LIGHT_*` are gone; the lamp set
+> lives in `examples/common/smart_home_entities.h`. The Home Assistant wire
+> format is unchanged (existing discovery tests and the smoke test pass).
+> Deviations: `grep -i light` is not empty (the `LIGHT` entity kind and doc
+> examples remain; no light-specific constant or field). `ha_discovery.c` emits
+> `device_class` only for sensors (pre-existing; not changed to keep the wire
+> format). Migration: pass `entities` instead of `rgb_light`.
+
 **Problem.** The integration contract has one product compiled into it:
 
 - `hq_integration.h` contains `rgb_light` in `hq_integration_config_t`,
@@ -590,6 +601,16 @@ provisioning/claiming, TLS) and one product-style example per integration
 revised integration contract.
 
 ### ARCH-21 Generate entity descriptors from `contracts/`
+
+> **Status: done.** Contracts can carry what discovery needs with one small
+> addition: an optional `integration` block (light mapping) on an entity.
+> `tools/codegen` emits `hq_contract_<id>_integration_entities` (opt-in via
+> `HQ_CONTRACT_INTEGRATION_ENTITIES`) into the build directory; see
+> docs/CONTRACTS.md 3.1.1. `hq_homeassistant_tests` accepts the table generated
+> from `rgb_lamp.yaml`. Limits: no colour mapping, bool fields not exposed. The
+> smart-home example keeps its hand table because its state document
+> (`light.on`, `uptime_ms`) is not that of `rgb_lamp.yaml`; changing it would
+> change the wire format.
 
 **Problem.** Two device models exist side by side. `contracts/devices/*.yaml`
 with `tools/codegen` is used only by `examples/common/contract_demo.c`. Home

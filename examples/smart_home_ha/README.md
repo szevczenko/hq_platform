@@ -149,8 +149,8 @@ State document (retained state topic, contract `device_state`):
 ```
 
 `light.on` and `light.brightness` are the members the dimmable `light` entity
-of the platform entity set is discovered with (see
-`hq_integration.h`, "The platform state document"); `uptime_ms` and `state`
+of the example's entity set (`examples/common/smart_home_entities.h`) is discovered with (see
+`hq_integration.h`, "The state document"); `uptime_ms` and `state`
 belong to the uptime sensor and the online binary sensor. The document is
 published on `hq/v1/<site_id>/<node_id>/state`; the availability messages
 `online` / `offline` go to `hq/v1/<site_id>/<node_id>/availability`.
@@ -185,7 +185,7 @@ homeassistant/binary_sensor/<node_id>/online/config
 The `light` document is the dimmable default-schema light of Home Assistant: it
 reads the state with `state_value_template` and the brightness with
 `brightness_value_template` from the same state document, and it carries
-`brightness_scale` = 100 (`HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`), so Home
+`brightness_scale` = 100 (`SMART_HOME_BRIGHTNESS_MAX`, the entity's `level_max`), so Home
 Assistant converts between its own 0..255 brightness and the device range.
 
 Commands arrive on `hq/v1/<site_id>/<node_id>/cmd/<name>`; the example handles

@@ -52,8 +52,8 @@
  *
  * @note Application code that only publishes state and receives commands needs
  *       none of this: it includes hq_integration.h, and the integration
- *       publishes the discovery documents of the platform entity set itself
- *       (see ha_integration.c). The header exists for products that describe
+ *       publishes the discovery documents of the entity set the product
+ *       passes in hq_integration_config_t (see ha_integration.c). The header exists for products that describe
  *       their own entity set and for the unit tests of the wire format.
  *******************************************************************************
  */

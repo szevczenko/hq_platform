@@ -16,6 +16,7 @@ if(CONFIG_HQ_APP_SERVICES AND CONFIG_HQ_MQTT AND CONFIG_HQ_HOMEASSISTANT AND
   )
 
   target_include_directories(smart_home_ha
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../common
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/hq_app_services/include
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/hq_osal/include
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src/core/hq_osal/posix

@@ -1523,6 +1523,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_SRC_DIR}/include
       PRIVATE ${HA_TEST_DIR}
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
@@ -1537,6 +1538,24 @@ if(NOT ESP_PLATFORM)
       target_include_directories(hq_homeassistant_tests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
+    endif()
+
+    # The entity table generated from contracts/devices/rgb_lamp.yaml (ARCH-21)
+    # must be accepted by the adapter: the generated header is a build artefact
+    # in the build directory, and the case is compiled in when the tooling
+    # modules (PyYAML, jsonschema) are importable.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/codegen.cmake)
+    execute_process(
+      COMMAND "${HQ_PYTHON_EXECUTABLE}" -c "import yaml, jsonschema"
+      RESULT_VARIABLE HQ_CODEGEN_MODULES_RESULT OUTPUT_QUIET ERROR_QUIET)
+    if(HQ_CODEGEN_MODULES_RESULT EQUAL 0)
+      hq_codegen_contract_header(
+        ${HQ_REPO_ROOT}/contracts/devices/rgb_lamp.yaml HQ_RGB_LAMP_HEADER)
+      target_sources(hq_homeassistant_tests PRIVATE ${HQ_RGB_LAMP_HEADER})
+      target_include_directories(hq_homeassistant_tests PRIVATE ${HQ_CODEGEN_OUT_DIR})
+      target_compile_definitions(hq_homeassistant_tests PRIVATE HQ_TEST_GENERATED_ENTITIES=1)
+    else()
+      message(STATUS "Tests: PyYAML/jsonschema missing, generated-entity case of hq_homeassistant_tests skipped")
     endif()
 
     target_compile_options(hq_homeassistant_tests PRIVATE
@@ -1571,6 +1590,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_verified_transport_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_SRC_DIR}/include
       PRIVATE ${HA_TEST_DIR}
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
@@ -1633,6 +1653,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_will_broker_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_WILL_SRC_DIR}/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
@@ -1666,7 +1687,7 @@ if(NOT ESP_PLATFORM)
   # ---- Home Assistant dimmable light against a real broker ----
   # Drives the real adapter and the real mqtt_app against the plaintext
   # Mosquitto the broker harness starts on 127.0.0.1:1889: the discovery
-  # documents of the whole platform entity set, the on/off and brightness
+  # documents of the whole example entity set, the on/off and brightness
   # command flow of the dimmable light (including the result topic), and the
   # rejection of an out-of-bounds brightness - all on the wire, as Home
   # Assistant sees them.
@@ -1688,6 +1709,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_broker_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_BROKER_SRC_DIR}/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
@@ -1743,6 +1765,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_mtls_broker_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_BROKER_SRC_DIR}/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include

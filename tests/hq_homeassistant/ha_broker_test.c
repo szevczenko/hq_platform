@@ -1,5 +1,5 @@
 /*
- * The dimmable light of the platform entity set against a real MQTT broker.
+ * The dimmable light of the example entity set against a real MQTT broker.
  *
  * POSIX only.  The hq_homeassistant unit suite verifies the adapter against the
  * mqtt_app.h double; this suite verifies the same flow on the wire, with the
@@ -46,6 +46,7 @@
 
 #include "cJSON.h"
 #include "hq_integration.h"
+#include "smart_home_entities.h"
 #include "mongoose.h"
 #include "mongoose_process.h"
 #include "osal_task.h"
@@ -120,8 +121,8 @@ static char s_set_brightness_result_topic[sizeof(s_set_brightness_topic) + 8];
  * subscription alive across the cases. */
 #define OBSERVER_FILTER "#"
 
-/** The platform brightness range (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX). */
-#define BRIGHTNESS_MAX HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX
+/** The platform brightness range (SMART_HOME_BRIGHTNESS_MAX). */
+#define BRIGHTNESS_MAX SMART_HOME_BRIGHTNESS_MAX
 /** Initial brightness of the device under test. */
 #define DEVICE_INITIAL_BRIGHTNESS 50
 
@@ -554,7 +555,7 @@ static void device_publish_state(void)
 {
 	char document[192];
 
-	/* The state document of the platform entity set: the two members the
+	/* The state document of the example entity set: the two members the
 	 * dimmable light is discovered with, plus the sensor members. */
 	(void)snprintf(document, sizeof(document),
 		       "{\"light\":{\"on\":%s,\"brightness\":%d},"
@@ -651,6 +652,8 @@ static int device_client_main(void)
 	static const hq_integration_config_t config = {
 		.credential = "",
 		.device_name = "Lamp",
+		.entities = smart_home_entities,
+	.entity_count = SMART_HOME_ENTITY_COUNT,
 	};
 	hq_integration_config_t cfg = config;
 	hq_integration_status_t status;
@@ -842,7 +845,7 @@ static void test_discovery_of_the_light_entity_on_the_wire(void)
 
 	start_device();
 
-	/* One document per entity of the platform entity set, on the topics Home
+	/* One document per entity of the example entity set, on the topics Home
 	 * Assistant subscribes to. The topics carry nothing but this case's
 	 * device, so the first message on each of them is its own. */
 	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(

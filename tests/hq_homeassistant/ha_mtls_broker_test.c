@@ -62,6 +62,7 @@
 
 #include "cJSON.h"
 #include "hq_integration.h"
+#include "smart_home_entities.h"
 #include "mongoose.h"
 #include "mongoose_process.h"
 #include "osal_dir.h"
@@ -537,6 +538,8 @@ static const hq_integration_config_t k_device_config = {
 	.integration_id = DEVICE_ID,
 	.credential = "",
 	.device_name = DEVICE_NAME,
+	.entities = smart_home_entities,
+	.entity_count = SMART_HOME_ENTITY_COUNT,
 	.ca_path = CA_OK_PATH,
 	.client_cert_path = CLIENT_CERT_PATH,
 	.client_key_path = CLIENT_KEY_PATH,
@@ -554,7 +557,7 @@ static const hq_integration_config_t k_device_config = {
  * working directory). */
 static char s_self_path[PATH_MAX];
 
-/** The state document of the platform entity set. */
+/** The state document of the example entity set. */
 static void device_publish_state(void)
 {
 	char document[192];
@@ -725,7 +728,7 @@ static void device_release(int go_fd)
  *
  * The broker demands a client certificate, so a published message proves the
  * mTLS handshake succeeded with the adapter's own verified apply.
- * The discovery documents of the platform entity set, the state document and
+ * The discovery documents of the example entity set, the state document and
  * the availability birth are asserted exactly as Home Assistant reads them,
  * and a clean shutdown publishes `offline` itself with no broker will on top.
  */
@@ -816,7 +819,7 @@ test_mtls_session_publishes_discovery_state_and_availability(void)
 						  "brightness_value_template")
 			->valuestring);
 	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX,
+		SMART_HOME_BRIGHTNESS_MAX,
 		cJSON_GetObjectItemCaseSensitive(document, "brightness_scale")
 			->valueint);
 	TEST_ASSERT_EQUAL_STRING_MESSAGE(

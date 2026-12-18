@@ -59,6 +59,16 @@ class ValueField:
 
 
 @dataclass(frozen=True)
+class LightMapping:
+    """How an actuator entity is presented as a dimmable light."""
+
+    power: str
+    power_command: str
+    level: str = ""
+    level_command: str = ""
+
+
+@dataclass(frozen=True)
 class Entity:
     """One entity of the device model."""
 
@@ -68,6 +78,7 @@ class Entity:
     description: str = ""
     state: tuple[ValueField, ...] = ()
     events: tuple[str, ...] = ()
+    light: LightMapping | None = None
 
 
 @dataclass(frozen=True)
@@ -195,6 +206,8 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
         for item in entity.get("state", []):
             errors.extend(_field_errors(item, f"{where} state '{item['id']}'", allow_required=False))
 
+        errors.extend(_integration_errors(entity, document["commands"], where))
+
     for command in document["commands"]:
         where = f"{source}: command '{command['id']}'"
         errors.extend(_unique_ids([item["id"] for item in command.get("params", [])], where, "parameter"))
@@ -204,6 +217,37 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
     for param in document["parameters"]:
         errors.extend(_field_errors(param, f"{source}: parameter '{param['id']}'", allow_required=False))
 
+    return errors
+
+
+def _integration_errors(entity: Mapping[str, Any], commands: Sequence[Mapping[str, Any]], where: str) -> list[str]:
+    """Check the ``integration`` block of an entity against its own model."""
+
+    light = entity.get("integration")
+    if light is None:
+        return []
+    errors: list[str] = []
+    state = {item["id"]: item for item in entity.get("state", [])}
+    command_ids = {command["id"] for command in commands}
+
+    power = state.get(light["power"])
+    if power is None or power["type"] != "bool":
+        errors.append(f"{where}: integration.power '{light['power']}' must be a bool state field")
+    if light["power_command"] not in command_ids:
+        errors.append(f"{where}: integration.power_command '{light['power_command']}' is not a command")
+
+    if ("level" in light) != ("level_command" in light):
+        errors.append(f"{where}: integration.level and integration.level_command go together")
+    elif "level" in light:
+        level = state.get(light["level"])
+        if level is None or level["type"] != "uint" or "max" not in level:
+            errors.append(
+                f"{where}: integration.level '{light['level']}' must be a uint state field with a max"
+            )
+        elif not 1 <= level["max"] <= 65535 or level.get("min", 0) != 0:
+            errors.append(f"{where}: integration.level must range 0..max with max in 1..65535")
+        if light["level_command"] not in command_ids:
+            errors.append(f"{where}: integration.level_command '{light['level_command']}' is not a command")
     return errors
 
 
@@ -286,6 +330,17 @@ def _build_field(raw: Mapping[str, Any]) -> ValueField:
     )
 
 
+def _build_light(raw: Mapping[str, Any] | None) -> LightMapping | None:
+    if raw is None:
+        return None
+    return LightMapping(
+        power=raw["power"],
+        power_command=raw["power_command"],
+        level=raw.get("level", ""),
+        level_command=raw.get("level_command", ""),
+    )
+
+
 def _build_device(document: Mapping[str, Any], source: Path) -> DeviceContract:
     device = document["device"]
     return DeviceContract(
@@ -302,6 +357,7 @@ def _build_device(document: Mapping[str, Any], source: Path) -> DeviceContract:
                 description=entity.get("description", ""),
                 state=tuple(_build_field(item) for item in entity.get("state", [])),
                 events=tuple(entity.get("events", ())),
+                light=_build_light(entity.get("integration")),
             )
             for entity in document["entities"]
         ),

@@ -51,6 +51,7 @@
 #include "mongoose.h"
 #include "mongoose_process.h"
 #include "hq_integration.h"
+#include "smart_home_entities.h"
 #include "osal_task.h"
 #include "unity.h"
 
@@ -366,6 +367,8 @@ static int will_client_main(const char *mode)
 		.integration_id = DEVICE_ID,
 		.credential = "",
 		.device_name = "Lamp",
+		.entities = smart_home_entities,
+	.entity_count = SMART_HOME_ENTITY_COUNT,
 	};
 	hq_integration_config_t cfg = config;
 	hq_integration_status_t status;
