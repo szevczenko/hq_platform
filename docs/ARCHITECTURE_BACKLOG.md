@@ -92,9 +92,9 @@ messages only.
 | H1 | **Done (deleted).** Delete the untracked `src/osal/` directory (a stray littlefs checkout with its own `.git`)? It is not referenced by any build file. | nothing | delete |
 | H2 | Are the keys in `cert/` test-only material? | ARCH-05 | yes, generate them instead |
 | H3 | Where does `c4_model/` live? 15 files cite it as the source of truth and it is not in this repository. | ARCH-04 | import the cited documents into `docs/`, or drop the references |
-| H4 | CANopen stack: adopt an existing one (for example CANopenNode) or write a minimal subset? | ARCH-13 | adopt an existing stack |
-| H5 | Is STM32 (or another non-ESP MCU) a real target for CAN nodes or agricultural controllers? | ARCH-31 priority | — |
-| H6 | Rename `hq_safety`? It is a heartbeat watchdog and a manual-mode flag, not functional safety. | ARCH-33 | rename to `hq_liveness` |
+| H4 | CANopen stack: adopt an existing one (for example CANopenNode) or write a minimal subset? | ARCH-13 | **Decided (2026-12-18):** adopt CANopenNode. Licence check (Apache-2.0 expected) is still part of the plan |
+| H5 | Is STM32 (or another non-ESP MCU) a real target for CAN nodes or agricultural controllers? | ARCH-31 priority | **Decided (2026-12-18):** yes, other MCUs will come (that is what OSAL and HAL are for), but no date. ARCH-31 is on hold by the owner, see its entry |
+| H6 | Rename `hq_safety`? It is a heartbeat watchdog and a manual-mode flag, not functional safety. | ARCH-33 | **Decided (2026-12-18):** rename to `hq_liveness` |
 | H7 | Does a product need Ethernet soon (the escape-room gateway might)? | ARCH-03 | **Decided:** a board with Ethernet exists, a backend is planned; keep `HQ_NET_ETH` (skeleton). Node-RED slot kept for the escape room |
 
 ## 3. Order of work
@@ -669,6 +669,11 @@ include a migration note.
 **Best after** ARCH-12, which shows what a CAN node needs from the lifecycle.
 
 ### ARCH-31 Split the OSAL into FreeRTOS and ESP-IDF parts
+
+> **Status: ON HOLD (owner decision, 2026-12-18). Do not implement or plan
+> this package.** The owner wants to think about the OSAL/HAL split first.
+> H5 is answered in principle (other MCUs will come) but the design is open.
+> Skip it when picking the next task; lift this note only on the owner's word.
 
 **Problem.** `src/core/hq_osal/esp/` mixes two things: primitives that only
 need FreeRTOS (task, queue, mutex, semaphores, timer) and services that need
