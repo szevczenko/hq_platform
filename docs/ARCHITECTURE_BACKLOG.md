@@ -371,11 +371,12 @@ mock-based host test following `tests/hal_esp/`.
 > not used by the service yet: dispatch is in software, which is enough until
 > a controller with a small hardware filter bank is on a busy bus.
 >
-> **Open checks.** The `can` commands were checked on the host only (through
-> the POSIX virtual bus and `can0`), not from the `hq_cmd` CLI on the ESP
-> board. The ESP demo `examples/esp/can_demo` runs `hq_can` on controller 0
-> with a heartbeat, an echo and the `hq_cmd` shell; it builds for esp32 and
-> was run on the bench with the Waveshare module.
+> **Bench check (2026-12-18).** The ESP demo `examples/esp/can_demo` runs
+> `hq_can` on controller 0 with a heartbeat, an echo and the `hq_cmd` shell.
+> On the bench (ESP32 + Waveshare module, CANable on `can0`), `can status`,
+> `can send` (standard and extended id) and `can dump` work from the CLI on
+> the ESP itself. Commands and results:
+> `.claude/skills/esp32-can-bench/reference/bench-notes.md`.
 >
 > **Review 2026-12-18.** Fixed: the instance state is atomic (read by sending
 > tasks while start/stop write it); `hq_can_start()` marks the instance running
