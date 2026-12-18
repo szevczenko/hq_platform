@@ -365,6 +365,24 @@ static bool build_slot(ha_entity_slot_t *slot,
 /* State                                                                     */
 /* ------------------------------------------------------------------------- */
 
+/* A child device behind the gateway (ARCH-22). The entity array is the
+ * product's; discovery documents are built from it on demand, so a child costs
+ * no template buffers. */
+typedef struct ha_child {
+	bool used;
+	bool online;
+	bool subscribed;
+	/* Announcement progress: the mqtt_app command queue holds only a few
+	 * messages, so discovery and availability go out from the application
+	 * thread (pump_children()) and resume where a full queue stopped them. */
+	bool availability_due;
+	size_t announce_next;
+	char id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	char name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
+	const hq_integration_entity_t *entities;
+	size_t entity_count;
+} ha_child_t;
+
 typedef struct ha_integration_state {
 	bool initialized;
 	bool mqtt_started;
@@ -377,6 +395,9 @@ typedef struct ha_integration_state {
 	ha_entity_slot_t entities[HQ_INTEGRATION_ENTITIES_MAX];
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
+	hq_integration_child_command_fn_t child_handler;
+	void *child_user_data;
+	ha_child_t children[HQ_INTEGRATION_CHILDREN_MAX];
 	int32_t last_error;
 	uint32_t published_states;
 	uint32_t received_commands;
@@ -588,57 +609,127 @@ static hq_integration_result_t configure_transport(void)
  *
  * @return true when every document was handed to the transport.
  */
-static bool publish_discovery(void)
+/* Publish the discovery document of one entity of @p device. */
+static bool publish_entity_discovery(const ha_discovery_device_t *device,
+				     const ha_entity_slot_t *slot)
 {
 	char topic[HA_DISCOVERY_TOPIC_MAX_LEN];
 	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+	const ha_discovery_entity_t *entity = &slot->description;
+	ha_discovery_entity_t plain;
+
+	/* A light whose colour keys make the document too large for the message
+	 * limit (a very long device identity) is published without them: the
+	 * device stays usable and keeps the colour command, only Home Assistant
+	 * offers no colour picker. */
+	if (slot->has_colour &&
+	    ha_discovery_payload(device, entity, payload, sizeof(payload)) !=
+		    HA_DISCOVERY_OK) {
+		plain = slot->description;
+		plain.rgb_value_template = NULL;
+		plain.rgb_command = NULL;
+		plain.rgb_command_template = NULL;
+		entity = &plain;
+		osal_log_warning("[ha] colour light document does not fit; "
+				 "publishing the light without colour keys");
+	}
+
+	if (ha_discovery_config_topic(device, entity, topic, sizeof(topic)) !=
+		    HA_DISCOVERY_OK ||
+	    ha_discovery_payload(device, entity, payload, sizeof(payload)) !=
+		    HA_DISCOVERY_OK) {
+		osal_log_warning("[ha] discovery document of '%s' not built",
+				 entity->object_id);
+		return false;
+	}
+
+	if (!mqtt_app_post_data(topic, payload, HA_PUBLISH_QOS)) {
+		osal_log_warning("[ha] discovery publication of '%s' failed",
+				 entity->object_id);
+		return false;
+	}
+
+	osal_log_info("[ha] discovery %s -> %s", topic, payload);
+	return true;
+}
+
+static void child_device(const ha_child_t *child, ha_discovery_device_t *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->node_id = child->id;
+	out->device_name = child->name;
+	out->site_id = s_integration.site_id;
+	out->via_device = s_integration.integration_id;
+}
+
+static bool publish_child_availability(const ha_child_t *child)
+{
+	ha_discovery_device_t device;
+	char topic[HA_TOPIC_STATE_MAX_LEN];
+
+	if (!s_integration.connected) {
+		return false;
+	}
+	child_device(child, &device);
+	if (ha_discovery_availability_topic(&device, topic, sizeof(topic)) !=
+		    HA_DISCOVERY_OK ||
+	    !mqtt_app_post_data(topic,
+				child->online ? HA_AVAILABILITY_ONLINE :
+						HA_AVAILABILITY_OFFLINE,
+				HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		return false;
+	}
+	return true;
+}
+
+/* One scratch slot for the application-thread paths (pump, add, remove): a
+ * slot is about 0.5 KB, which stays off the stack. Not used by the transport
+ * callbacks. */
+static ha_entity_slot_t s_scratch_slot;
+
+/* Announce what is still due for every child; stops at the first message the
+ * transport queue refuses and resumes on the next call. */
+static void pump_children(void)
+{
+	if (!s_integration.initialized || !s_integration.connected) {
+		return;
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		ha_child_t *child = &s_integration.children[i];
+		ha_discovery_device_t device;
+
+		if (!child->used) {
+			continue;
+		}
+		child_device(child, &device);
+		while (child->announce_next < child->entity_count) {
+			if (build_slot(&s_scratch_slot,
+				       &child->entities[child->announce_next]) &&
+			    !publish_entity_discovery(&device,
+						      &s_scratch_slot)) {
+				return;
+			}
+			child->announce_next++;
+		}
+		if (child->availability_due) {
+			if (!publish_child_availability(child)) {
+				return;
+			}
+			child->availability_due = false;
+		}
+	}
+}
+
+static bool publish_discovery(void)
+{
 	bool all_published = true;
 
 	for (size_t index = 0; index < s_integration.entity_count; index++) {
-		const ha_entity_slot_t *slot = &s_integration.entities[index];
-		const ha_discovery_entity_t *entity = &slot->description;
-		ha_discovery_entity_t plain;
-
-		/* A light whose colour keys make the document too large for the
-		 * message limit (a very long device identity) is published
-		 * without them: the device stays usable and keeps the colour
-		 * command, only Home Assistant offers no colour picker. */
-		if (slot->has_colour &&
-		    ha_discovery_payload(&s_integration.discovery, entity,
-					 payload, sizeof(payload)) !=
-			    HA_DISCOVERY_OK) {
-			plain = slot->description;
-			plain.rgb_value_template = NULL;
-			plain.rgb_command = NULL;
-			plain.rgb_command_template = NULL;
-			entity = &plain;
-			osal_log_warning(
-				"[ha] colour light document does not fit; "
-				"publishing the light without colour keys");
-		}
-
-		if (ha_discovery_config_topic(&s_integration.discovery, entity,
-					      topic, sizeof(topic)) !=
-			    HA_DISCOVERY_OK ||
-		    ha_discovery_payload(&s_integration.discovery, entity,
-					 payload,
-					 sizeof(payload)) != HA_DISCOVERY_OK) {
-			osal_log_warning(
-				"[ha] discovery document of '%s' not built",
-				entity->object_id);
+		if (!publish_entity_discovery(&s_integration.discovery,
+					      &s_integration.entities[index])) {
 			all_published = false;
-			continue;
 		}
-
-		if (!mqtt_app_post_data(topic, payload, HA_PUBLISH_QOS)) {
-			osal_log_warning(
-				"[ha] discovery publication of '%s' failed",
-				entity->object_id);
-			all_published = false;
-			continue;
-		}
-
-		osal_log_info("[ha] discovery %s -> %s", topic, payload);
 	}
 
 	return all_published;
@@ -715,11 +806,52 @@ static bool register_availability_will(void)
  * is never called from the transport callback: a reconnected session marks the
  * subscription as dropped and the next application call re-establishes it.
  */
+static void update_child_subscriptions(void)
+{
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		ha_child_t *child = &s_integration.children[i];
+		ha_discovery_device_t device;
+		char filter[HA_TOPIC_COMMAND_MAX_LEN];
+
+		if (!child->used) {
+			continue;
+		}
+		child_device(child, &device);
+		if (ha_discovery_command_filter(&device, filter,
+						sizeof(filter)) !=
+		    HA_DISCOVERY_OK) {
+			continue;
+		}
+		if (s_integration.child_handler == NULL) {
+			if (child->subscribed) {
+				(void)mqtt_app_unsubscribe(
+					filter, HA_SUBSCRIBE_TIMEOUT_MS);
+				child->subscribed = false;
+			}
+		} else if (!child->subscribed) {
+			if (mqtt_app_subscribe(filter, HA_SUBSCRIBE_QOS,
+					       ha_integration_on_message,
+					       HA_SUBSCRIBE_TIMEOUT_MS)) {
+				child->subscribed = true;
+			} else {
+				s_integration.last_error =
+					HQ_INTEGRATION_ERR_TRANSPORT;
+				osal_log_warning(
+					"[ha] command subscription of '%s' failed",
+					child->id);
+			}
+		}
+	}
+}
+
 static void update_command_subscription(void)
 {
 	if (!s_integration.initialized || !s_integration.connected) {
 		return;
 	}
+
+	pump_children();
+	update_child_subscriptions();
 
 	if (s_integration.command_handler == NULL) {
 		if (s_integration.command_subscribed) {
@@ -821,6 +953,22 @@ static const char *normalize_payload(const char *raw, char **owned)
 	return *owned != NULL ? *owned : "{}";
 }
 
+/* Does @p topic match @p filter (`.../cmd/+`)? On success @p name points at
+ * the command name inside @p topic. */
+static bool match_command_topic(const char *filter, const char *topic,
+				const char **name)
+{
+	size_t prefix_length = strlen(filter);
+
+	if (prefix_length < 2u || strlen(topic) < prefix_length ||
+	    strncmp(topic, filter, prefix_length - 1u) != 0) {
+		return false;
+	}
+	/* The filter ends with the single-level wildcard the topic replaced. */
+	*name = topic + (prefix_length - 1u);
+	return true;
+}
+
 /**
  * Transport message callback of the command subscription.
  *
@@ -840,25 +988,45 @@ static void ha_integration_on_message(const char *topic, const char *message,
 	const char *command_payload;
 	const char *response_payload;
 	char *owned = NULL;
-	size_t prefix_length;
+	ha_discovery_device_t device;
+	const ha_child_t *child = NULL;
 	size_t name_length;
 
-	if (s_integration.command_handler == NULL || topic == NULL) {
+	if (topic == NULL) {
 		return;
 	}
 
-	/* The subscription filter already restricts the topic to
-	 * hq/v1/<site>/<id>/cmd/+, but the callback is the only place that
-	 * knows the exact prefix, so the name is derived from it. */
-	prefix_length = strlen(s_integration.command_filter);
-	if (prefix_length < 2u || strlen(topic) < prefix_length ||
-	    strncmp(topic, s_integration.command_filter, prefix_length - 1u) !=
-		    0) {
+	/* The subscription filters restrict the topic to
+	 * hq/v1/<site>/<id>/cmd/+ of the gateway or of one child, but the
+	 * callback is the only place that knows the exact prefix, so the owner
+	 * and the name are derived from it. */
+	device = s_integration.discovery;
+	if (!match_command_topic(s_integration.command_filter, topic,
+				 &command_name)) {
+		for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+			const ha_child_t *candidate = &s_integration.children[i];
+			char filter[HA_TOPIC_COMMAND_MAX_LEN];
+
+			if (!candidate->used) {
+				continue;
+			}
+			child_device(candidate, &device);
+			if (ha_discovery_command_filter(&device, filter,
+							sizeof(filter)) ==
+				    HA_DISCOVERY_OK &&
+			    match_command_topic(filter, topic, &command_name)) {
+				child = candidate;
+				break;
+			}
+		}
+		if (child == NULL) {
+			return;
+		}
+	}
+	if ((child == NULL && s_integration.command_handler == NULL) ||
+	    (child != NULL && s_integration.child_handler == NULL)) {
 		return;
 	}
-
-	/* The filter ends with the single-level wildcard the topic replaced. */
-	command_name = topic + (prefix_length - 1u);
 	name_length = strlen(command_name);
 	if (name_length == 0u ||
 	    name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) {
@@ -880,9 +1048,15 @@ static void ha_integration_on_message(const char *topic, const char *message,
 	command.request_id = 0;
 
 	s_integration.received_commands++;
-	result = s_integration.command_handler(&command, response,
-					       sizeof(response),
-					       s_integration.command_user_data);
+	if (child != NULL) {
+		result = s_integration.child_handler(
+			child->id, &command, response, sizeof(response),
+			s_integration.child_user_data);
+	} else {
+		result = s_integration.command_handler(
+			&command, response, sizeof(response),
+			s_integration.command_user_data);
+	}
 	cJSON_free(owned);
 
 	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED) {
@@ -897,8 +1071,8 @@ static void ha_integration_on_message(const char *topic, const char *message,
 		response_payload = "{\"ok\":false}";
 	}
 
-	if (ha_discovery_command_topic(&s_integration.discovery, command_name,
-				       result_topic, sizeof(result_topic)) !=
+	if (ha_discovery_command_topic(&device, command_name, result_topic,
+				       sizeof(result_topic)) !=
 	    HA_DISCOVERY_OK) {
 		return;
 	}
@@ -921,6 +1095,12 @@ static void ha_integration_on_connect(void)
 {
 	s_integration.connected = true;
 	s_integration.command_subscribed = false;
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		s_integration.children[i].subscribed = false;
+		/* Announced again from the application thread. */
+		s_integration.children[i].announce_next = 0;
+		s_integration.children[i].availability_due = true;
+	}
 	s_integration.last_error = 0;
 
 	osal_log_info("[ha] connected to %s", s_integration.endpoint);
@@ -940,6 +1120,9 @@ static void ha_integration_on_disconnect(mqtt_disconnect_reason_t reason)
 
 	s_integration.connected = false;
 	s_integration.command_subscribed = false;
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		s_integration.children[i].subscribed = false;
+	}
 	s_integration.discovery_published = false;
 	osal_log_info("[ha] disconnected from %s", s_integration.endpoint);
 }
@@ -986,6 +1169,30 @@ static bool commands_collide(const hq_integration_entity_t *a,
 	return false;
 }
 
+/* Entity @p index against the earlier ones: unique id, no shared command. */
+static bool entity_conflicts_ok(const hq_integration_entity_t *entities,
+				size_t index)
+{
+	for (size_t j = 0; j < index; j++) {
+		if (strcmp(entities[j].id, entities[index].id) == 0) {
+			osal_log_error("[ha] duplicate entity id '%s'",
+				       entities[index].id);
+			return false;
+		}
+		if (commands_collide(&entities[j], &entities[index])) {
+			osal_log_error("[ha] entities '%s' and '%s' share a command",
+				       entities[j].id, entities[index].id);
+			return false;
+		}
+	}
+	if (entity_reuses_command(&entities[index])) {
+		osal_log_error("[ha] entity '%s' reuses a command",
+			       entities[index].id);
+		return false;
+	}
+	return true;
+}
+
 static bool load_entities(const hq_integration_config_t *config)
 {
 	if (config->entity_count > HQ_INTEGRATION_ENTITIES_MAX ||
@@ -1001,25 +1208,7 @@ static bool load_entities(const hq_integration_config_t *config)
 				       (unsigned)i);
 			return false;
 		}
-		for (size_t j = 0; j < i; j++) {
-			if (strcmp(config->entities[j].id,
-				   config->entities[i].id) == 0) {
-				osal_log_error("[ha] duplicate entity id '%s'",
-					       config->entities[i].id);
-				return false;
-			}
-			if (commands_collide(&config->entities[j],
-					     &config->entities[i])) {
-				osal_log_error(
-					"[ha] entities '%s' and '%s' share a command",
-					config->entities[j].id,
-					config->entities[i].id);
-				return false;
-			}
-		}
-		if (entity_reuses_command(&config->entities[i])) {
-			osal_log_error("[ha] entity '%s' reuses a command",
-				       config->entities[i].id);
+		if (!entity_conflicts_ok(config->entities, i)) {
 			return false;
 		}
 	}
@@ -1166,6 +1355,13 @@ void hq_integration_deinit(void)
 		 * transport sends suppresses the will, so the shutdown reports
 		 * `offline` itself. */
 		publish_availability(HA_AVAILABILITY_OFFLINE);
+		for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+			if (s_integration.children[i].used) {
+				s_integration.children[i].online = false;
+				publish_child_availability(
+					&s_integration.children[i]);
+			}
+		}
 		/* Give the transport its bounded flush window; see
 		 * HA_OFFLINE_FLUSH_MS. */
 		if (s_integration.connected) {
@@ -1234,6 +1430,225 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Child devices (ARCH-22)                                                   */
+/* ------------------------------------------------------------------------- */
+
+static ha_child_t *find_child(const char *device_id)
+{
+	if (is_blank(device_id)) {
+		return NULL;
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		if (s_integration.children[i].used &&
+		    strcmp(s_integration.children[i].id, device_id) == 0) {
+			return &s_integration.children[i];
+		}
+	}
+	return NULL;
+}
+
+/* Home Assistant's unique_id is "<device>_<entity>"; both parts may contain
+ * '_', so two devices can produce the same one ("room"+"door_lock" and
+ * "room_door"+"lock") and Home Assistant would drop the second entity. */
+static bool unique_id_taken(const char *device, const char *entity)
+{
+	char wanted[2u * (HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u)];
+	char other[2u * (HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u)];
+
+	(void)snprintf(wanted, sizeof(wanted), "%s_%s", device, entity);
+	for (size_t i = 0; i < s_integration.entity_count; i++) {
+		(void)snprintf(other, sizeof(other), "%s_%s",
+			       s_integration.integration_id,
+			       s_integration.entities[i].description.object_id);
+		if (strcmp(wanted, other) == 0) {
+			return true;
+		}
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		const ha_child_t *c = &s_integration.children[i];
+
+		if (!c->used) {
+			continue;
+		}
+		for (size_t j = 0; j < c->entity_count; j++) {
+			(void)snprintf(other, sizeof(other), "%s_%s", c->id,
+				       c->entities[j].id);
+			if (strcmp(wanted, other) == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+hq_integration_result_t
+hq_integration_add_child(const hq_integration_child_t *child)
+{
+	ha_child_t *slot = NULL;
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	if (child == NULL ||
+	    !name_is_valid(child->id, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	    strcmp(child->id, s_integration.integration_id) == 0 ||
+	    is_blank(child->name) ||
+	    strlen(child->name) > HQ_INTEGRATION_NAME_MAX_LEN ||
+	    child->entity_count > HQ_INTEGRATION_ENTITIES_MAX ||
+	    (child->entity_count > 0u && child->entities == NULL) ||
+	    find_child(child->id) != NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	for (size_t i = 0; i < child->entity_count; i++) {
+		if (!build_slot(&s_scratch_slot, &child->entities[i]) ||
+		    !entity_conflicts_ok(child->entities, i) ||
+		    unique_id_taken(child->id, child->entities[i].id)) {
+			return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		}
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		if (!s_integration.children[i].used) {
+			slot = &s_integration.children[i];
+			break;
+		}
+	}
+	if (slot == NULL) {
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
+
+	memset(slot, 0, sizeof(*slot));
+	(void)copy_string(slot->id, sizeof(slot->id), child->id);
+	(void)copy_string(slot->name, sizeof(slot->name), child->name);
+	slot->entities = child->entities;
+	slot->entity_count = child->entity_count;
+	slot->availability_due = true;
+	slot->used = true;
+
+	/* Announced now when the session is up (a reconnect does it again); the
+	 * child starts offline until the application says otherwise. */
+	update_command_subscription(); /* announces and subscribes */
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t hq_integration_remove_child(const char *device_id)
+{
+	ha_child_t *child;
+	ha_discovery_device_t device;
+	char topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	char filter[HA_TOPIC_COMMAND_MAX_LEN];
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	child_device(child, &device);
+	if (s_integration.connected) {
+		child->online = false;
+		publish_child_availability(child);
+		/* An empty configuration payload removes the entity from Home
+		 * Assistant. */
+		for (size_t i = 0; i < child->entity_count; i++) {
+			if (build_slot(&s_scratch_slot, &child->entities[i]) &&
+			    ha_discovery_config_topic(
+				    &device, &s_scratch_slot.description, topic,
+				    sizeof(topic)) ==
+				    HA_DISCOVERY_OK) {
+				(void)mqtt_app_post_data(topic, "",
+							 HA_PUBLISH_QOS);
+			}
+		}
+		/* Unsubscribe even when the flag says "not subscribed": a
+		 * reconnect clears the flag while mqtt_app keeps the
+		 * subscription and restores it. */
+		if (ha_discovery_command_filter(&device, filter,
+						sizeof(filter)) ==
+			    HA_DISCOVERY_OK) {
+			(void)mqtt_app_unsubscribe(filter,
+						   HA_SUBSCRIBE_TIMEOUT_MS);
+		}
+	}
+	memset(child, 0, sizeof(*child));
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_set_child_online(const char *device_id, bool online)
+{
+	ha_child_t *child;
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	child->online = online;
+	child->availability_due = true;
+	pump_children();
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_publish_child_state(const char *device_id, const char *state_json)
+{
+	ha_child_t *child;
+	ha_discovery_device_t device;
+	char topic[HA_TOPIC_STATE_MAX_LEN];
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	child = find_child(device_id);
+	if (child == NULL || state_json == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	update_command_subscription();
+	if (!s_integration.connected || !mqtt_app_is_connected()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+
+	child_device(child, &device);
+	if (ha_discovery_state_topic(&device, topic, sizeof(topic)) !=
+		    HA_DISCOVERY_OK ||
+	    !mqtt_app_post_data(topic, state_json, HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+	s_integration.published_states++;
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
+				void *user_data)
+{
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	s_integration.child_handler = handler;
+	s_integration.child_user_data = handler != NULL ? user_data : NULL;
+	update_command_subscription();
+	if (handler != NULL && s_integration.connected) {
+		for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+			if (s_integration.children[i].used &&
+			    !s_integration.children[i].subscribed) {
+				return HQ_INTEGRATION_ERR_TRANSPORT;
+			}
+		}
+	}
 	s_integration.last_error = 0;
 	return HQ_INTEGRATION_OK;
 }

@@ -248,6 +248,13 @@ def _integration_errors(entity: Mapping[str, Any], commands: Sequence[Mapping[st
             errors.append(f"{where}: integration.level must range 0..max with max in 1..65535")
         if light["level_command"] not in command_ids:
             errors.append(f"{where}: integration.level_command '{light['level_command']}' is not a command")
+        else:
+            level_command = next(c for c in commands if c["id"] == light["level_command"])
+            if "brightness" not in [p["id"] for p in level_command.get("params", [])]:
+                errors.append(
+                    f"{where}: integration.level_command '{light['level_command']}' must take a "
+                    "'brightness' parameter (the adapter sends {\"brightness\": N})"
+                )
     return errors
 
 

@@ -195,6 +195,10 @@ def _render_entities(device: DeviceContract, prefix: str) -> list[str]:
 
 ENTITY_ID_MAX = 32  # HQ_INTEGRATION_ENTITY_ID_MAX_LEN
 ENTITIES_MAX = 8  # HQ_INTEGRATION_ENTITIES_MAX
+PATH_MAX = 48  # HQ_INTEGRATION_PATH_MAX_LEN
+DICT_METHODS = frozenset(
+    {"clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"}
+)
 
 
 def integration_entities(device: DeviceContract) -> list[dict[str, str]]:
@@ -236,11 +240,34 @@ def integration_entities(device: DeviceContract) -> list[dict[str, str]]:
                 row["unit"] = field.unit
             rows.append(row)
 
+    seen_ids: set[str] = set()
+    seen_commands: set[str] = set()
     for row in rows:
         if len(row["id"]) > ENTITY_ID_MAX:
             raise ContractError(
                 f"{device.id}: generated entity id '{row['id']}' is longer than {ENTITY_ID_MAX} characters"
             )
+        if row["id"] in seen_ids:
+            raise ContractError(f"{device.id}: generated entity id '{row['id']}' occurs twice")
+        seen_ids.add(row["id"])
+        for key in ("command", "level_command"):
+            if key in row:
+                if row[key] in seen_commands:
+                    raise ContractError(
+                        f"{device.id}: command '{row[key]}' is used by more than one integration role"
+                    )
+                seen_commands.add(row[key])
+        for key in ("state_path", "level_path"):
+            if key in row:
+                if len(row[key]) > PATH_MAX:
+                    raise ContractError(
+                        f"{device.id}: state path '{row[key]}' is longer than {PATH_MAX} characters"
+                    )
+                if any(part in DICT_METHODS for part in row[key].split(".")):
+                    raise ContractError(
+                        f"{device.id}: state path '{row[key]}' has a segment Home Assistant "
+                        f"reads as a dict method ({', '.join(sorted(DICT_METHODS))})"
+                    )
     if len(rows) > ENTITIES_MAX:
         raise ContractError(
             f"{device.id}: {len(rows)} integration entities, the limit is {ENTITIES_MAX}"
@@ -249,7 +276,15 @@ def integration_entities(device: DeviceContract) -> list[dict[str, str]]:
 
 
 def _render_integration_entities(device: DeviceContract, prefix: str) -> list[str]:
-    rows = integration_entities(device)
+    # A contract the entity table cannot express must not break a build that
+    # does not use the table: the problem surfaces as #error only when the
+    # consumer opts in.
+    try:
+        rows = integration_entities(device)
+        error = None
+    except ContractError as exc:
+        rows = []
+        error = str(exc)
     out = [
         "/* ---- integration entity table ----",
         " * Opt in with `#define HQ_CONTRACT_INTEGRATION_ENTITIES` before including",
@@ -259,8 +294,15 @@ def _render_integration_entities(device: DeviceContract, prefix: str) -> list[st
         "#ifdef HQ_CONTRACT_INTEGRATION_ENTITIES",
         '#include "hq_integration.h"',
         "",
-        f"#define {prefix}_INTEGRATION_ENTITY_COUNT {len(rows)}u",
     ]
+    if error is not None:
+        out.append(f"#error {_c_string('integration entity table: ' + error)}")
+        out.append("#endif /* HQ_CONTRACT_INTEGRATION_ENTITIES */")
+        out.append("")
+        return out
+    out.append(f"#define {prefix}_INTEGRATION_ENTITY_COUNT {len(rows)}u")
+    if not rows:
+        out.append(f"#define {prefix.lower()}_integration_entities NULL")
     if rows:
         out.append(f"static const hq_integration_entity_t {prefix.lower()}_integration_entities[{len(rows)}] = {{")
         for row in rows:

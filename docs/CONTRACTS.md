@@ -119,6 +119,15 @@ generated header and pass `hq_contract_<id>_integration_entities` and
 * Every other entity gives one sensor per numeric, string or enum state field
   (`<entity>_<field>`, at most 32 characters; at most 8 entities in all).
   Bool fields have no sensor form and are skipped.
+* The adapter sends `{"payload":"ON"|"OFF"}` (or `{"on":bool}`) on the power
+  command and `{"brightness":N}` on the level command; a handler validating
+  against the contract must accept the former (the level command must declare a
+  `brightness` parameter, checked by the generator).
+* A table the generator cannot build (id over 32 characters, more than 8
+  entities, duplicate ids or commands, path over 48 characters, a path segment
+  named like a dict method such as `values`) produces `#error` only when
+  `HQ_CONTRACT_INTEGRATION_ENTITIES` is defined; other consumers of the header
+  are unaffected.
 * Colour is not part of the contract mapping yet (a `#rrggbb` string is not the
   `[r,g,b]` array the light colour needs).
 

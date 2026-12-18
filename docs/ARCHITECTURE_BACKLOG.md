@@ -636,6 +636,27 @@ unconnected is the one outcome to avoid.
 
 ### ARCH-22 Sub-devices: one gateway, many logical devices
 
+> **Status: done for Home Assistant; ThingsBoard not implemented.**
+> `hq_integration_add_child / remove_child / set_child_online /
+> publish_child_state / on_child_command` (child = id, name, entities;
+> `HQ_INTEGRATION_CHILDREN_MAX` 8). Single-device use is unchanged. In Home
+> Assistant each child is its own device (`via_device` = gateway) with its own
+> state, availability and command topics; availability is driven by the
+> application (fieldbus heartbeat), starts offline, and is republished with the
+> discovery after a reconnect; the gateway keeps the one last will. Discovery
+> of a child is built on demand from the product's entity array (no per-child
+> template buffers). Limits: one command subscription per device, so
+> gateway + children must fit `MAX_SUBSCRIPTIONS` (10) of `mqtt_app` - i.e. at
+> most 8 children plus the gateway filter; `mqtt_app` messages stay bounded by
+> `MQTT_APP_MESSAGE_MAX_LEN`. `mqtt_app_post_data` cannot retain, so a removed
+> child's discovery is cleared with an empty payload that the broker does not
+> keep. ThingsBoard returns `HQ_INTEGRATION_ERR_UNSUPPORTED` (gateway MQTT API
+> not implemented; needs its own task). Review notes kept as known limits:
+> children stay "available" in Home Assistant if the gateway dies (no
+> two-topic availability yet); child API from one application thread; child
+> discovery/availability is posted from the application thread and resumes over
+> several calls because the `mqtt_app` command queue holds 8 messages.
+
 **Problem.** The integration API is a process-wide singleton for exactly one
 device: `hq_integration_publish_state(const char *state_json)` has no device
 argument. The Kconfig choice allows one integration per image. An escape-room
@@ -740,6 +761,15 @@ the ESP-IDF services. The ESP build compiles both. No behaviour change.
 **Scope limit.** Do not add an STM32 port here. Priority depends on H5.
 
 ### ARCH-32 Extension point for product Kconfig and product components
+
+> **Status: done (host/POSIX).** `HQ_PRODUCT_DIR` -> `osource` of the
+> product Kconfig, product `CMakeLists.txt` included after `src/`
+> (`hq_register_component` with an absolute DIR), and `check_deps.py
+> --extra-src/--extra-layers`. Documented in docs/PRODUCT_EXTENSION.md, pinned
+> by `tests/tools/test_product_extension.py` (builds a product outside the
+> repository). Not done: an ESP-IDF root-project hook (ESP products keep the
+> `external_consumer_demo` pattern). The product layer is chosen by the
+> product's own layer file; the platform ships no `product` layer.
 
 **Problem.** `cmake/configure.cmake` reads only `${HQ_REPO_ROOT}/Kconfig`, and
 `cmake/hq_components.cmake` is a closed list. A product repository can supply

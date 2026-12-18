@@ -662,3 +662,37 @@ def test_integration_block_is_checked(tmp_path, mutation, message):
     }
     mutation(document["entities"][0]["integration"])
     assert message in invalid(document, tmp_path)
+
+
+def test_unbuildable_integration_table_breaks_only_opt_in_consumers(tmp_path):
+    document = base_device()
+    document["entities"] = [
+        {"id": "environment_sensor", "name": "Env", "kind": "sensor",
+         "state": [{"id": "humidity_percent", "type": "uint"}]}
+    ]
+    out_dir = tmp_path / "gen"
+    assert generate.main([str(write_device(tmp_path, document)), "--out", str(out_dir)]) == 0
+    header = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
+    assert '#error "integration entity table:' in header
+    include = REPO_ROOT / "src" / "integrations" / "hq_integration" / "include"
+    plain = tmp_path / "plain.c"
+    plain.write_text('#include "hq_contract_demo_device.h"\nint main(void){return 0;}\n', encoding="utf-8")
+    _compile(plain, [out_dir, include], tmp_path / "plain")  # does not opt in: fine
+
+
+def test_integration_table_rejects_clashes():
+    base = contract.parse_device(base_device(), "demo_device.yaml")
+    doc = base_device()
+    doc["entities"] = [
+        {"id": "door", "name": "D", "kind": "sensor", "state": [{"id": "lock_state", "type": "uint"}]},
+        {"id": "door_lock", "name": "L", "kind": "sensor", "state": [{"id": "state", "type": "uint"}]},
+    ]
+    device = contract.parse_device(doc, "demo_device.yaml")
+    with pytest.raises(contract.ContractError, match="occurs twice"):
+        cheader.integration_entities(device)
+    doc["entities"] = [
+        {"id": "c", "name": "C", "kind": "sensor", "state": [{"id": "values", "type": "uint"}]}
+    ]
+    with pytest.raises(contract.ContractError, match="dict method"):
+        cheader.integration_entities(contract.parse_device(doc, "demo_device.yaml"))
+    assert base is not None

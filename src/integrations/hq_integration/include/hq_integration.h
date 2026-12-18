@@ -117,6 +117,9 @@ extern "C" {
 /** Size of the response buffer an adapter passes to the command callback. */
 #define HQ_INTEGRATION_RESPONSE_MAX_BYTES 256u
 
+/** Child devices one gateway can represent (see hq_integration_add_child()). */
+#define HQ_INTEGRATION_CHILDREN_MAX 8u
+
 /** Entities one device can describe (see hq_integration_entity_t). */
 #define HQ_INTEGRATION_ENTITIES_MAX 8u
 
@@ -461,6 +464,39 @@ typedef hq_integration_command_result_t (*hq_integration_command_fn_t)(
 	size_t response_size, void *user_data);
 
 /* ------------------------------------------------------------------------- */
+/* Child devices (gateway)                                                   */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief A logical device behind the gateway, for example a puzzle node.
+ *
+ * The child has its own entities, state document, availability and command
+ * namespace (`hq/v1/<site>/<child id>/...`); the gateway device stays the
+ * single broker session. Strings and the entity array are not copied and must
+ * stay valid until hq_integration_remove_child() or hq_integration_deinit().
+ */
+typedef struct hq_integration_child {
+	/** Device id: lower-case `a-z`, `0-9`, `_`, at most
+	 *  #HQ_INTEGRATION_ENTITY_ID_MAX_LEN characters. Unique, and different
+	 *  from the gateway's integration id. */
+	const char *id;
+	/** Human-readable name. Required. */
+	const char *name;
+	const hq_integration_entity_t *entities;
+	size_t entity_count;
+} hq_integration_child_t;
+
+/**
+ * @brief Command handler for the children.
+ *
+ * Same contract as #hq_integration_command_fn_t; @p device_id names the child
+ * the command is addressed to.
+ */
+typedef hq_integration_command_result_t (*hq_integration_child_command_fn_t)(
+	const char *device_id, const hq_integration_command_t *command,
+	char *response_json, size_t response_size, void *user_data);
+
+/* ------------------------------------------------------------------------- */
 /* Status                                                                    */
 /* ------------------------------------------------------------------------- */
 
@@ -617,6 +653,60 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json);
  */
 hq_integration_result_t
 hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
+
+/**
+ * @brief Add a child device behind the gateway.
+ *
+ * The child is announced (discovery) when the session is up and again on every
+ * reconnect, and starts OFFLINE: availability of a child is driven by the
+ * application (hq_integration_set_child_online(), typically from the node
+ * heartbeat on the field bus), never by the MQTT last will, which covers the
+ * gateway only (so children stay "available" in Home Assistant if the gateway
+ * dies; the application should mark them offline when it can). Announcement
+ * runs from the application thread: discovery and availability are posted on
+ * the next calls of this API when the transport queue is full, so a burst of
+ * children completes over a few calls. Child calls and add/remove must come
+ * from one application thread. In Home Assistant the child is its own device
+ * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX children; each
+ * costs one command subscription of the shared MQTT session.
+ *
+ * @return #HQ_INTEGRATION_OK, #HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT (bad or duplicate id or
+ *         entities), #HQ_INTEGRATION_ERR_NO_RESOURCE (table full) or
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED (integration without child devices,
+ *         for example ThingsBoard, whose gateway API is not implemented).
+ */
+hq_integration_result_t
+hq_integration_add_child(const hq_integration_child_t *child);
+
+/**
+ * @brief Remove a child: publishes `offline`, clears its discovery documents
+ *        and drops its command subscription.
+ */
+hq_integration_result_t hq_integration_remove_child(const char *device_id);
+
+/**
+ * @brief Mark a child online or offline (availability message).
+ *
+ * Published when connected, and republished with the discovery after a
+ * reconnect. The message is not retained (mqtt_app cannot retain), so after a
+ * Home Assistant restart children stay unavailable until the next call or
+ * reconnect.
+ */
+hq_integration_result_t
+hq_integration_set_child_online(const char *device_id, bool online);
+
+/** @brief Publish the state document of a child (see hq_integration_publish_state()). */
+hq_integration_result_t
+hq_integration_publish_child_state(const char *device_id,
+				   const char *state_json);
+
+/**
+ * @brief Register the command handler of the children, or NULL to unregister.
+ */
+hq_integration_result_t
+hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
+				void *user_data);
 
 /**
  * @brief Query the current status.

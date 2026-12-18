@@ -164,3 +164,8 @@ source "src/integrations/hq_thingsboard/Kconfig"
 source "src/integrations/hq_homeassistant/Kconfig"
 source "src/tools/hq_cmd/Kconfig"
 source "src/connectivity/hq_wifi_provisioning/Kconfig"
+
+# Product extension point (ARCH-32): HQ_PRODUCT_DIR names a directory outside
+# this repository whose Kconfig file declares product symbols. Unset, the path
+# is "/Kconfig", which osource ignores because it does not exist.
+osource "$(HQ_PRODUCT_DIR)/Kconfig"

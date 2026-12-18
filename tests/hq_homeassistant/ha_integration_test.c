@@ -1662,6 +1662,233 @@ static void test_invalid_entity_descriptors_are_rejected(void)
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
 }
 
+/* ------------------------------------------------------------------------- */
+/* Child devices behind the gateway (ARCH-22)                                */
+/* ------------------------------------------------------------------------- */
+
+static struct {
+	int calls;
+	char device_id[48];
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1];
+} s_child_recorder;
+
+static hq_integration_command_result_t
+record_child_command(const char *device_id,
+		     const hq_integration_command_t *command, char *response,
+		     size_t response_size, void *user_data)
+{
+	(void)response;
+	(void)response_size;
+	(void)user_data;
+	s_child_recorder.calls++;
+	snprintf(s_child_recorder.device_id, sizeof(s_child_recorder.device_id),
+		 "%s", device_id);
+	snprintf(s_child_recorder.name, sizeof(s_child_recorder.name), "%s",
+		 command->name);
+	return HQ_INTEGRATION_COMMAND_ACCEPTED;
+}
+
+static const hq_integration_entity_t k_node_entities[] = {
+	{ .id = "state", .name = "State",
+	  .kind = HQ_INTEGRATION_ENTITY_SENSOR, .state_path = "state" },
+	{ .id = "lock", .name = "Lock", .kind = HQ_INTEGRATION_ENTITY_LIGHT,
+	  .state_path = "lock.on", .command = "set_lock" },
+};
+
+static void test_a_child_is_its_own_device_behind_the_gateway(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+	cJSON *document;
+	cJSON *device;
+	cJSON *via;
+	int availability;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+
+	document = discovery_document("homeassistant/sensor/node_a/state/config");
+	assert_string_member(document, "state_topic",
+			     "hq/v1/default/node_a/state");
+	assert_string_member(document, "availability_topic",
+			     "hq/v1/default/node_a/availability");
+	device = cJSON_GetObjectItemCaseSensitive(document, "device");
+	via = cJSON_GetObjectItemCaseSensitive(device, "via_device");
+	TEST_ASSERT_NOT_NULL(via);
+	TEST_ASSERT_EQUAL_STRING("lamp01", via->valuestring);
+	cJSON_Delete(document);
+
+	/* A child starts offline until the fieldbus says otherwise. */
+	availability = find_publish("hq/v1/default/node_a/availability", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, availability);
+	TEST_ASSERT_EQUAL_STRING("offline", mock_publishes[availability].message);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_set_child_online("node_a", true));
+	availability = find_publish("hq/v1/default/node_a/availability",
+				    availability + 1);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, availability);
+	TEST_ASSERT_EQUAL_STRING("online", mock_publishes[availability].message);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state("node_a", "{\"state\":\"idle\"}"));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish("hq/v1/default/node_a/state", 0));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_child_state("nobody", "{}"));
+}
+
+static void test_child_commands_are_routed_by_device(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+	int result_index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_recorder.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_recorder.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command, NULL));
+	memset(&s_child_recorder, 0, sizeof(s_child_recorder));
+
+	/* One subscription per device, all on the one session. */
+	TEST_ASSERT_EQUAL_INT(2, mock_subscribe_count);
+
+	mqtt_app_mock_deliver_message("hq/v1/default/node_a/cmd/set_lock",
+				      "{\"on\":true}", strlen("{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(1, s_child_recorder.calls);
+	TEST_ASSERT_EQUAL_STRING("node_a", s_child_recorder.device_id);
+	TEST_ASSERT_EQUAL_STRING("set_lock", s_child_recorder.name);
+	result_index = find_publish("hq/v1/default/node_a/cmd/set_lock/res", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, result_index);
+
+	/* The gateway's own commands still reach the gateway handler. */
+	s_recorder.calls = 0;
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_light",
+				      "{\"on\":true}", strlen("{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(1, s_recorder.calls);
+	TEST_ASSERT_EQUAL_INT(1, s_child_recorder.calls);
+}
+
+static void test_children_are_announced_again_after_a_reconnect(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_set_child_online("node_a", true));
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+	/* The children are announced from the application thread, on its next
+	 * call (the transport queue is too small for a burst on connect). */
+	TEST_ASSERT_EQUAL_INT(
+		0, count_publishes_on("homeassistant/sensor/node_a/state/config"));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_set_child_online("node_a", true));
+	TEST_ASSERT_EQUAL_INT(
+		1, count_publishes_on("homeassistant/sensor/node_a/state/config"));
+	{
+		int index = find_publish("hq/v1/default/node_a/availability", 0);
+
+		TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+		TEST_ASSERT_EQUAL_STRING("online", mock_publishes[index].message);
+	}
+}
+
+static void test_child_registration_is_validated_and_bounded(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+	hq_integration_child_t other;
+	char id[16];
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_TRUE(init_integration());
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(NULL));
+	other = child;
+	other.id = "lamp01"; /* the gateway's own id */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other.id = "Bad Id";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other = child;
+	other.name = "";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&child)); /* duplicate */
+
+	for (unsigned i = 1; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		snprintf(id, sizeof(id), "node_%u", i);
+		other = child;
+		other.id = id;
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_add_child(&other));
+	}
+	other.id = "one_too_many";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
+			      hq_integration_add_child(&other));
+
+	/* Home Assistant's unique id "<device>_<entity>" must stay unique. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child("node_1"));
+	{
+		static const hq_integration_entity_t clash[] = {
+			{ .id = "x_state", .name = "S",
+			  .kind = HQ_INTEGRATION_ENTITY_SENSOR,
+			  .state_path = "s" },
+		};
+		static const hq_integration_entity_t plain[] = {
+			{ .id = "state", .name = "S",
+			  .kind = HQ_INTEGRATION_ENTITY_SENSOR,
+			  .state_path = "s" },
+		};
+		hq_integration_child_t first = { .id = "node_x", .name = "X",
+						 .entities = plain,
+						 .entity_count = 1 };
+		hq_integration_child_t second = { .id = "node", .name = "Y",
+						  .entities = clash,
+						  .entity_count = 1 };
+
+		/* node_x + state == node + x_state == "node_x_state" */
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_add_child(&first));
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+				      hq_integration_add_child(&second));
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_remove_child("node_x"));
+	}
+
+	/* Removing one frees the slot, and clears its discovery. */
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child("node_a"));
+	TEST_ASSERT_EQUAL_INT(
+		1, count_publishes_on("homeassistant/sensor/node_a/state/config"));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&other));
+}
+
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1685,6 +1912,10 @@ int main(void)
 	RUN_TEST(test_entities_generated_from_a_contract_are_accepted);
 #endif
 	RUN_TEST(test_a_device_without_entities_publishes_no_discovery);
+	RUN_TEST(test_a_child_is_its_own_device_behind_the_gateway);
+	RUN_TEST(test_child_commands_are_routed_by_device);
+	RUN_TEST(test_children_are_announced_again_after_a_reconnect);
+	RUN_TEST(test_child_registration_is_validated_and_bounded);
 	RUN_TEST(test_invalid_entity_descriptors_are_rejected);
 	RUN_TEST(test_set_color_command_is_delivered_with_the_colour);
 	RUN_TEST(test_discovery_documents_fit_the_transport_limit);
