@@ -97,7 +97,17 @@ int main(void)
 	}
 
 	config.can = &can;
-	config.node_id = (uint8_t)env_uint("ER_NODE_ID", 1);
+	{
+		unsigned id = env_uint("ER_NODE_ID", 1);
+
+		if (id == 0 || id > ER_NODE_ID_MAX) {
+			fprintf(stderr, "[er-node] ER_NODE_ID must be 1..%u\n",
+				ER_NODE_ID_MAX);
+			(void)hq_can_deinit(&can);
+			return 1;
+		}
+		config.node_id = (uint8_t)id;
+	}
 	config.read_level = read_level;
 	config.active_level = true;
 	config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000);

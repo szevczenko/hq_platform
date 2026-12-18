@@ -55,7 +55,9 @@ typedef struct er_gateway_config {
 	 */
 	uint32_t gm_timeout_ms;
 	uint32_t node_timeout_ms; /**< No status for this long: offline; 0: 3000 */
-	uint32_t (*now_ms)(void *context); /**< Optional; default OSAL. */
+	/** Optional; default OSAL. Called from the CAN and MQTT tasks as well as
+	 *  the stepping task, so it must be thread-safe. */
+	uint32_t (*now_ms)(void *context);
 	void *now_ms_context;
 } er_gateway_config_t;
 
@@ -66,6 +68,7 @@ typedef struct er_gateway_node {
 	bool online;
 	er_status_t status;
 	uint32_t attempts_reported;
+	uint8_t pending_events; /* ER_EVT_* not yet delivered */
 } er_gateway_node_t;
 
 typedef struct er_gateway {
@@ -78,6 +81,7 @@ typedef struct er_gateway {
 	atomic_uint last_gm_ms;
 	atomic_bool gm_seen;
 	uint32_t event_seq;
+	uint32_t boot_id; /* start time; keeps event_id unique across restarts */
 	bool initialized;
 } er_gateway_t;
 

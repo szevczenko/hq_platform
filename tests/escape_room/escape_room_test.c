@@ -45,6 +45,14 @@ static hq_can_t s_can_a, s_can_gw;
 static er_node_t s_node_a, s_node_b;
 static er_gateway_t s_gw;
 static bool s_level_a, s_level_b;
+static bool s_publish_fails;
+static uint32_t s_clock_offset;
+
+static uint32_t offset_clock(void *context)
+{
+	(void)context;
+	return osal_task_get_time_ms() + s_clock_offset;
+}
 
 static bool read_level(void *context)
 {
@@ -56,6 +64,9 @@ static bool record(const char *topic, const char *payload, int qos, bool retain,
 {
 	(void)qos;
 	(void)user;
+	if (s_publish_fails) {
+		return false;
+	}
 	if (s_pub_count < LOG_MAX) {
 		snprintf(s_pubs[s_pub_count].topic, sizeof(s_pubs[0].topic), "%s",
 			 topic);
@@ -118,8 +129,9 @@ static void start_can(hq_can_t *can, hal_can_controller_t controller)
 	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_start(can));
 }
 
-static void init_node(er_node_t *node, hq_can_t *can, uint8_t id, bool *level,
-		      uint32_t hb_timeout_ms)
+static void init_node_policy(er_node_t *node, hq_can_t *can, uint8_t id,
+			     bool *level, uint32_t hb_timeout_ms,
+			     hq_safety_policy_t policy)
 {
 	er_node_config_t config = { 0 };
 
@@ -130,7 +142,15 @@ static void init_node(er_node_t *node, hq_can_t *can, uint8_t id, bool *level,
 	config.active_level = true;
 	config.heartbeat_timeout_ms = hb_timeout_ms;
 	config.status_period_ms = 100;
+	config.policy = policy;
 	TEST_ASSERT_TRUE(er_node_init(node, &config));
+}
+
+static void init_node(er_node_t *node, hq_can_t *can, uint8_t id, bool *level,
+		      uint32_t hb_timeout_ms)
+{
+	init_node_policy(node, can, id, level, hb_timeout_ms,
+			 HQ_SAFETY_POLICY_FAIL_SAFE);
 }
 
 static void init_gateway(uint32_t gm_timeout_ms)
@@ -145,6 +165,7 @@ static void init_gateway(uint32_t gm_timeout_ms)
 	config.heartbeat_period_ms = 20;
 	config.gm_timeout_ms = gm_timeout_ms;
 	config.node_timeout_ms = 400;
+	config.now_ms = offset_clock;
 	TEST_ASSERT_TRUE(er_gateway_init(&s_gw, &config));
 }
 
@@ -152,6 +173,8 @@ void setUp(void)
 {
 	memset(s_pubs, 0, sizeof(s_pubs));
 	s_pub_count = 0;
+	s_publish_fails = false;
+	s_clock_offset = 0;
 	s_level_a = false;
 	s_level_b = false;
 	start_can(&s_can_a, 0);
@@ -202,7 +225,9 @@ static void test_node_state_reaches_gateway_and_mqtt(void)
 
 	state = find_pub(STATE_TOPIC(1), "\"state\":\"armed\"");
 	TEST_ASSERT_NOT_NULL(state);
-	TEST_ASSERT_TRUE_MESSAGE(state->retain, "state is retained");
+	/* The gateway asks for retain; whether the transport honours it is
+	 * README finding 1. */
+	TEST_ASSERT_TRUE_MESSAGE(state->retain, "gateway requests retain");
 	TEST_ASSERT_NOT_NULL(strstr(state->payload, "\"entity\":\"puzzle\""));
 	TEST_ASSERT_NOT_NULL(strstr(state->payload, "\"online\":true"));
 	/* Both nodes are tracked. */
@@ -375,6 +400,109 @@ static void test_protocol_round_trip(void)
 	TEST_ASSERT_FALSE(er_proto_decode_heartbeat(&frame, &seq));
 }
 
+
+static unsigned count_pubs(const char *topic, const char *needle)
+{
+	unsigned i, n = 0;
+
+	for (i = 0; i < s_pub_count; i++) {
+		if (strcmp(s_pubs[i].topic, topic) == 0 &&
+		    strstr(s_pubs[i].payload, needle) != NULL) {
+			n++;
+		}
+	}
+	return n;
+}
+
+static void test_fail_secure_keeps_the_lock_closed(void)
+{
+	er_node_deinit(&s_node_a);
+	init_node_policy(&s_node_a, &s_can_a, NODE_A, &s_level_a, 300,
+			 HQ_SAFETY_POLICY_FAIL_SECURE);
+	init_gateway(0);
+	TEST_ASSERT_TRUE(pump_until(node_a_published, 1000));
+	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
+						    "{}", 2));
+	TEST_ASSERT_TRUE(pump_until(node_a_active, 1000));
+	{
+		unsigned t;
+
+		for (t = 0; t < 800; t += 5) {
+			er_node_step(&s_node_a);
+			osal_task_delay_ms(5);
+		}
+	}
+	/* Heartbeat lost, but fail-secure: still ACTIVE (locked), reported. */
+	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_STATE_ACTIVE,
+			      hq_puzzle_get_state(&s_node_a.puzzle.base));
+	TEST_ASSERT_TRUE(s_node_a.failsafe_latched);
+}
+
+static void test_commands_are_applied_in_arrival_order(void)
+{
+	init_gateway(0);
+	TEST_ASSERT_TRUE(pump_until(node_a_published, 1000));
+	/* start then stop within one step: the node must end ARMED. */
+	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
+						    "{}", 2));
+	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "stop"),
+						    "{}", 2));
+	osal_task_delay_ms(50); /* both frames are queued before the next step */
+	pump(200);
+	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_STATE_ARMED,
+			      hq_puzzle_get_state(&s_node_a.puzzle.base));
+}
+
+static void test_topic_parsing_is_strict(void)
+{
+	init_gateway(0);
+	TEST_ASSERT_FALSE(er_gateway_on_mqtt_message(
+		&s_gw, CMD_TOPIC(+1, "start"), "{}", 2));
+	TEST_ASSERT_FALSE(er_gateway_on_mqtt_message(
+		&s_gw, CMD_TOPIC(01, "start"), "{}", 2));
+	TEST_ASSERT_FALSE(er_gateway_on_mqtt_message(
+		&s_gw, CMD_TOPIC(4294967297, "start"), "{}", 2));
+	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
+						    "{}", 2));
+}
+
+static void test_failed_publish_is_retried_with_online_and_events(void)
+{
+	init_gateway(0);
+	TEST_ASSERT_TRUE(pump_until(node_a_published, 1000));
+	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
+						    "{}", 2));
+	TEST_ASSERT_TRUE(pump_until(node_a_active, 1000));
+
+	/* Broker down while the node solves and then goes silent. */
+	s_publish_fails = true;
+	s_level_a = true;
+	pump(200);
+	{
+		unsigned t;
+
+		for (t = 0; t < 900; t += 5) {
+			er_gateway_step(&s_gw);
+			osal_task_delay_ms(5);
+		}
+	}
+	s_publish_fails = false;
+	/* Back up: the solved state, the offline flag and the event arrive. */
+	pump(100);
+	TEST_ASSERT_NOT_NULL(find_pub(STATE_TOPIC(1), "\"online\":false"));
+	TEST_ASSERT_EQUAL_UINT(1, count_pubs(EVENT_TOPIC(1), "\"name\":\"solved\""));
+}
+
+static void test_clock_wrap_gives_no_false_offline(void)
+{
+	/* The 32-bit clock wraps about 2 s into the test. */
+	s_clock_offset = 0xFFFFF800u;
+	init_gateway(0);
+	pump(4000);
+	TEST_ASSERT_NULL(find_pub(STATE_TOPIC(1), "\"online\":false"));
+	TEST_ASSERT_NOT_NULL(find_pub(STATE_TOPIC(1), "\"online\":true"));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -386,5 +514,10 @@ int main(void)
 	RUN_TEST(test_inactive_node_never_times_out);
 	RUN_TEST(test_gateway_forwards_heartbeat_only_with_game_master);
 	RUN_TEST(test_offline_node_is_reported);
+	RUN_TEST(test_fail_secure_keeps_the_lock_closed);
+	RUN_TEST(test_commands_are_applied_in_arrival_order);
+	RUN_TEST(test_topic_parsing_is_strict);
+	RUN_TEST(test_failed_publish_is_retried_with_online_and_events);
+	RUN_TEST(test_clock_wrap_gives_no_false_offline);
 	return UNITY_END();
 }

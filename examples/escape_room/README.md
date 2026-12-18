@@ -45,6 +45,12 @@ second.
   non-zero value it forwards the heartbeat only while the MQTT game-master
   heartbeat (`hq/v1/<site>/<room>/gm/heartbeat`) is that fresh, so losing the
   game controller (Node-RED) reaches the nodes' fail-safe.
+- The node policy is `FAIL_SAFE` in the POSIX main; with `FAIL_SECURE` the puzzle stays
+  ACTIVE (locked) and only the failsafe flag is reported.
+- Events are retried until the broker accepts them; `event_id` carries the
+  gateway start time, so it stays unique across restarts. Two state changes
+  between two published states are merged (no `solved` event if the puzzle
+  was solved and reset in between).
 - A node without status for 3 s is published with `"online":false`.
 - Commands: `hq/v1/<site>/<room>/<device>/puzzle/node<N>/cmd/{start,stop,reset,solve}`.
   `solve` solves with reason `gm_override`. The payload is ignored.
@@ -92,7 +98,8 @@ ARCH-30. No platform component was changed.
    the product must call `MongooseProcess_Init()` itself. A gateway on
    Ethernet (H7) needs a way to have MQTT over a network that is not Wi-Fi.
 4. **No wall clock.** `ts` is uptime in milliseconds, not epoch time, and
-   `expires_at` cannot be checked. `command_id` / `corr_id` are ignored: no
+   `expires_at` cannot be checked, and QoS 1 redelivery of an old command is
+   applied again. `command_id` / `corr_id` are ignored: no
    idempotency, no replay protection. The contract also has no result topic
    for puzzle commands (only `device_command_result`), so none is published.
 5. **A node is a puzzle id, not a device.** The gateway publishes each CAN node
@@ -103,8 +110,8 @@ ARCH-30. No platform component was changed.
    the broker, not the bus. The gateway has no state machine: it sends
    heartbeats from the first loop, before the broker is up. ARCH-30.
 7. **Domain logic has no thread model.** `hq_puzzle` and `hq_safety` are not
-   thread-safe by design, so the node funnels CAN callbacks through atomics
-   into one stepping task. Two commands arriving between two steps are applied
-   in a fixed order (reset, stop, start, solve), not in arrival order.
+   thread-safe by design, so the node funnels CAN callbacks through a
+   single-producer ring into one stepping task, which applies commands in
+   arrival order.
 8. **`hq_puzzle_gpio_input` has no debounce and no timeout use.** `tick()` and
    the puzzle timeout are not used here.

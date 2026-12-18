@@ -11,7 +11,10 @@
  * ACTIVE. A node that has not been started cannot time out, and a node that
  * boots before the gateway does not unlock anything. When the heartbeat is
  * missing for heartbeat_timeout_ms while ACTIVE, the node applies its
- * fail-safe policy (hq_puzzle_on_failsafe) and reports the failsafe flag.
+ * policy and reports the failsafe flag. FAIL_SAFE solves the puzzle through
+ * hq_puzzle_on_failsafe() (the lock is released). FAIL_SECURE keeps the puzzle
+ * ACTIVE, i.e. locked, and only reports the flag. Commands are applied in
+ * arrival order (ring of ER_NODE_CMD_RING; the oldest is dropped when full).
  */
 
 #ifndef ER_NODE_H
@@ -30,6 +33,8 @@
 extern "C" {
 #endif
 
+#define ER_NODE_CMD_RING 16u
+
 typedef struct er_node_config {
 	hq_can_t *can; /**< Started instance; the node subscribes to it. */
 	uint8_t node_id; /**< 1 .. ER_NODE_ID_MAX */
@@ -39,7 +44,7 @@ typedef struct er_node_config {
 	uint32_t heartbeat_timeout_ms; /**< 0: HQ_SAFETY_DEFAULT_TIMEOUT_MS */
 	uint32_t status_period_ms; /**< Periodic status; 0: 1000 */
 	hq_safety_policy_t policy;
-	uint32_t (*now_ms)(void *context); /**< Optional clock; default OSAL. */
+	uint32_t (*now_ms)(void *context); /**< Optional clock; default OSAL. Called from the stepping task only. */
 	void *now_ms_context;
 } er_node_config_t;
 
@@ -51,7 +56,10 @@ typedef struct er_node {
 	hq_safety_clock_t clock;
 	hq_can_consumer_t command_consumer;
 	hq_can_consumer_t heartbeat_consumer;
-	atomic_uint pending_commands; /* bit n set: er_command_t n arrived */
+	/* Single-producer (CAN task) single-consumer (step) command ring. */
+	atomic_uint cmd_head;
+	atomic_uint cmd_tail;
+	uint8_t cmd_ring[ER_NODE_CMD_RING];
 	atomic_bool heartbeat_seen;
 	bool failsafe_latched;
 	bool status_sent;

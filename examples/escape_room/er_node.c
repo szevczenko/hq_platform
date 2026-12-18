@@ -27,7 +27,15 @@ static void on_command_frame(hq_can_t *can, const hal_can_frame_t *frame,
 
 	(void)can;
 	if (er_proto_decode_command(frame, node->config.node_id, &command)) {
-		atomic_fetch_or(&node->pending_commands, 1u << command);
+		unsigned head = atomic_load(&node->cmd_head);
+		unsigned tail = atomic_load(&node->cmd_tail);
+
+		/* Full: drop the newest; the sender may repeat it. */
+		if (head - tail < ER_NODE_CMD_RING) {
+			node->cmd_ring[head % ER_NODE_CMD_RING] =
+				(uint8_t)command;
+			atomic_store(&node->cmd_head, head + 1u);
+		}
 	}
 }
 
@@ -49,7 +57,11 @@ static void on_safety_timeout(hq_safety_t *safety, hq_safety_policy_t policy,
 	er_node_t *node = user;
 
 	(void)safety;
-	(void)policy;
+	if (policy == HQ_SAFETY_POLICY_FAIL_SECURE) {
+		/* Keep the secure (locked) state; only report the loss. */
+		node->failsafe_latched = true;
+		return;
+	}
 	if (hq_puzzle_on_failsafe(&node->puzzle.base,
 				  HQ_PUZZLE_SOLVE_FAILSAFE) == HQ_PUZZLE_OK) {
 		node->failsafe_latched = true;
@@ -80,7 +92,8 @@ bool er_node_init(er_node_t *node, const er_node_config_t *config)
 		node->config.status_period_ms =
 			ER_NODE_DEFAULT_STATUS_PERIOD_MS;
 	}
-	atomic_init(&node->pending_commands, 0);
+	atomic_init(&node->cmd_head, 0);
+	atomic_init(&node->cmd_tail, 0);
 	atomic_init(&node->heartbeat_seen, false);
 
 	memset(&input, 0, sizeof(input));
@@ -95,6 +108,9 @@ bool er_node_init(er_node_t *node, const er_node_config_t *config)
 		return false;
 	}
 	hq_puzzle_config_defaults(&puzzle_config);
+	puzzle_config.failsafe = config->policy == HQ_SAFETY_POLICY_FAIL_SECURE ?
+					 HQ_PUZZLE_FAILSAFE_FAIL_SECURE :
+					 HQ_PUZZLE_FAILSAFE_FAIL_SAFE;
 	if (hq_puzzle_apply_config(&node->puzzle.base, &puzzle_config) !=
 	    HQ_PUZZLE_OK) {
 		goto fail_puzzle;
@@ -201,12 +217,10 @@ static void send_status(er_node_t *node, const er_status_t *status,
 
 void er_node_step(er_node_t *node)
 {
-	static const er_command_t order[] = { ER_CMD_RESET, ER_CMD_STOP,
-					      ER_CMD_START, ER_CMD_SOLVE };
-	unsigned pending;
 	er_status_t status;
 	uint32_t now;
-	size_t i;
+	unsigned head;
+	unsigned tail;
 
 
 	if (node == NULL || !node->initialized) {
@@ -214,11 +228,13 @@ void er_node_step(er_node_t *node)
 	}
 	now = node_now(node);
 
-	pending = atomic_exchange(&node->pending_commands, 0u);
-	for (i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
-		if ((pending & (1u << order[i])) != 0u) {
-			apply_command(node, order[i]);
-		}
+	head = atomic_load(&node->cmd_head);
+	tail = atomic_load(&node->cmd_tail);
+	while (tail != head) {
+		apply_command(node,
+			      (er_command_t)node->cmd_ring[tail % ER_NODE_CMD_RING]);
+		tail++;
+		atomic_store(&node->cmd_tail, tail);
 	}
 
 	(void)hq_puzzle_gpio_input_sample(&node->puzzle);

@@ -17,6 +17,10 @@
  */
 #define PACK_SEEN (1ull << 40)
 
+#define ER_EVT_SOLVED 0x01u
+#define ER_EVT_FAULT 0x02u
+#define ER_EVT_ATTEMPT 0x04u
+
 static uint32_t osal_now_ms(void *context)
 {
 	(void)context;
@@ -26,6 +30,14 @@ static uint32_t osal_now_ms(void *context)
 static uint32_t gw_now(const er_gateway_t *gw)
 {
 	return gw->config.now_ms(gw->config.now_ms_context);
+}
+
+/* Elapsed time; a timestamp taken after @p now (another task) counts as 0. */
+static uint32_t elapsed_ms(uint32_t now, uint32_t then)
+{
+	uint32_t d = now - then;
+
+	return (int32_t)d < 0 ? 0u : d;
 }
 
 static uint64_t pack_status(const er_status_t *s)
@@ -96,6 +108,7 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 			     &gw->status_consumer) != HQ_CAN_OK) {
 		return false;
 	}
+	gw->boot_id = gw_now(gw);
 	gw->initialized = true;
 	return true;
 }
@@ -154,19 +167,24 @@ static bool publish_state(er_gateway_t *gw, unsigned node_id,
 	return publish_json(gw, node_id, "state", payload, true);
 }
 
-static void publish_event(er_gateway_t *gw, unsigned node_id, const char *name,
+static bool publish_event(er_gateway_t *gw, unsigned node_id, const char *name,
 			  uint32_t now)
 {
 	char payload[ER_GATEWAY_PAYLOAD_MAX];
 
-	gw->event_seq++;
+	/* The sequence advances only when the event was accepted, so a retry
+	 * carries the same seq and event_id. */
 	(void)snprintf(payload, sizeof(payload),
 		       "{\"v\":1,\"ts\":%" PRIu32 ",\"seq\":%" PRIu32 ","
-		       "\"event_id\":\"%s-%" PRIu32 "\",\"entity\":\"puzzle\","
-		       "\"name\":\"%s\"}",
-		       now, gw->event_seq, gw->config.device_id, gw->event_seq,
-		       name);
-	(void)publish_json(gw, node_id, "event", payload, false);
+		       "\"event_id\":\"%s-%" PRIx32 "-%" PRIu32 "\","
+		       "\"entity\":\"puzzle\",\"name\":\"%s\"}",
+		       now, gw->event_seq + 1u, gw->config.device_id,
+		       gw->boot_id, gw->event_seq + 1u, name);
+	if (!publish_json(gw, node_id, "event", payload, false)) {
+		return false;
+	}
+	gw->event_seq++;
+	return true;
 }
 
 static void send_heartbeat(er_gateway_t *gw, uint32_t now)
@@ -188,8 +206,30 @@ static bool game_master_present(const er_gateway_t *gw, uint32_t now)
 		return true;
 	}
 	return atomic_load(&gw->gm_seen) &&
-	       (uint32_t)(now - atomic_load(&gw->last_gm_ms)) <
+	       elapsed_ms(now, atomic_load(&gw->last_gm_ms)) <
 		       gw->config.gm_timeout_ms;
+}
+
+static void flush_events(er_gateway_t *gw, unsigned node_id,
+			 er_gateway_node_t *node, uint32_t now)
+{
+	static const struct {
+		uint8_t bit;
+		const char *name;
+	} events[] = { { ER_EVT_SOLVED, "solved" },
+		       { ER_EVT_FAULT, "fault" },
+		       { ER_EVT_ATTEMPT, "attempt" } };
+	size_t i;
+
+	for (i = 0; i < sizeof(events) / sizeof(events[0]); i++) {
+		if ((node->pending_events & events[i].bit) == 0u) {
+			continue;
+		}
+		if (!publish_event(gw, node_id, events[i].name, now)) {
+			return; /* retried on the next step */
+		}
+		node->pending_events &= (uint8_t)~events[i].bit;
+	}
 }
 
 static void step_node(er_gateway_t *gw, unsigned node_id, uint32_t now)
@@ -204,7 +244,7 @@ static void step_node(er_gateway_t *gw, unsigned node_id, uint32_t now)
 		return;
 	}
 	unpack_status(word, &status);
-	online = (uint32_t)(now - atomic_load(&node->last_seen_ms)) <
+	online = elapsed_ms(now, atomic_load(&node->last_seen_ms)) <
 		 gw->config.node_timeout_ms;
 
 	changed = !node->published || online != node->online ||
@@ -212,13 +252,10 @@ static void step_node(er_gateway_t *gw, unsigned node_id, uint32_t now)
 		  status.solve_reason != node->status.solve_reason ||
 		  status.attempts != node->status.attempts ||
 		  status.flags != node->status.flags;
-	if (!changed) {
-		return;
-	}
-
-	{
+	if (changed) {
 		er_status_t previous = node->status;
 		bool had_previous = node->published;
+		bool was_online = node->online;
 
 		node->status = status;
 		node->online = online;
@@ -226,25 +263,29 @@ static void step_node(er_gateway_t *gw, unsigned node_id, uint32_t now)
 			/* Not delivered: keep the old view so the next step retries. */
 			node->status = previous;
 			node->published = had_previous;
+			node->online = was_online;
 			return;
 		}
 		node->published = true;
 		if (!had_previous) {
 			node->attempts_reported = status.attempts;
-			return;
+		} else {
+			if (status.state == HQ_PUZZLE_STATE_SOLVED &&
+			    previous.state != HQ_PUZZLE_STATE_SOLVED) {
+				node->pending_events |= ER_EVT_SOLVED;
+			}
+			if (status.state == HQ_PUZZLE_STATE_FAULT &&
+			    previous.state != HQ_PUZZLE_STATE_FAULT) {
+				node->pending_events |= ER_EVT_FAULT;
+			}
+			if (status.attempts > node->attempts_reported) {
+				node->pending_events |= ER_EVT_ATTEMPT;
+			}
+			node->attempts_reported = status.attempts;
 		}
-		if (status.state == HQ_PUZZLE_STATE_SOLVED &&
-		    previous.state != HQ_PUZZLE_STATE_SOLVED) {
-			publish_event(gw, node_id, "solved", now);
-		}
-		if (status.state == HQ_PUZZLE_STATE_FAULT &&
-		    previous.state != HQ_PUZZLE_STATE_FAULT) {
-			publish_event(gw, node_id, "fault", now);
-		}
-		if (status.attempts > node->attempts_reported) {
-			publish_event(gw, node_id, "attempt", now);
-		}
-		node->attempts_reported = status.attempts;
+	}
+	if (node->pending_events != 0u) {
+		flush_events(gw, node_id, node, now);
 	}
 }
 
@@ -315,8 +356,6 @@ bool er_gateway_on_mqtt_message(er_gateway_t *gw, const char *topic,
 	char gm[ER_GATEWAY_TOPIC_MAX];
 	size_t prefix_len;
 	unsigned node_id;
-	char name[16];
-	char tail;
 	er_command_t command;
 	hal_can_frame_t frame;
 
@@ -340,12 +379,28 @@ bool er_gateway_on_mqtt_message(er_gateway_t *gw, const char *topic,
 	if (strncmp(topic, prefix, prefix_len) != 0) {
 		return false;
 	}
-	/* "<id>/cmd/<name>" and nothing after it. */
-	if (sscanf(topic + prefix_len, "%u/cmd/%15[a-z]%c", &node_id, name,
-		   &tail) != 2 ||
-	    node_id == 0 || node_id > ER_NODE_ID_MAX ||
-	    !command_from_name(name, &command)) {
-		return false;
+	/* "<id>/cmd/<name>": plain digits (no sign, space or leading zero). */
+	{
+		const char *p = topic + prefix_len;
+		unsigned long id = 0;
+		size_t n = 0;
+
+		if (*p < '1' || *p > '9') {
+			return false;
+		}
+		while (*p >= '0' && *p <= '9' && n < 3) {
+			id = id * 10u + (unsigned long)(*p - '0');
+			p++;
+			n++;
+		}
+		if (id > ER_NODE_ID_MAX || strncmp(p, "/cmd/", 5) != 0) {
+			return false;
+		}
+		p += 5;
+		if (!command_from_name(p, &command)) {
+			return false;
+		}
+		node_id = (unsigned)id;
 	}
 
 	er_proto_encode_command(&frame, (uint8_t)node_id, command);
