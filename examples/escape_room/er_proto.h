@@ -1,17 +1,10 @@
 /**
  * @file er_proto.h
- * @brief Provisional CAN message layout of the escape-room reference.
+ * @brief CANopen identifiers and frame helpers of the escape-room reference.
  *
- * Everything that defines a byte on the wire lives in er_proto.c and this
- * header, so the CANopen work (ARCH-13) replaces exactly one source file. It
- * is deliberately not a protocol: four message kinds, classic frames, 11-bit
- * identifiers, no acknowledgements, no segmentation.
- *
- *   id                 direction      data
- *   0x100              gateway -> all game-master heartbeat: [seq]
- *   0x180 + node_id    node -> gw     status: [state, solve_reason,
- *                                              attempts lo, attempts hi, flags]
- *   0x200 + node_id    gw -> node     command: [command]
+ * The nodes are CANopen devices (hq_canopen); this header and er_proto.c hold
+ * the COB-IDs, the NMT constants and the encoding of the status (TPDO1) and
+ * command (RPDO1) payloads. The table of the whole layout is in README.md.
  *
  * node_id is 1..ER_NODE_ID_MAX. Status carries the numeric values of
  * hq_puzzle_state_t and hq_puzzle_solve_reason_t. flags bit 0 is set when the

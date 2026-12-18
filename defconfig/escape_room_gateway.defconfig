@@ -12,6 +12,7 @@ CONFIG_HQ_APP_SERVICES=y
 CONFIG_HQ_HAL=y
 CONFIG_HQ_HAL_CAN=y
 CONFIG_HQ_CAN=y
+CONFIG_HQ_CANOPEN=y
 
 # --- domain logic ----------------------------------------------------------
 CONFIG_HQ_LIVENESS=y

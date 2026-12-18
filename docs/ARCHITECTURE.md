@@ -34,7 +34,7 @@ The paths below `src/` are the ones that exist in this tree:
 | ----- | --------------------- |
 | core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
 | hal | `src/hal/hq_hal` |
-| fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939` |
+| fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939`, `src/fieldbus/hq_canopen` |
 | io | `src/io/hq_input` |
 | domain | `src/domain/hq_liveness`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
@@ -43,7 +43,7 @@ The paths below `src/` are the ones that exist in this tree:
 
 **What the platform claims about safety.** `hq_liveness` is a heartbeat
 watchdog with a manual-mode flag and a fail-safe / fail-secure timeout policy;
-`hq_can` and `hq_j1939` are communication building blocks and `hq_puzzle` is
+`hq_can`, `hq_j1939` and `hq_canopen` are communication building blocks and `hq_puzzle` is
 game logic. No component of the platform is a functional-safety element, and
 the platform makes no claim to ISO 25119, ISO 13849 or IEC 61508. A product that
 needs one must provide it outside the platform. (`hq_app_state` has its own
@@ -60,11 +60,12 @@ ownership, dispatch to consumers by identifier and mask, serialised transmit,
 bus-off recovery policy, health counters; one instance per bus) and by
 `hq_j1939` (SAE J1939: address claim, PGN transmit and receive, multi-packet
 transport protocol BAM and RTS/CTS; no PGN catalogue; a communication building
-block, not a functional-safety element). The other protocol components of the
-C4 target model are not there yet:
+block, not a functional-safety element) and by `hq_canopen` (CANopen driver
+for the CANopenNode stack from `third_party/CANopenNode`, on top of `hq_can`;
+the object dictionary belongs to the product). The other protocol components of
+the C4 target model are not there yet:
 
-* **fieldbus** — `hq_canopen`, `hq_isobus`, `hq_update_can`, deferred to the CAN
-  task plan. They are built on `hq_can`, not on the HAL.
+* **fieldbus** — `hq_isobus`, `hq_update_can`, deferred to the CAN task plan. They are built on `hq_can`, not on the HAL.
 
 No layer directory is created for a layer without components.
 
@@ -146,12 +147,12 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
 | `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
 | `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
-| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
+| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
 | `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway: CAN nodes to MQTT (`examples/escape_room`) |
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
@@ -186,8 +187,9 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-gate result is **31 passed, 0 failed, 0 skipped** with ESP-IDF
-(`24 passed, 0 failed, 7 skipped` without it); the recorded results are in
+gate result without ESP-IDF is **26 passed, 0 failed, 7 skipped** (the seven
+skipped checks are the ESP profiles and the ESP `core_cli` build; the last
+full run with ESP-IDF predates the CAN profiles); the recorded results are in
 `docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,

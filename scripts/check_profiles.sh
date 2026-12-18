@@ -230,6 +230,24 @@ build_posix_profile() {
 
   ok "posix profile $(basename "$defconfig")"
   run_core_tests "$defconfig" "$build_dir"
+  run_escape_room_tests "$defconfig" "$build_dir"
+}
+
+# The full host image (`posix`) is the only profile that links the escape-room
+# reference (CAN + CANopen + puzzle + liveness) together with the examples, so
+# its end-to-end test runs here, in the gate.
+run_escape_room_tests() {
+  local defconfig=$1 build_dir=$2
+  local log="${build_dir}.log"
+
+  [ "$(basename "$defconfig")" = "posix.defconfig" ] || return 0
+
+  if ctest --test-dir "$build_dir" -L escape_room --output-on-failure >>"$log" 2>&1; then
+    ok "escape-room tests $(basename "$defconfig")"
+  else
+    failed "escape-room tests $(basename "$defconfig")"
+    show_log "$log"
+  fi
 }
 
 build_esp_profile() {
