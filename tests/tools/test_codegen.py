@@ -16,15 +16,18 @@ Every test writes into ``tmp_path``; nothing is generated into the repository.
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import jsonschema
 import pytest
 import yaml
 
 import asyncapi
+import catalog
 import cheader
 import contract
 import entity_type
@@ -151,6 +154,167 @@ def test_validate_cli_accepts_the_repository_contracts(capsys):
 
     assert validate.main([]) == 0
     assert "ok:" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# Presentation profiles and the Node-RED catalogue
+# --------------------------------------------------------------------------
+
+
+def test_catalog_cli_writes_a_schema_valid_document(tmp_path):
+    """``generate.py --catalog`` writes one JSON with types and profiles."""
+
+    output = tmp_path / "catalog.json"
+    assert generate.main(["--catalog", str(output)]) == 0
+
+    document = json.loads(output.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(catalog.load_catalog_schema()).validate(document)
+    assert catalog.validate_catalog_document(document, output) == []
+
+    assert document["catalog_version"] == catalog.CATALOG_VERSION
+    assert {"input", "output", "rfid_reader", "puzzle"} <= set(document["entity_types"])
+    assert set(document["profiles"]) == {"lock", "light", "contact"}
+
+
+def test_repository_profiles_define_labels_aliases_and_failsafe():
+    """The three shipped profiles carry the labels and aliases of the POC."""
+
+    profiles = catalog.load_profiles(
+        None, catalog.collect_entity_types()
+    )
+
+    assert profiles["lock"]["label"] == "Lock"
+    assert profiles["lock"]["failsafe"] == "off"
+    unlock = profiles["lock"]["commands"]["unlock"]
+    assert unlock["command"] == "set"
+    assert unlock["params"] == {"on": False}
+    lock = profiles["lock"]["commands"]["lock"]
+    assert lock["command"] == "set"
+    assert lock["params"] == {"on": True}
+
+    assert profiles["light"]["label"] == "Light"
+    assert profiles["light"]["type"] == "output"
+    assert profiles["light"]["failsafe"] == "off"
+    assert profiles["light"]["commands"]["on"] == {
+        "command": "set",
+        "params": {"on": True},
+    }
+    assert profiles["light"]["commands"]["off"] == {
+        "command": "set",
+        "params": {"on": False},
+    }
+
+    assert profiles["contact"]["label"] == "Contact"
+    assert profiles["contact"]["type"] == "input"
+    assert profiles["contact"]["events"] == {
+        "opened": "activated",
+        "closed": "deactivated",
+    }
+
+
+def test_catalog_merges_every_entity_directory(tmp_path):
+    """An extra entity directory contributes its types and its profiles."""
+
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    extra_type = base_entity_type()
+    extra_type["type"]["id"] = "extra_type"
+    write_entity_type(extra, extra_type, name="extra_type")
+    (extra / catalog.PROFILES_FILENAME).write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "profiles": {
+                    "extra_profile": {
+                        "label": "Extra",
+                        "type": "extra_type",
+                        "commands": {
+                            "switch": {
+                                "command": "set_power",
+                                "params": {"power": True},
+                            }
+                        },
+                        "events": {"changed": "state_changed"},
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    output = tmp_path / "catalog.json"
+    assert (
+        generate.main(
+            ["--catalog", str(output), "--entities-dir", str(extra)]
+        )
+        == 0
+    )
+    document = json.loads(output.read_text(encoding="utf-8"))
+
+    assert "extra_type" in document["entity_types"]
+    assert "input" in document["entity_types"]
+    assert document["profiles"]["extra_profile"]["type"] == "extra_type"
+    assert "lock" in document["profiles"]
+    jsonschema.Draft202012Validator(catalog.load_catalog_schema()).validate(document)
+
+
+def test_invalid_profile_references_are_rejected(tmp_path):
+    """A profile that names an unknown type, command or event fails validation."""
+
+    profile_path = tmp_path / catalog.PROFILES_FILENAME
+    document = {
+        "schema_version": 1,
+        "profiles": {
+            "broken": {
+                "label": "Broken",
+                "type": "output",
+                "commands": {
+                    "nope": {"command": "missing"},
+                },
+                "events": {"ghost": "missing_event"},
+            },
+            "orphan": {
+                "label": "Orphan",
+                "type": "absent_type",
+                "commands": {},
+                "events": {},
+            },
+        },
+    }
+    profile_path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(contract.ContractError) as error:
+        catalog.load_profiles(profile_path, catalog.collect_entity_types())
+
+    message = str(error.value)
+    assert "unknown command 'missing'" in message
+    assert "unknown event 'missing_event'" in message
+    assert "unknown entity type 'absent_type'" in message
+
+
+def test_profile_failsafe_requires_a_failsafe_parameter(tmp_path):
+    """A profile cannot default a failsafe on a type without that parameter."""
+
+    profile_path = tmp_path / catalog.PROFILES_FILENAME
+    document = {
+        "schema_version": 1,
+        "profiles": {
+            "contact": {
+                "label": "Contact",
+                "type": "input",
+                "failsafe": "off",
+                "commands": {},
+                "events": {},
+            }
+        },
+    }
+    profile_path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(contract.ContractError) as error:
+        catalog.load_profiles(profile_path, catalog.collect_entity_types())
+
+    assert "has no failsafe parameter" in str(error.value)
 
 
 def test_validate_cli_rejects_a_broken_contract_tree(tmp_path, capsys):
@@ -1091,7 +1255,11 @@ def invalid_entity_type(
 def test_repository_entity_types_are_valid():
     """The shipped entity types validate and match ESCAPE_ROOM_POC §4.1."""
 
-    paths = sorted(ENTITIES_DIR.glob("*.yaml"))
+    paths = sorted(
+        path
+        for path in ENTITIES_DIR.glob("*.yaml")
+        if path.name != catalog.PROFILES_FILENAME
+    )
     assert {path.stem for path in paths} == {
         "input",
         "output",

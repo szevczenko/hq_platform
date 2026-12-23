@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import asyncapi
+import catalog
 import contract
 import entity_type
 
@@ -84,15 +85,25 @@ def main(argv: list[str] | None = None) -> int:
             errors.append(str(exc))
 
     entity_paths: list[Path] = []
+    profile_paths: list[Path] = []
     for directory in entity_dirs:
         for path in sorted(Path(directory).glob("*.yaml")):
-            if path not in entity_paths:
+            if path.name == catalog.PROFILES_FILENAME:
+                if path not in profile_paths:
+                    profile_paths.append(path)
+            elif path not in entity_paths:
                 entity_paths.append(path)
     if not entity_paths:
         errors.append(f"{entities_dir}: no entity type contract found")
+    loaded_types: dict[str, entity_type.EntityType] = {}
     for path in entity_paths:
         try:
-            entity_type.load_entity_type(path)
+            loaded_types.setdefault(path.stem, entity_type.load_entity_type(path))
+        except contract.ContractError as exc:
+            errors.append(str(exc))
+    for path in profile_paths:
+        try:
+            catalog.load_profiles(path, loaded_types)
         except contract.ContractError as exc:
             errors.append(str(exc))
 
@@ -104,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"ok: {len(device_paths)} device contract(s), "
         f"{len(entity_paths)} entity type(s), "
+        f"{len(profile_paths)} profile document(s), "
         f"{len(mqtt.topics) if mqtt is not None else 0} MQTT topic(s)"
     )
     return 0

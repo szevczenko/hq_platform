@@ -48,6 +48,7 @@ set(HQ_CODEGEN_SOURCES
   "${HQ_CODEGEN_TOOL_DIR}/entity_type.py"
   "${HQ_CODEGEN_TOOL_DIR}/asyncapi.py"
   "${HQ_CODEGEN_TOOL_DIR}/cheader.py"
+  "${HQ_CODEGEN_TOOL_DIR}/catalog.py"
 )
 
 # hq_codegen_require_python()

@@ -235,6 +235,8 @@ def load_entity_types(
     types: dict[str, Any] = {}
     for directory in _entity_type_dirs(entities_dirs, entities_dir):
         for path in sorted(Path(directory).glob("*.yaml")):
+            if path.name == "profiles.yaml":
+                continue
             declared = entity_type.load_entity_type(path)
             if declared.id not in types:
                 types[declared.id] = declared

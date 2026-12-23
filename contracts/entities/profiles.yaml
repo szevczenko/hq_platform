@@ -1,0 +1,57 @@
+# Presentation profiles (escape-room POC).
+#
+# A profile gives an entity type a function label and aliases for the
+# commands and events Node-RED shows to the operator. Adding a profile is
+# data: the firmware does not know whether an output drives a lock or a light.
+# Schema: contracts/catalog.schema.json.
+
+schema_version: 1
+
+profiles:
+  lock:
+    label: Lock
+    type: output
+    failsafe: "off"
+    commands:
+      lock:
+        command: set
+        params:
+          "on": true
+      unlock:
+        command: set
+        params:
+          "on": false
+    events: {}
+
+  light:
+    label: Light
+    type: output
+    failsafe: "off"
+    commands:
+      "on":
+        command: set
+        params:
+          "on": true
+      "off":
+        command: set
+        params:
+          "on": false
+      turn_on:
+        command: set
+        params:
+          "on": true
+      turn_off:
+        command: set
+        params:
+          "on": false
+      pulse:
+        command: pulse
+    events: {}
+
+  contact:
+    label: Contact
+    type: input
+    commands: {}
+    events:
+      opened: activated
+      closed: deactivated

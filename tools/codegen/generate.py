@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Sequence
 
 import asyncapi
+import catalog
 import cheader
 import contract
 
@@ -34,21 +35,30 @@ import contract
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="generate.py",
-        description="Generate C headers from the hq_platform contracts.",
+        description="Generate C headers and the Node-RED catalogue from the "
+        "hq_platform contracts.",
     )
     parser.add_argument(
         "devices",
         metavar="DEVICE.yaml",
-        nargs="+",
+        nargs="*",
         type=Path,
+        default=[],
         help="device contract to generate a header for",
     )
     parser.add_argument(
         "--out",
         metavar="DIR",
         type=Path,
-        required=True,
+        default=None,
         help="output directory for the generated headers (a build directory)",
+    )
+    parser.add_argument(
+        "--catalog",
+        metavar="FILE",
+        type=Path,
+        default=None,
+        help="write the Node-RED catalogue JSON to FILE",
     )
     parser.add_argument(
         "--asyncapi",
@@ -93,10 +103,23 @@ def _entity_search_dirs(device: Path, extra_dirs: Sequence[Path]) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if not args.devices and args.catalog is None:
+        print("error: give at least one DEVICE.yaml or --catalog FILE", file=sys.stderr)
+        return 2
+    if args.devices and args.out is None:
+        print("error: --out DIR is required to generate device headers", file=sys.stderr)
+        return 2
+
     mqtt_path = args.asyncapi if args.asyncapi is not None else contract.MQTT_CONTRACT_PATH
+    catalog_dirs: list[Path] = list(args.entities_dirs)
+    for path in args.devices:
+        if path.parent.name == "devices":
+            tree_dir = contract.entities_dir_of(path.parent)
+            if tree_dir.is_dir() and tree_dir not in catalog_dirs:
+                catalog_dirs.append(tree_dir)
 
     try:
-        mqtt = asyncapi.load_mqtt_contract(mqtt_path)
+        mqtt = asyncapi.load_mqtt_contract(mqtt_path) if args.devices else None
         devices = [
             (
                 path,
@@ -106,24 +129,34 @@ def main(argv: list[str] | None = None) -> int:
             )
             for path in args.devices
         ]
+        catalog_document = (
+            catalog.build_catalog(catalog_dirs) if args.catalog is not None else None
+        )
     except contract.ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    out_dir: Path = args.out
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    written = []
-    topics_path = out_dir / cheader.topics_header_name()
-    topics_path.write_text(cheader.render_topics_header(mqtt, mqtt_path), encoding="utf-8")
-    written.append(topics_path)
-
-    for path, device in devices:
-        header_path = out_dir / cheader.device_header_name(device)
-        header_path.write_text(
-            cheader.render_device_header(device, mqtt, path, mqtt_path), encoding="utf-8"
+    written: list[Path] = []
+    if args.devices:
+        out_dir: Path = args.out
+        out_dir.mkdir(parents=True, exist_ok=True)
+        topics_path = out_dir / cheader.topics_header_name()
+        topics_path.write_text(
+            cheader.render_topics_header(mqtt, mqtt_path), encoding="utf-8"
         )
-        written.append(header_path)
+        written.append(topics_path)
+        for path, device in devices:
+            header_path = out_dir / cheader.device_header_name(device)
+            header_path.write_text(
+                cheader.render_device_header(device, mqtt, path, mqtt_path),
+                encoding="utf-8",
+            )
+            written.append(header_path)
+
+    if args.catalog is not None:
+        written.append(
+            catalog.write_catalog_document(args.catalog, catalog_document)
+        )
 
     for path in written:
         print(path)
