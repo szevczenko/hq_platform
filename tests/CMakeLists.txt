@@ -564,6 +564,7 @@ if(NOT ESP_PLATFORM)
 
   target_include_directories(mqtt_functional_tests
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}

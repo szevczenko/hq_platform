@@ -41,6 +41,21 @@ struct hq_mqtt_backend_session {
 static hq_mqtt_backend_event_cb_t backend_event_cb;
 static void *backend_event_user;
 
+/* Test seam (functional tests only, never armed in production): lets a test
+ * hold SUBACK/UNSUBACK deliveries so it can prove that a blocking operation
+ * completes only on its own acknowledgement.  The gate runs on the poll
+ * thread and must not block. */
+#define BACKEND_HELD_ACKS_MAX 8
+
+typedef struct {
+	hq_mqtt_backend_event_t event;
+	bool used;
+} backend_held_ack_t;
+
+static hq_mqtt_backend_ack_gate_t backend_ack_gate;
+static hq_mqtt_backend_ack_gate_t backend_wakeup_gate;
+static backend_held_ack_t backend_held_acks[BACKEND_HELD_ACKS_MAX];
+
 /* Control (wakeup) connection ---------------------------------------------- */
 
 static struct mg_connection *control_nc;
@@ -62,6 +77,29 @@ static void backend_emit_simple(hq_mqtt_backend_event_type_t type,
 	event.type = type;
 	event.session = session;
 	backend_emit(&event);
+}
+
+/* Test seam: stash a gated event for a later
+ * hq_mqtt_backend_test_release_held_acks() call.  A full stash cannot delay
+ * delivery, so it emits immediately. */
+static void backend_hold_ack(const hq_mqtt_backend_event_t *event)
+{
+	for (int i = 0; i < BACKEND_HELD_ACKS_MAX; i++) {
+		if (!backend_held_acks[i].used) {
+			backend_held_acks[i].event = *event;
+			backend_held_acks[i].used = true;
+			return;
+		}
+	}
+	backend_emit(event);
+}
+
+static void backend_deliver_ack(const hq_mqtt_backend_event_t *event)
+{
+	if (backend_ack_gate != NULL && backend_ack_gate(event))
+		backend_hold_ack(event);
+	else
+		backend_emit(event);
 }
 
 /* TLS ---------------------------------------------------------------------- */
@@ -109,13 +147,25 @@ static void backend_handle_command_event(hq_mqtt_backend_session_t *session,
 		backend_emit(&event);
 		break;
 	case MQTT_CMD_SUBACK:
-		backend_emit_simple(HQ_MQTT_BACKEND_EVENT_SUBACK, session);
+		memset(&event, 0, sizeof(event));
+		event.type = HQ_MQTT_BACKEND_EVENT_SUBACK;
+		event.session = session;
+		event.packet_id = mm->id;
+		backend_deliver_ack(&event);
 		break;
 	case MQTT_CMD_UNSUBACK:
-		backend_emit_simple(HQ_MQTT_BACKEND_EVENT_UNSUBACK, session);
+		memset(&event, 0, sizeof(event));
+		event.type = HQ_MQTT_BACKEND_EVENT_UNSUBACK;
+		event.session = session;
+		event.packet_id = mm->id;
+		backend_deliver_ack(&event);
 		break;
 	case MQTT_CMD_PUBACK:
-		backend_emit_simple(HQ_MQTT_BACKEND_EVENT_PUBACK, session);
+		memset(&event, 0, sizeof(event));
+		event.type = HQ_MQTT_BACKEND_EVENT_PUBACK;
+		event.session = session;
+		event.packet_id = mm->id;
+		backend_emit(&event);
 		break;
 	default:
 		break;
@@ -200,8 +250,17 @@ static void backend_control_ev_handler(struct mg_connection *nc, int ev,
 				       void *ev_data)
 {
 	(void)ev_data;
-	if (ev == MG_EV_WAKEUP)
-		backend_emit_simple(HQ_MQTT_BACKEND_EVENT_WAKEUP, NULL);
+	if (ev == MG_EV_WAKEUP) {
+		hq_mqtt_backend_event_t event;
+
+		memset(&event, 0, sizeof(event));
+		event.type = HQ_MQTT_BACKEND_EVENT_WAKEUP;
+		if (backend_wakeup_gate != NULL &&
+		    backend_wakeup_gate(&event))
+			backend_hold_ack(&event);
+		else
+			backend_emit(&event);
+	}
 }
 
 /* Runs on the poll thread: creating the control connection from here keeps
@@ -374,11 +433,44 @@ bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
 	return true;
 }
 
+/* Mongoose assigns the packet ID internally from the manager counter while
+ * building the packet, so the ID it just used is the counter snapshot after
+ * the call. */
+static uint16_t backend_current_mqtt_id(
+	const hq_mqtt_backend_session_t *session)
+{
+	if (session == NULL || session->nc == NULL ||
+	    session->nc->mgr == NULL)
+		return 0;
+	return session->nc->mgr->mqtt_id;
+}
+
+/* mg_mqtt_sub()/mg_mqtt_unsub() have no failure return: an out-of-memory
+ * abort is reported by flagging the connection for close (mg_error()), and
+ * the packet ID stays unallocated when the fixed header could not be built.
+ * A packet was only handed to the transport when the connection survived the
+ * call without being flagged. */
+static bool backend_packet_accepted(const hq_mqtt_backend_session_t *session,
+				    uint16_t before, uint16_t after,
+				    uint16_t *packet_id)
+{
+	if (session->nc->is_closing)
+		return false;
+	if (packet_id != NULL && after != before)
+		*packet_id = after;
+	return after != before;
+}
+
 bool hq_mqtt_backend_subscribe(hq_mqtt_backend_session_t *session,
-			       const char *topic, int qos)
+			       const char *topic, int qos,
+			       uint16_t *packet_id)
 {
 	struct mg_mqtt_opts opts;
+	uint16_t before;
+	uint16_t after;
 
+	if (packet_id != NULL)
+		*packet_id = 0;
 	if (session == NULL || session->nc == NULL || topic == NULL)
 		return false;
 
@@ -386,23 +478,31 @@ bool hq_mqtt_backend_subscribe(hq_mqtt_backend_session_t *session,
 	opts.topic = mg_str(topic);
 	opts.qos = (uint8_t)qos;
 
+	before = backend_current_mqtt_id(session);
 	mg_mqtt_sub(session->nc, &opts);
-	return true;
+	after = backend_current_mqtt_id(session);
+	return backend_packet_accepted(session, before, after, packet_id);
 }
 
 bool hq_mqtt_backend_unsubscribe(hq_mqtt_backend_session_t *session,
-				 const char *topic)
+				 const char *topic, uint16_t *packet_id)
 {
 	struct mg_mqtt_opts opts;
+	uint16_t before;
+	uint16_t after;
 
+	if (packet_id != NULL)
+		*packet_id = 0;
 	if (session == NULL || session->nc == NULL || topic == NULL)
 		return false;
 
 	memset(&opts, 0, sizeof(opts));
 	opts.topic = mg_str(topic);
 
+	before = backend_current_mqtt_id(session);
 	mg_mqtt_unsub(session->nc, &opts);
-	return true;
+	after = backend_current_mqtt_id(session);
+	return backend_packet_accepted(session, before, after, packet_id);
 }
 
 bool hq_mqtt_backend_ping(hq_mqtt_backend_session_t *session)
@@ -412,4 +512,29 @@ bool hq_mqtt_backend_ping(hq_mqtt_backend_session_t *session)
 
 	mg_mqtt_ping(session->nc);
 	return true;
+}
+
+/* Test seam (see the comment at backend_ack_gate). */
+
+void hq_mqtt_backend_test_install_ack_gate(hq_mqtt_backend_ack_gate_t gate)
+{
+	backend_ack_gate = gate;
+}
+
+void hq_mqtt_backend_test_install_wakeup_gate(
+	hq_mqtt_backend_ack_gate_t gate)
+{
+	backend_wakeup_gate = gate;
+}
+
+void hq_mqtt_backend_test_release_held_acks(void)
+{
+	backend_held_ack_t held[BACKEND_HELD_ACKS_MAX];
+
+	memcpy(held, backend_held_acks, sizeof(held));
+	memset(backend_held_acks, 0, sizeof(backend_held_acks));
+	for (int i = 0; i < BACKEND_HELD_ACKS_MAX; i++) {
+		if (held[i].used)
+			backend_emit(&held[i].event);
+	}
 }

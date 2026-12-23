@@ -63,6 +63,8 @@ typedef struct {
 	hq_mqtt_backend_event_type_t type;
 	hq_mqtt_backend_session_t *session;
 	uint8_t connack_code;
+	/** Packet ID of the acknowledged packet (SUBACK/UNSUBACK/PUBACK). */
+	uint16_t packet_id;
 	const char *topic;
 	size_t topic_len;
 	const char *payload;
@@ -160,10 +162,18 @@ void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session);
 bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
 			     const char *topic, const char *message, int qos,
 			     bool retain);
+/**
+ * @brief Send a SUBSCRIBE for `topic`.
+ *
+ * On success `packet_id` (when non-NULL) receives the packet ID that the
+ * matching SUBACK will carry, so the caller can correlate acknowledgements.
+ */
 bool hq_mqtt_backend_subscribe(hq_mqtt_backend_session_t *session,
-			       const char *topic, int qos);
+			       const char *topic, int qos,
+			       uint16_t *packet_id);
+/** Like subscribe: reports the UNSUBSCRIBE packet ID for UNSUBACK matching. */
 bool hq_mqtt_backend_unsubscribe(hq_mqtt_backend_session_t *session,
-				 const char *topic);
+				 const char *topic, uint16_t *packet_id);
 bool hq_mqtt_backend_ping(hq_mqtt_backend_session_t *session);
 
 /**
@@ -172,5 +182,47 @@ bool hq_mqtt_backend_ping(hq_mqtt_backend_session_t *session);
  * Safe to call from any thread and when the backend service is stopped.
  */
 void hq_mqtt_backend_wakeup(void);
+
+/* ------------------------------------------------------------------------- */
+/* Test seam (functional tests only, never armed in production)               */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Gate SUBACK/UNSUBACK deliveries.
+ *
+ * The functional tests use this to control acknowledgement ordering and prove
+ * that a blocking operation only completes on its own ACK.  The gate runs on
+ * the poll thread and must not block.
+ *
+ * @param event The SUBACK/UNSUBACK event about to be delivered.
+ * @return true to hold the event until hq_mqtt_backend_test_release_held_acks()
+ *         runs, false to deliver it immediately.
+ */
+typedef bool (*hq_mqtt_backend_ack_gate_t)(const hq_mqtt_backend_event_t *event);
+
+/** Install (or with NULL remove) the ACK gate. */
+void hq_mqtt_backend_test_install_ack_gate(hq_mqtt_backend_ack_gate_t gate);
+
+/**
+ * @brief Gate WAKEUP deliveries.
+ *
+ * Lets a test keep the poll thread from draining the command queue, so it can
+ * observe the ordering between a queued command and a registration recorded
+ * before that command is dispatched.  The gate runs on the poll thread and
+ * must not block.
+ *
+ * @param event The WAKEUP event about to be delivered.
+ * @return true to hold the event until hq_mqtt_backend_test_release_held_acks()
+ *         runs, false to deliver it immediately.
+ */
+void hq_mqtt_backend_test_install_wakeup_gate(
+	hq_mqtt_backend_ack_gate_t gate);
+
+/**
+ * @brief Deliver the events held by the installed gates.
+ *
+ * Must run on the poll thread (e.g. via MongooseProcess_Invoke()).
+ */
+void hq_mqtt_backend_test_release_held_acks(void);
 
 #endif /* HQ_MQTT_BACKEND_H */

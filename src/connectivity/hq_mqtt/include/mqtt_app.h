@@ -142,6 +142,41 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms);
 
 /**
+ * @brief Register a subscription that survives reconnects.
+ *
+ * Unlike mqtt_app_subscribe(), this call never waits for a SUBACK: it
+ * registers the subscription in owned module state and returns immediately.
+ * The transport sends the SUBSCRIBE immediately when a session is already
+ * connected, otherwise on the next connection; every (re)connect re-sends all
+ * registered persistent subscriptions.
+ *
+ * It is safe to call from any context, including before mqtt_app_init() and
+ * from a connect callback (where the blocking mqtt_app_subscribe() would
+ * deadlock on the transport poll thread).  Registration is idempotent: the
+ * same topic updates the callback and QoS in place and re-sends the SUBSCRIBE
+ * when a session is already connected, so a QoS change takes effect without a
+ * reconnect.
+ *
+ * The registration is consumer ownership state (like the will), so it is not
+ * discarded by mqtt_app_deinit(); the consumer that no longer wants it calls
+ * mqtt_app_unsubscribe_persistent().
+ *
+ * Returns false on invalid arguments (NULL/empty topic, NULL callback, topic
+ * longer than the platform bound) or when no subscription slot is free.
+ */
+bool mqtt_app_subscribe_persistent(const char *topic, int qos,
+				   mqtt_message_callback_t callback);
+
+/**
+ * @brief Remove a persistent subscription.
+ *
+ * Non-blocking: removes the registration so it is not re-sent on later
+ * connects, and sends an UNSUBSCRIBE if a session is connected.  Returns
+ * false when the topic is not registered as a persistent subscription.
+ */
+bool mqtt_app_unsubscribe_persistent(const char *topic);
+
+/**
  * @brief Register the product/client MQTT lifecycle callbacks.
  *
  * These callbacks are owned by the MQTT consumer (for example ThingsBoard)

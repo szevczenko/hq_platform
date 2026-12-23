@@ -256,9 +256,9 @@ EOF
             skip "TLS broker did not stay up; mqtt_functional_tests not run"
         else
             log="$BUILD_DIR/mqtt.functional.log"
-            (cd "$PROJECT_DIR" && timeout 90 "$FUNC_BIN") > "$log" 2>&1
+            (cd "$PROJECT_DIR" && timeout 120 "$FUNC_BIN") > "$log" 2>&1
             rc=$?
-            validate_unity_result "mqtt_functional_tests" "$FUNC_BIN" "$rc" "$log" 2
+            validate_unity_result "mqtt_functional_tests" "$FUNC_BIN" "$rc" "$log" 10
         fi
         docker rm -f "$FUNC_BROKER" >/dev/null 2>&1
     fi
