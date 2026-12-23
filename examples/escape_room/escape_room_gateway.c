@@ -15,7 +15,6 @@
  */
 
 #include <signal.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,9 +48,7 @@ static bool mqtt_publish(const char *topic, const char *payload, int qos,
 			 bool retain, void *user)
 {
 	(void)user;
-	/* mqtt_app_post_data() has no retain flag; see the README findings. */
-	(void)retain;
-	return mqtt_app_post_data(topic, payload, qos);
+	return mqtt_app_publish(topic, payload, qos, retain);
 }
 
 static void on_mqtt_message(const char *topic, const char *message,
@@ -60,52 +57,14 @@ static void on_mqtt_message(const char *topic, const char *message,
 	(void)er_gateway_on_mqtt_message(&s_gateway, topic, message, message_len);
 }
 
-/*
- * mqtt_app_subscribe() blocks until the SUBACK arrives, and the connect
- * callback runs on the MQTT task that delivers it: subscribing from there
- * times out. The callbacks only flag the change; the main loop subscribes.
- */
-static atomic_bool s_need_subscribe;
-
-static void on_mqtt_connected(void)
-{
-	atomic_store(&s_need_subscribe, true);
-}
-
-static void on_mqtt_disconnected(mqtt_disconnect_reason_t reason)
-{
-	(void)reason;
-	atomic_store(&s_need_subscribe, false);
-}
-
-static void subscribe_if_needed(void)
-{
-	char filter[ER_GATEWAY_TOPIC_MAX];
-
-	if (!atomic_load(&s_need_subscribe) || !mqtt_app_is_connected()) {
-		return;
-	}
-	atomic_store(&s_need_subscribe, false);
-	er_gateway_command_filter(&s_gateway, filter, sizeof(filter));
-	if (!mqtt_app_subscribe(filter, 1, on_mqtt_message, 2000)) {
-		atomic_store(&s_need_subscribe, true);
-		return;
-	}
-	er_gateway_gm_heartbeat_filter(&s_gateway, filter, sizeof(filter));
-	if (!mqtt_app_subscribe(filter, 0, on_mqtt_message, 2000)) {
-		atomic_store(&s_need_subscribe, true);
-		return;
-	}
-	printf("[er-gateway] MQTT connected, subscribed\n");
-	fflush(stdout);
-}
-
 int main(void)
 {
 	static hq_can_t can;
 	const char *iface = env_or("ER_CAN_IFACE", "vcan0");
 	hq_can_config_t can_config;
 	er_gateway_config_t config = { 0 };
+	char command_filter[ER_GATEWAY_TOPIC_MAX];
+	char heartbeat_filter[ER_GATEWAY_TOPIC_MAX];
 	unsigned run_seconds = (unsigned)strtoul(env_or("ER_RUN_SECONDS", "0"),
 						 NULL, 10);
 	uint32_t start = osal_task_get_time_ms();
@@ -145,17 +104,31 @@ int main(void)
 	(void)mqtt_config_set_string(config.device_id,
 				     MQTT_CONFIG_VALUE_CLIENT_ID);
 	(void)mqtt_config_set_bool(false, MQTT_CONFIG_VALUE_SSL);
-	mqtt_app_set_connect_callback(on_mqtt_connected);
-	mqtt_app_set_disconnect_callback(on_mqtt_disconnected);
 	MongooseProcess_Init();
 	mqtt_app_init();
+	er_gateway_command_filter(&s_gateway, command_filter,
+				  sizeof(command_filter));
+	er_gateway_gm_heartbeat_filter(&s_gateway, heartbeat_filter,
+				       sizeof(heartbeat_filter));
+	if (!mqtt_app_subscribe_persistent(command_filter, 1,
+					   on_mqtt_message) ||
+	    !mqtt_app_subscribe_persistent(heartbeat_filter, 0,
+					   on_mqtt_message)) {
+		fprintf(stderr, "[er-gateway] MQTT subscribe failed\n");
+		(void)mqtt_app_unsubscribe_persistent(command_filter);
+	(void)mqtt_app_unsubscribe_persistent(heartbeat_filter);
+	mqtt_app_deinit();
+		MongooseProcess_Deinit();
+		er_gateway_deinit(&s_gateway);
+		(void)hq_can_deinit(&can);
+		return 1;
+	}
 	printf("[er-gateway] %s/%s/%s on %s, game master: %s\n", config.site_id,
 	       config.room_id, config.device_id, iface,
 	       config.gm_timeout_ms == 0 ? "this gateway" : "MQTT");
 	fflush(stdout);
 
 	while (!s_stop) {
-		subscribe_if_needed();
 		er_gateway_step(&s_gateway);
 		if (run_seconds != 0 &&
 		    osal_task_get_time_ms() - start >= run_seconds * 1000u) {
@@ -164,6 +137,8 @@ int main(void)
 		(void)osal_task_delay_ms(LOOP_PERIOD_MS);
 	}
 
+	(void)mqtt_app_unsubscribe_persistent(command_filter);
+	(void)mqtt_app_unsubscribe_persistent(heartbeat_filter);
 	mqtt_app_deinit();
 	MongooseProcess_Deinit();
 	er_gateway_deinit(&s_gateway);

@@ -100,17 +100,19 @@ node, the gateway published the state and the `solved` event.
 
 ## Findings
 
-Places where the example works around the platform, as input for ARCH-22 and
-ARCH-30. No platform component was changed.
+Places where the example worked around the platform, as input for ARCH-22 and
+ARCH-30. No platform component was changed for the example itself; findings 1
+and 2 were fixed in the platform afterwards.
 
-1. **`mqtt_app_post_data()` has no retain flag.** The contract wants the puzzle
-   state retained; the gateway passes `retain` to its publish function and the
-   hq_mqtt adapter drops it. A late subscriber sees no state until the next
-   change.
-2. **`mqtt_app_subscribe()` blocks and cannot be called from the connect
-   callback** (it runs on the task that delivers the SUBACK: timeout, and the
-   subscription is dropped). The product has to flag the connect and subscribe
-   from its own loop.
+1. **Resolved: `mqtt_app_post_data()` had no retain flag.** The contract wants
+   the puzzle state retained; the hq_mqtt adapter used to drop it, so a late
+   subscriber saw no state until the next change. `mqtt_app_publish()` now
+   takes the retain flag and the gateway publishes through it.
+2. **Resolved: `mqtt_app_subscribe()` blocked and could not be called from the
+   connect callback** (it runs on the task that delivers the SUBACK: timeout,
+   and the subscription is dropped). The gateway now registers its filters once
+   with `mqtt_app_subscribe_persistent()`, which never waits for a SUBACK and
+   restores the subscriptions on every connect.
 3. **No MQTT without `HQ_NET` + `HQ_WIFI`.** The gateway has no use for Wi-Fi
    on POSIX (the network is the host's), yet the profile has to enable it, and
    the product must call `MongooseProcess_Init()` itself. A gateway on
