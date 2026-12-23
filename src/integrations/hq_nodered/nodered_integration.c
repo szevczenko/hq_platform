@@ -62,9 +62,14 @@
  * command_id a valid envelope can carry is kept, whatever its length: the
  * envelope bounds it only by the size of the message it arrived in.
  *
- * Events, the game-controller heartbeat and child devices belong to the
- * following work packages of this component: the calls that need them answer
- * #HQ_INTEGRATION_ERR_UNSUPPORTED.
+ * The game-controller heartbeat is consumed when the configuration names a
+ * `room_id`: the integration subscribes to
+ * `hq/v1/<site_id>/<room_id>/gm/heartbeat`, validates the payload, takes its
+ * `ts` as the wall clock and delivers it to the registered
+ * hq_integration_heartbeat_fn_t.
+ *
+ * Events and child devices belong to the following work packages of this
+ * component: the calls that need them answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
  *
  * The transport is plaintext `mqtt://`: TLS and per-device certificates are
  * outside the POC (docs/ESCAPE_ROOM_POC.md §1.3), so a TLS endpoint is rejected
@@ -95,6 +100,9 @@
 
 /** QoS of the command subscription and of the command result publications. */
 #define NODERED_COMMAND_QOS 1
+
+/** QoS of the game-controller heartbeat subscription (game_heartbeat: 0). */
+#define NODERED_HEARTBEAT_QOS 0
 
 #ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
 #define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
@@ -226,6 +234,7 @@ typedef struct nodered_integration_state {
 	char fw_version[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	/** `entities` array of the meta payload, as the application passed it. */
 	char meta_entities_json[NODERED_META_ENTITIES_MAX_BYTES];
+	char room_id[HQ_INTEGRATION_SITE_MAX_LEN + 1u];
 	char meta_topic[NODERED_TOPIC_MAX_LEN];
 	char availability_topic[NODERED_TOPIC_MAX_LEN];
 	char state_topic[NODERED_TOPIC_MAX_LEN];
@@ -235,6 +244,12 @@ typedef struct nodered_integration_state {
 	bool command_subscribed;
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
+	/** Topic of the game-controller heartbeat, empty without room_id. */
+	char heartbeat_topic[NODERED_TOPIC_MAX_LEN];
+	/** Was the persistent heartbeat subscription registered? */
+	bool heartbeat_subscribed;
+	hq_integration_heartbeat_fn_t heartbeat_handler;
+	void *heartbeat_user_data;
 	/**
 	 * The state document of the last publish_state(), published again on
 	 * every connect so a consumer that missed it rebuilds its view.
@@ -317,6 +332,7 @@ static uint32_t (*s_uptime_source)(void) = osal_task_get_time_ms;
  */
 static char s_command_payload[NODERED_COMMAND_PAYLOAD_MAX_BYTES];
 static char s_command_corr_id[NODERED_CORR_ID_MAX_LEN + 1u];
+static char s_heartbeat_payload[NODERED_COMMAND_PAYLOAD_MAX_BYTES];
 
 /* ------------------------------------------------------------------------- */
 /* Helpers                                                                   */
@@ -522,6 +538,18 @@ static bool build_topics(void)
 	if (written < 0 ||
 	    (size_t)written >= sizeof(s_integration.command_filter)) {
 		return false;
+	}
+
+	if (s_integration.room_id[0] != '\0') {
+		written = snprintf(s_integration.heartbeat_topic,
+				   sizeof(s_integration.heartbeat_topic),
+				   "hq/v1/%s/%s/gm/heartbeat",
+				   s_integration.site_id,
+				   s_integration.room_id);
+		if (written < 0 ||
+		    (size_t)written >= sizeof(s_integration.heartbeat_topic)) {
+			return false;
+		}
 	}
 
 	return true;
@@ -1277,6 +1305,14 @@ static void nodered_integration_on_message(const char *topic,
 	}
 
 	s_command_corr_id[0] = '\0';
+	/* See the heartbeat callback: an embedded NUL would make the JSON parser
+	 * validate the prefix of the payload and drop the rest. */
+	if (message != NULL && memchr(message, '\0', message_len) != NULL) {
+		publish_command_result(name, s_command_corr_id, false,
+				       "malformed", "malformed command envelope",
+				       NULL);
+		return;
+	}
 	if (!copy_command_payload(message, message_len, s_command_payload,
 				  sizeof(s_command_payload))) {
 		publish_command_result(name, s_command_corr_id, false,
@@ -1382,6 +1418,147 @@ static void nodered_integration_on_message(const char *topic,
 	cJSON_Delete(root);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Controller heartbeat                                                      */
+/* ------------------------------------------------------------------------- */
+
+static bool heartbeat_member_is_known(const char *name)
+{
+	return strcmp(name, "v") == 0 || strcmp(name, "ts") == 0 ||
+	       strcmp(name, "seq") == 0 || strcmp(name, "gm_id") == 0;
+}
+
+/**
+ * Validate a heartbeat_payload document of the contract.
+ *
+ * `v` is the schema version, `ts` the controller wall clock and `seq` its
+ * sequence number; `gm_id` is the optional controller identifier. An invalid
+ * heartbeat is ignored: it must not move the wall clock or reach the handler.
+ */
+static bool parse_heartbeat_payload(const char *payload, uint64_t *ts_out,
+				    uint32_t *seq_out)
+{
+	const cJSON *v;
+	const cJSON *ts;
+	const cJSON *seq;
+	const cJSON *gm_id;
+	const cJSON *member;
+	cJSON *root;
+
+	root = cJSON_ParseWithOpts(payload, NULL, true);
+	if (root == NULL || !cJSON_IsObject(root)) {
+		cJSON_Delete(root);
+		return false;
+	}
+
+	v = cJSON_GetObjectItemCaseSensitive(root, "v");
+	if (!number_is_integer(v) || v->valuedouble != 1.0) {
+		cJSON_Delete(root);
+		return false;
+	}
+
+	ts = cJSON_GetObjectItemCaseSensitive(root, "ts");
+	if (!number_is_integer(ts) || ts->valuedouble < 0.0) {
+		cJSON_Delete(root);
+		return false;
+	}
+
+	seq = cJSON_GetObjectItemCaseSensitive(root, "seq");
+	if (!number_is_integer(seq) || seq->valuedouble < 0.0 ||
+	    seq->valuedouble > 4294967295.0) {
+		cJSON_Delete(root);
+		return false;
+	}
+
+	gm_id = cJSON_GetObjectItemCaseSensitive(root, "gm_id");
+	if (gm_id != NULL &&
+	    (!cJSON_IsString(gm_id) || gm_id->valuestring == NULL)) {
+		cJSON_Delete(root);
+		return false;
+	}
+
+	for (member = root->child; member != NULL; member = member->next) {
+		if (member->string == NULL ||
+		    !heartbeat_member_is_known(member->string)) {
+			cJSON_Delete(root);
+			return false;
+		}
+	}
+
+	if (ts_out != NULL) {
+		*ts_out = (uint64_t)ts->valuedouble;
+	}
+	if (seq_out != NULL) {
+		*seq_out = (uint32_t)seq->valuedouble;
+	}
+	cJSON_Delete(root);
+	return true;
+}
+
+static void
+nodered_integration_on_heartbeat_message(const char *topic,
+					 const char *message,
+					 size_t message_len)
+{
+	uint64_t ts_ms = 0;
+	uint32_t seq = 0;
+
+	if (topic == NULL || s_integration.heartbeat_topic[0] == '\0' ||
+	    strcmp(topic, s_integration.heartbeat_topic) != 0) {
+		return;
+	}
+	/* The JSON parser works on a NUL-terminated string: a payload with an
+	 * embedded NUL would be validated on its prefix and its tail silently
+	 * dropped, so such a payload is malformed as a whole. */
+	if (message != NULL && memchr(message, '\0', message_len) != NULL) {
+		osal_log_warning("[nodered] malformed controller heartbeat");
+		return;
+	}
+	if (!copy_command_payload(message, message_len, s_heartbeat_payload,
+				  sizeof(s_heartbeat_payload))) {
+		osal_log_warning("[nodered] heartbeat payload too large");
+		return;
+	}
+	if (!parse_heartbeat_payload(s_heartbeat_payload, &ts_ms, &seq)) {
+		osal_log_warning("[nodered] malformed controller heartbeat");
+		return;
+	}
+
+	nodered_integration_note_controller_heartbeat(ts_ms);
+	if (s_integration.heartbeat_handler != NULL) {
+		s_integration.heartbeat_handler(
+			ts_ms, seq, s_integration.heartbeat_user_data);
+	}
+}
+
+static bool ensure_heartbeat_subscription(void)
+{
+	if (s_integration.heartbeat_subscribed) {
+		return true;
+	}
+	if (s_integration.heartbeat_topic[0] == '\0') {
+		return false;
+	}
+	if (!mqtt_app_subscribe_persistent(
+		    s_integration.heartbeat_topic, NODERED_HEARTBEAT_QOS,
+		    nodered_integration_on_heartbeat_message)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		osal_log_warning("[nodered] heartbeat subscription failed");
+		return false;
+	}
+	s_integration.heartbeat_subscribed = true;
+	return true;
+}
+
+static void drop_heartbeat_subscription(void)
+{
+	if (!s_integration.heartbeat_subscribed) {
+		return;
+	}
+	(void)mqtt_app_unsubscribe_persistent(s_integration.heartbeat_topic);
+	s_integration.heartbeat_subscribed = false;
+}
+
 static bool ensure_command_subscription(void)
 {
 	if (s_integration.command_subscribed) {
@@ -1453,6 +1630,10 @@ static void nodered_integration_on_connect(void)
 	if (s_integration.command_handler != NULL &&
 	    !s_integration.command_subscribed) {
 		(void)ensure_command_subscription();
+	}
+	if (s_integration.room_id[0] != '\0' &&
+	    !s_integration.heartbeat_subscribed) {
+		(void)ensure_heartbeat_subscription();
 	}
 }
 
@@ -1532,6 +1713,12 @@ hq_integration_init(const hq_integration_config_t *config)
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
+	if (!is_blank(config->room_id) && !topic_id_is_valid(config->room_id)) {
+		osal_log_error("[nodered] unusable room id '%s'",
+			       config->room_id);
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
 	if (!meta_entities_are_valid(config->meta_entities_json)) {
 		osal_log_error("[nodered] meta entities are not a JSON array");
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
@@ -1553,6 +1740,8 @@ hq_integration_init(const hq_integration_config_t *config)
 			 sizeof(s_integration.device_name), device_name) ||
 	    !copy_string(s_integration.site_id, sizeof(s_integration.site_id),
 			 site_id) ||
+	    !copy_string(s_integration.room_id, sizeof(s_integration.room_id),
+			 config->room_id) ||
 	    !copy_string(s_integration.device_type,
 			 sizeof(s_integration.device_type),
 			 config->device_type) ||
@@ -1613,6 +1802,16 @@ hq_integration_init(const hq_integration_config_t *config)
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
+	if (s_integration.room_id[0] != '\0' &&
+	    !ensure_heartbeat_subscription()) {
+		mqtt_app_set_connect_callback(NULL);
+		mqtt_app_set_disconnect_callback(NULL);
+		mqtt_app_set_connect_failure_callback(NULL);
+		(void)mqtt_app_set_will(NULL);
+		reset_state();
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
 	/* The transport may report the connection synchronously (a mock or an
 	 * already open session), so the state is initialized before the start. */
 	s_integration.initialized = true;
@@ -1639,10 +1838,12 @@ void hq_integration_deinit(void)
 		if (s_integration.connected) {
 			(void)osal_task_delay_ms(NODERED_OFFLINE_FLUSH_MS);
 		}
-		/* The persistent subscription is consumer-owned state that survives
-		 * mqtt_app_deinit() as well: it is removed before the session ends
-		 * so a later session never inherits the command filter. */
+		/* The persistent subscriptions are consumer-owned state that
+		 * survives mqtt_app_deinit() as well: they are removed before the
+		 * session ends so a later session never inherits the command
+		 * filter or the room heartbeat topic. */
 		drop_command_subscription();
+		drop_heartbeat_subscription();
 		/* The will is consumer-owned state that survives mqtt_app_deinit(),
 		 * so it is cleared here: a later session must not inherit this
 		 * availability topic, which would report a foreign device offline. */
@@ -1730,10 +1931,26 @@ hq_integration_result_t
 hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 				       void *user_data)
 {
-	(void)handler;
-	(void)user_data;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (handler == NULL) {
+		s_integration.heartbeat_handler = NULL;
+		s_integration.heartbeat_user_data = NULL;
+		s_integration.last_error = 0;
+		return HQ_INTEGRATION_OK;
+	}
+
+	s_integration.heartbeat_handler = handler;
+	s_integration.heartbeat_user_data = user_data;
+	if (s_integration.room_id[0] != '\0' &&
+	    !ensure_heartbeat_subscription()) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t

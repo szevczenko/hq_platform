@@ -61,6 +61,10 @@
 #define NODERED_COMMAND_RESULT_TOPIC(name) \
 	NODERED_COMMAND_TOPIC(name) "/res"
 
+#define NODERED_ROOM_ID "room1"
+#define NODERED_HEARTBEAT_TOPIC \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_ROOM_ID "/gm/heartbeat"
+
 #define NODERED_DEVICE_TYPE "er_multi_io"
 #define NODERED_CONTRACT_REV "3f9c1a02"
 #define NODERED_FW_VERSION "0.4.0"
@@ -1237,6 +1241,35 @@ static void test_malformed_command_envelopes_are_rejected(void)
 	TEST_ASSERT_EQUAL_INT(0, status_snapshot().received_commands);
 }
 
+/* The envelope is only valid on its full, explicit length: a command followed
+ * by an embedded NUL and arbitrary bytes is rejected, not executed. */
+static void test_command_with_an_embedded_nul_is_rejected(void)
+{
+	static const char k_binary_payload[] =
+		"{\"v\":1,\"ts\":123,\"command_id\":\"c-nul\","
+		"\"corr_id\":\"r-nul\",\"expires_at\":9999999999,"
+		"\"params\":{}}\0 trailing";
+	char topic[160];
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	(void)snprintf(topic, sizeof(topic),
+		       "hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID
+		       "/cmd/out1.set");
+	base = mock_publish_count;
+	mqtt_app_mock_deliver_message(topic, k_binary_payload,
+				      sizeof(k_binary_payload) - 1u);
+
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "", false, "malformed");
+}
+
 static void test_command_echoes_a_long_corr_id_completely(void)
 {
 	char corr_id[401];
@@ -1935,15 +1968,187 @@ static void test_documents_carry_the_uptime_until_a_heartbeat_arrives(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* calls of the following work packages                                      */
+/* Controller heartbeat                                                      */
 /* ------------------------------------------------------------------------- */
 
-static void record_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
+typedef struct heartbeat_observer {
+	int calls;
+	uint64_t ts_ms;
+	uint32_t seq;
+	void *user_data;
+} heartbeat_observer_t;
+
+static void observe_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
 {
-	(void)ts_ms;
-	(void)seq;
-	(void)user_data;
+	heartbeat_observer_t *observer = user_data;
+
+	observer->calls++;
+	observer->ts_ms = ts_ms;
+	observer->seq = seq;
+	observer->user_data = user_data;
 }
+
+static void deliver_heartbeat(const char *payload)
+{
+	mqtt_app_mock_deliver_message(NODERED_HEARTBEAT_TOPIC, payload,
+				      strlen(payload));
+}
+
+static void test_controller_heartbeat_is_subscribed_and_delivered(void)
+{
+	hq_integration_config_t config = k_config;
+	heartbeat_observer_t observer = { 0 };
+
+	config.room_id = NODERED_ROOM_ID;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribe_count);
+	TEST_ASSERT_EQUAL_STRING(NODERED_HEARTBEAT_TOPIC,
+				 mock_subscribes[0].topic);
+	TEST_ASSERT_EQUAL_INT(0, mock_subscribes[0].qos);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_controller_heartbeat(observe_heartbeat,
+							&observer));
+	/* The subscription belongs to the room, not to the handler: registering
+	 * it again does not duplicate the subscription. */
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribe_count);
+
+	deliver_heartbeat("{\"v\":1,\"ts\":1766000000000,"
+			  "\"seq\":42,\"gm_id\":\"gm-1\"}");
+	TEST_ASSERT_EQUAL_INT(1, observer.calls);
+	TEST_ASSERT_EQUAL_INT64(1766000000000LL,
+				(int64_t)observer.ts_ms);
+	TEST_ASSERT_EQUAL_UINT32(42u, observer.seq);
+	TEST_ASSERT_EQUAL_PTR(&observer, observer.user_data);
+
+	/* A removed handler receives no further heartbeats. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_controller_heartbeat(NULL, NULL));
+	deliver_heartbeat("{\"v\":1,\"ts\":1766000001000,"
+			  "\"seq\":43}");
+	TEST_ASSERT_EQUAL_INT(1, observer.calls);
+}
+
+static void test_malformed_heartbeat_is_ignored(void)
+{
+	static const char *const k_bad_payloads[] = {
+		"",
+		"not json",
+		"[]",
+		"{\"v\":1,\"ts\":1}",
+		"{\"v\":2,\"ts\":1,\"seq\":2}",
+		"{\"v\":1,\"ts\":\"1\",\"seq\":2}",
+		"{\"v\":1,\"ts\":1,\"seq\":1.5}",
+		"{\"v\":1,\"ts\":-1,\"seq\":2}",
+		"{\"v\":1,\"ts\":1,\"seq\":-1}",
+		"{\"v\":1,\"ts\":1,\"seq\":4294967296}",
+		"{\"v\":1,\"ts\":1,\"seq\":1,\"gm_id\":3}",
+		"{\"v\":1,\"ts\":1,\"seq\":1,\"extra\":true}",
+	};
+	hq_integration_config_t config = k_config;
+	heartbeat_observer_t observer = { 0 };
+	cJSON *document;
+	const cJSON *member;
+
+	config.room_id = NODERED_ROOM_ID;
+	use_uptime(1234u);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_controller_heartbeat(observe_heartbeat,
+							&observer));
+
+	for (size_t index = 0;
+	     index < sizeof(k_bad_payloads) / sizeof(k_bad_payloads[0]);
+	     index++) {
+		deliver_heartbeat(k_bad_payloads[index]);
+	}
+	TEST_ASSERT_EQUAL_INT(0, observer.calls);
+
+	/* An ignored heartbeat never moves the wall clock: the document still
+	 * carries the uptime of the device. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	document = published_document(NODERED_STATE_TOPIC);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ts");
+	TEST_ASSERT_TRUE(cJSON_IsNumber(member));
+	TEST_ASSERT_EQUAL_INT64(1234LL, (int64_t)member->valuedouble);
+	cJSON_Delete(document);
+}
+
+/* The MQTT payload carries an explicit length: a heartbeat followed by an
+ * embedded NUL and arbitrary bytes is not a valid document, even though its
+ * prefix parses. */
+static void test_heartbeat_with_an_embedded_nul_is_ignored(void)
+{
+	static const char k_binary_payload[] =
+		"{\"v\":1,\"ts\":1766000000000,\"seq\":7}\0"
+		"{\"v\":1,\"ts\":1766000009000,\"seq\":8}";
+	hq_integration_config_t config = k_config;
+	heartbeat_observer_t observer = { 0 };
+	cJSON *document;
+	const cJSON *member;
+
+	config.room_id = NODERED_ROOM_ID;
+	use_uptime(1234u);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_controller_heartbeat(observe_heartbeat,
+							&observer));
+
+	mqtt_app_mock_deliver_message(NODERED_HEARTBEAT_TOPIC,
+				      k_binary_payload,
+				      sizeof(k_binary_payload) - 1u);
+	TEST_ASSERT_EQUAL_INT(0, observer.calls);
+
+	/* The wall clock is untouched: the document still carries the uptime. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	document = published_document(NODERED_STATE_TOPIC);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ts");
+	TEST_ASSERT_TRUE(cJSON_IsNumber(member));
+	TEST_ASSERT_EQUAL_INT64(1234LL, (int64_t)member->valuedouble);
+	cJSON_Delete(document);
+}
+
+static void test_heartbeat_is_not_subscribed_without_a_room_id(void)
+{
+	heartbeat_observer_t observer = { 0 };
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(0, mock_subscribe_count);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_controller_heartbeat(observe_heartbeat,
+							&observer));
+	TEST_ASSERT_EQUAL_INT(0, mock_subscribe_count);
+}
+
+static void test_init_rejects_an_unusable_room_id(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.room_id = "room/one";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.room_id = "room+";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.room_id = "";
+	TEST_ASSERT_TRUE(hq_integration_init(&config) == HQ_INTEGRATION_OK);
+	TEST_ASSERT_EQUAL_INT(0, mock_subscribe_count);
+}
+
+/* ------------------------------------------------------------------------- */
+/* calls of the following work packages                                      */
+/* ------------------------------------------------------------------------- */
 
 static hq_integration_command_result_t
 ignore_child_command(const char *device_id, const hq_integration_command_t *command,
@@ -1979,9 +2184,6 @@ static void test_calls_of_the_later_packages_report_unsupported(void)
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
 			      hq_integration_publish_event("out1", "activated",
 							   "{}"));
-	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_ERR_UNSUPPORTED,
-		hq_integration_on_controller_heartbeat(record_heartbeat, NULL));
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
 			      hq_integration_add_child(&child));
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
@@ -2058,6 +2260,7 @@ int main(void)
 	RUN_TEST(test_rejected_command_carries_the_reason_and_response);
 	RUN_TEST(test_unhandled_command_gets_no_result);
 	RUN_TEST(test_malformed_command_envelopes_are_rejected);
+	RUN_TEST(test_command_with_an_embedded_nul_is_rejected);
 	RUN_TEST(test_command_echoes_a_long_corr_id_completely);
 	RUN_TEST(test_a_command_larger_than_512_bytes_is_accepted);
 	RUN_TEST(test_command_corr_id_longer_than_half_a_message_is_accepted);
@@ -2077,6 +2280,11 @@ int main(void)
 		test_duplicate_of_an_expired_command_is_answered_from_the_window);
 	RUN_TEST(test_expiry_is_not_checked_before_the_first_heartbeat);
 	RUN_TEST(test_documents_carry_the_uptime_until_a_heartbeat_arrives);
+	RUN_TEST(test_controller_heartbeat_is_subscribed_and_delivered);
+	RUN_TEST(test_malformed_heartbeat_is_ignored);
+	RUN_TEST(test_heartbeat_with_an_embedded_nul_is_ignored);
+	RUN_TEST(test_heartbeat_is_not_subscribed_without_a_room_id);
+	RUN_TEST(test_init_rejects_an_unusable_room_id);
 	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
 	return UNITY_END();
 }

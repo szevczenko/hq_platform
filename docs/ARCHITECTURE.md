@@ -118,9 +118,11 @@ Consequences visible in the current tree:
   16) are kept with their results and a duplicate is answered from the window,
   and a command whose `expires_at` lies in the past is rejected with code
   `expired` once a controller heartbeat has given the device a wall clock
-  (before it the expiry is not checked). Events, the heartbeat and child
-  devices answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until their work packages land
-  (see `src/integrations/hq_nodered/README.md`).
+  (before it the expiry is not checked). With a `room_id` configured it
+  subscribes to the game-controller heartbeat of that room, validates the
+  payload, moves the wall clock and delivers it to the registered handler.
+  Events and child devices answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until their
+  work packages land (see `src/integrations/hq_nodered/README.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph

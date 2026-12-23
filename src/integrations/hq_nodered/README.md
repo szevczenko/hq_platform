@@ -33,7 +33,7 @@ answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
 | `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
 | `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope, rejects an expired command, answers a duplicate from the idempotency window and otherwise publishes the result on `.../cmd/<name>/res` |
 | `hq_integration_publish_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_on_controller_heartbeat()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
+| `hq_integration_on_controller_heartbeat()` | registers the handler of the room heartbeat; subscribes to `hq/v1/<site>/<room>/gm/heartbeat` when `room_id` is configured, validates every payload and takes its `ts` as the wall clock |
 | `hq_integration_add_child()` / `remove_child()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_set_child_online()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_publish_child_state()` / `publish_child_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
@@ -99,13 +99,23 @@ contract state document fits one publication.
 first game-controller heartbeat, the wall clock of the contract (milliseconds
 since the Unix epoch) from then on.
 
-### The wall clock
+### The wall clock and the controller heartbeat
 
 The device has no RTC and the local network has no NTP server, so the wall
 clock is taken from the game controller: the `ts` of the last
 `hq/v1/<site_id>/<room_id>/gm/heartbeat` plus the uptime elapsed since it
 arrived. Before the first heartbeat the clock is unknown — the documents of the
 device carry its uptime and `expires_at` of a command is not checked.
+
+The heartbeat subscription belongs to the room: when `room_id` is configured,
+`hq_integration_init()` registers one persistent subscription on
+`hq/v1/<site_id>/<room_id>/gm/heartbeat` (QoS 0); without a `room_id` no
+heartbeat subscription is made. Every message is validated as a
+`heartbeat_payload` of `contracts/mqtt.asyncapi.yaml` (`v` = 1, integer `ts` and
+`seq`, optional string `gm_id`, no unknown members). A valid heartbeat moves the
+wall clock and is delivered to the handler registered with
+`hq_integration_on_controller_heartbeat()`; a malformed message is ignored and
+neither moves the clock nor reaches the handler.
 
 ### Commands
 
