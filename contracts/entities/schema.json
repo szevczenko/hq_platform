@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hq.local/contracts/entities/schema.json",
+  "title": "hq_platform entity type contract",
+  "description": "Schema of one entity type document in contracts/entities/ (*.yaml). An entity type defines the state fields, events, commands and parameters a device entity instance of that type has. tools/codegen turns it into the catalogue and the device header. The format is documented in docs/CONTRACTS.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "type", "state", "events", "commands", "parameters"],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of the entity type contract format itself."
+    },
+    "type": {
+      "$ref": "#/$defs/entity_type"
+    },
+    "state": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/value"
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/identifier"
+      }
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/command"
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/value"
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "description": "Lower-case identifier used in topic names, JSON members and generated C symbols: a letter followed by letters, digits or underscores.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "entity_type": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": {
+          "description": "Entity type identifier. It must match the file name (contracts/entities/<id>.yaml).",
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "value_type": {
+      "description": "Scalar type of a state field, a command parameter or a configuration parameter.",
+      "enum": ["bool", "uint", "int", "float", "string", "enum"]
+    },
+    "value": {
+      "description": "One named scalar: a state field, a command parameter or a configuration parameter.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "type": {
+          "$ref": "#/$defs/value_type"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "values": {
+          "description": "Allowed values of an enum field, in declaration order.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "default": {
+          "description": "Default value; its type must match the declared type (checked by tools/codegen).",
+          "type": ["boolean", "integer", "number", "string"]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "required": {
+          "description": "Command parameters only: the parameter must be present in the command payload.",
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {"type": {"const": "enum"}}
+          },
+          "then": {"required": ["values"]},
+          "else": {"not": {"required": ["values"]}}
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {"type": {"enum": ["bool", "string", "enum"]}}
+          },
+          "then": {
+            "not": {
+              "anyOf": [{"required": ["min"]}, {"required": ["max"]}]
+            }
+          }
+        }
+      ]
+    },
+    "command": {
+      "description": "One command of the entity type, published on the cmd/<entity>.<id> topic.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "description"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        }
+      }
+    }
+  }
+}

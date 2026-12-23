@@ -1,0 +1,56 @@
+# Entity type contract: generic output (escape-room POC).
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/entities/schema.json.
+
+schema_version: 1
+
+type:
+  id: output
+  name: Output
+  description: Generic on/off output with an optional PWM level.
+
+state:
+  - id: "on"
+    type: bool
+    description: True when the output is energised.
+  - id: level
+    type: uint
+    unit: percent
+    min: 0
+    max: 100
+    description: Output level in percent.
+
+events: []
+
+commands:
+  - id: set
+    description: Switch the output and set its level.
+    params:
+      - id: "on"
+        type: bool
+        required: true
+      - id: level
+        type: uint
+        unit: percent
+        min: 0
+        max: 100
+  - id: pulse
+    description: Energise the output for the given time and then switch it off.
+    params:
+      - id: ms
+        type: uint
+        unit: ms
+        min: 1
+        max: 600000
+        required: true
+
+parameters:
+  - id: invert
+    type: bool
+    default: false
+    description: Invert the electrical level of the output.
+  - id: failsafe
+    type: enum
+    values: ["off", "on", "hold"]
+    default: "off"
+    description: State applied when the game controller is lost.

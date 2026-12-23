@@ -1,0 +1,34 @@
+# Entity type contract: digital input (escape-room POC).
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/entities/schema.json.
+
+schema_version: 1
+
+type:
+  id: input
+  name: Input
+  description: Debounced digital input with an active state.
+
+state:
+  - id: active
+    type: bool
+    description: True while the input is active.
+
+events:
+  - activated
+  - deactivated
+
+commands: []
+
+parameters:
+  - id: invert
+    type: bool
+    default: false
+    description: Treat the low electrical level as active.
+  - id: debounce_ms
+    type: uint
+    unit: ms
+    default: 50
+    min: 0
+    max: 5000
+    description: Contact debounce time.

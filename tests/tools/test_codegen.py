@@ -27,12 +27,14 @@ import yaml
 import asyncapi
 import cheader
 import contract
+import entity_type
 import generate
 import validate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS_DIR = REPO_ROOT / "contracts"
 DEVICES_DIR = CONTRACTS_DIR / "devices"
+ENTITIES_DIR = CONTRACTS_DIR / "entities"
 MQTT_CONTRACT = CONTRACTS_DIR / "mqtt.asyncapi.yaml"
 GENERATOR = REPO_ROOT / "tools" / "codegen" / "generate.py"
 VALIDATOR = REPO_ROOT / "tools" / "codegen" / "validate.py"
@@ -467,6 +469,319 @@ def test_missing_file_is_reported(tmp_path):
 
     with pytest.raises(contract.ContractError) as error:
         contract.load_device(tmp_path / "absent.yaml")
+    assert "cannot read file" in str(error.value)
+
+
+# --------------------------------------------------------------------------
+# Entity type contracts
+# --------------------------------------------------------------------------
+
+
+def base_entity_type() -> dict:
+    """A minimal valid entity type contract document."""
+
+    return {
+        "schema_version": 1,
+        "type": {
+            "id": "demo_type",
+            "name": "Demo type",
+            "description": "Entity type used by the generator tests.",
+        },
+        "state": [
+            {"id": "power", "type": "bool"},
+            {"id": "mode", "type": "enum", "values": ["off", "on"]},
+        ],
+        "events": ["state_changed"],
+        "commands": [
+            {
+                "id": "set_power",
+                "description": "Switch the entity.",
+                "params": [{"id": "power", "type": "bool", "required": True}],
+            }
+        ],
+        "parameters": [
+            {
+                "id": "timeout_ms",
+                "type": "uint",
+                "default": 1000,
+                "min": 10,
+                "max": 5000,
+                "unit": "ms",
+            }
+        ],
+    }
+
+
+def write_entity_type(
+    directory: Path, document: dict, name: str = "demo_type"
+) -> Path:
+    """Write ``document`` as ``<name>.yaml`` and return the path."""
+
+    path = directory / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def invalid_entity_type(
+    document: dict, directory: Path, name: str = "demo_type"
+) -> str:
+    """Validate ``document`` and return the error message it produces."""
+
+    path = write_entity_type(directory, document, name)
+    with pytest.raises(entity_type.ContractError) as error:
+        entity_type.load_entity_type(path)
+    return str(error.value)
+
+
+def test_repository_entity_types_are_valid():
+    """The four shipped entity types validate and match ESCAPE_ROOM_POC §4.1."""
+
+    paths = sorted(ENTITIES_DIR.glob("*.yaml"))
+    assert {path.stem for path in paths} == {
+        "input",
+        "output",
+        "rfid_reader",
+        "puzzle",
+    }
+
+    types = {path.stem: entity_type.load_entity_type(path) for path in paths}
+    for name, declared in types.items():
+        assert declared.id == name
+        assert declared.schema_version == 1
+
+    assert [field.id for field in types["input"].state] == ["active"]
+    assert types["input"].events == ("activated", "deactivated")
+    assert types["input"].commands == ()
+    assert {param.id for param in types["input"].parameters} == {
+        "invert",
+        "debounce_ms",
+    }
+
+    assert [field.id for field in types["output"].state] == ["on", "level"]
+    assert types["output"].events == ()
+    assert {command.id for command in types["output"].commands} == {"set", "pulse"}
+    assert {param.id for param in types["output"].parameters} == {
+        "invert",
+        "failsafe",
+    }
+
+    assert [field.id for field in types["rfid_reader"].state] == ["present", "uid"]
+    assert types["rfid_reader"].events == ("tag_detected", "tag_removed")
+    assert types["rfid_reader"].commands == ()
+    assert types["rfid_reader"].parameters == ()
+
+    assert [field.id for field in types["puzzle"].state] == [
+        "state",
+        "attempts",
+        "solved",
+        "solve_reason",
+    ]
+    assert types["puzzle"].events == (
+        "state_changed",
+        "solved",
+        "attempt",
+        "fault",
+    )
+    assert {command.id for command in types["puzzle"].commands} == {
+        "start",
+        "stop",
+        "reset",
+        "solve",
+        "write",
+        "unlock",
+    }
+
+
+def test_validate_cli_rejects_a_broken_entity_type(tmp_path, capsys):
+    """One broken entity type fails the contracts gate."""
+
+    contracts_dir = tmp_path / "contracts"
+    shutil.copytree(DEVICES_DIR, contracts_dir / "devices")
+    shutil.copytree(ENTITIES_DIR, contracts_dir / "entities")
+    shutil.copy(MQTT_CONTRACT, contracts_dir / "mqtt.asyncapi.yaml")
+
+    document = base_entity_type()
+    document["type"]["id"] = "input"
+    document["events"].append("state_changed")
+    write_entity_type(contracts_dir / "entities", document, name="input")
+
+    assert validate.main(["--contracts", str(contracts_dir)]) == 1
+    assert "duplicate event identifier 'state_changed'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "mutate, expected",
+    [
+        pytest.param(
+            lambda document: document.pop("commands"),
+            "'commands' is a required property",
+            id="missing-commands",
+        ),
+        pytest.param(
+            lambda document: document.pop("parameters"),
+            "'parameters' is a required property",
+            id="missing-parameters",
+        ),
+        pytest.param(
+            lambda document: document.pop("type"),
+            "'type' is a required property",
+            id="missing-type",
+        ),
+        pytest.param(
+            lambda document: document.update({"canopen": {}}),
+            "Additional properties are not allowed",
+            id="unknown-section",
+        ),
+        pytest.param(
+            lambda document: document["type"].update({"id": "Demo"}),
+            "does not match",
+            id="identifier-pattern",
+        ),
+        pytest.param(
+            lambda document: document["type"].update({"name": ""}),
+            "should be non-empty",
+            id="empty-name",
+        ),
+        pytest.param(
+            lambda document: document["state"][0].update({"type": "date"}),
+            "is not one of",
+            id="unknown-value-type",
+        ),
+        pytest.param(
+            lambda document: document["events"].append(42),
+            "is not of type 'string'",
+            id="event-not-a-string",
+        ),
+        pytest.param(
+            lambda document: document["state"].append(
+                {"id": "mode", "type": "enum", "values": ["off", "on"]}
+            ),
+            "duplicate state field identifier 'mode'",
+            id="duplicate-state-field",
+        ),
+        pytest.param(
+            lambda document: document["events"].append("state_changed"),
+            "duplicate event identifier 'state_changed'",
+            id="duplicate-event",
+        ),
+        pytest.param(
+            lambda document: document["commands"].append(
+                copy.deepcopy(document["commands"][0])
+            ),
+            "duplicate command identifier 'set_power'",
+            id="duplicate-command",
+        ),
+        pytest.param(
+            lambda document: document["commands"][0]["params"].append(
+                {"id": "power", "type": "bool"}
+            ),
+            "duplicate parameter identifier 'power'",
+            id="duplicate-command-parameter",
+        ),
+        pytest.param(
+            lambda document: document["parameters"].append(
+                copy.deepcopy(document["parameters"][0])
+            ),
+            "duplicate parameter identifier 'timeout_ms'",
+            id="duplicate-parameter",
+        ),
+        pytest.param(
+            lambda document: document["parameters"][0].update({"default": "1000"}),
+            "is not an unsigned integer",
+            id="default-type",
+        ),
+        pytest.param(
+            lambda document: document["parameters"][0].update({"default": 1}),
+            "below min",
+            id="default-below-min",
+        ),
+        pytest.param(
+            lambda document: document["parameters"][0].update({"default": 9000}),
+            "above max",
+            id="default-above-max",
+        ),
+        pytest.param(
+            lambda document: document["parameters"][0].update({"min": 5000, "max": 10}),
+            "is greater than",
+            id="min-above-max",
+        ),
+        pytest.param(
+            lambda document: document["state"][0].update({"required": True}),
+            "'required' is only meaningful on command parameters",
+            id="required-on-state",
+        ),
+        pytest.param(
+            lambda document: document["parameters"][0].update({"type": "enum"}),
+            "'values' is a required property",
+            id="enum-without-values",
+        ),
+        pytest.param(
+            lambda document: document["state"][0].update({"min": 0}),
+            "should not be valid",
+            id="range-on-bool",
+        ),
+    ],
+)
+def test_invalid_entity_type_documents_are_rejected(tmp_path, mutate, expected):
+    """Every documented rule of the entity type format is enforced."""
+
+    document = base_entity_type()
+    mutate(document)
+    assert expected in invalid_entity_type(document, tmp_path)
+
+
+def _duplicate_enum_value_in_entity_type(document: dict) -> None:
+    """Turn the first parameter into an enum with a repeated value."""
+
+    parameter = document["parameters"][0]
+    parameter.pop("min", None)
+    parameter.pop("max", None)
+    parameter.update({"type": "enum", "values": ["a", "a"], "default": "a"})
+
+
+def test_entity_type_duplicate_enum_value_is_rejected(tmp_path):
+    """Enum values are unique."""
+
+    document = base_entity_type()
+    _duplicate_enum_value_in_entity_type(document)
+    assert "duplicate enum value" in invalid_entity_type(document, tmp_path)
+
+
+def test_entity_type_identifier_must_match_the_file_name(tmp_path):
+    """The type identifier is the entity type name and the file name."""
+
+    document = base_entity_type()
+    message = invalid_entity_type(document, tmp_path, name="other_type")
+    assert "must match the file name" in message
+
+
+def test_invalid_entity_type_yaml_is_reported(tmp_path):
+    """A document that is not YAML is a contract error, not a traceback."""
+
+    path = tmp_path / "demo_type.yaml"
+    path.write_text("schema_version: 1\ntype: [unclosed\n", encoding="utf-8")
+
+    with pytest.raises(entity_type.ContractError) as error:
+        entity_type.load_entity_type(path)
+    assert "invalid YAML" in str(error.value)
+
+
+def test_empty_entity_type_document_is_reported(tmp_path):
+    """An empty file is rejected with an explicit message."""
+
+    path = tmp_path / "demo_type.yaml"
+    path.write_text("", encoding="utf-8")
+
+    with pytest.raises(entity_type.ContractError) as error:
+        entity_type.load_entity_type(path)
+    assert "the document is empty" in str(error.value)
+
+
+def test_missing_entity_type_file_is_reported(tmp_path):
+    """A missing entity type contract is a contract error as well."""
+
+    with pytest.raises(entity_type.ContractError) as error:
+        entity_type.load_entity_type(tmp_path / "absent.yaml")
     assert "cannot read file" in str(error.value)
 
 

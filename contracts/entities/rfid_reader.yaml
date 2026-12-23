@@ -1,0 +1,26 @@
+# Entity type contract: RFID reader (escape-room POC).
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/entities/schema.json.
+
+schema_version: 1
+
+type:
+  id: rfid_reader
+  name: RFID reader
+  description: RFID tag reader reporting the tag currently presented.
+
+state:
+  - id: present
+    type: bool
+    description: True while a tag is presented to the reader.
+  - id: uid
+    type: string
+    description: Identifier of the last tag read, empty when none is present.
+
+events:
+  - tag_detected
+  - tag_removed
+
+commands: []
+
+parameters: []

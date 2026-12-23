@@ -6,10 +6,11 @@ Usage:
     python tools/codegen/validate.py [--contracts DIR]
 
 Every device descriptor is checked against ``contracts/devices/schema.json``
-plus the semantic rules of :mod:`contract`, and the MQTT contract is checked
-against the structure rules of :mod:`asyncapi` (including the core topic set of
-contract v1). Nothing is generated: the command only reports, so it can run in
-CI before any build.
+plus the semantic rules of :mod:`contract`, every entity type against
+``contracts/entities/schema.json`` plus the semantic rules of :mod:`entity_type`,
+and the MQTT contract is checked against the structure rules of :mod:`asyncapi`
+(including the core topic set of contract v1). Nothing is generated: the command
+only reports, so it can run in CI before any build.
 
 Exit status: 0 when every contract is valid, 1 otherwise.
 """
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import asyncapi
 import contract
+import entity_type
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -43,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     contracts_dir: Path = args.contracts
     devices_dir = contracts_dir / "devices"
+    entities_dir = contracts_dir / "entities"
     mqtt_path = contracts_dir / "mqtt.asyncapi.yaml"
 
     errors: list[str] = []
@@ -61,6 +64,15 @@ def main(argv: list[str] | None = None) -> int:
         except contract.ContractError as exc:
             errors.append(str(exc))
 
+    entity_paths = sorted(entities_dir.glob("*.yaml"))
+    if not entity_paths:
+        errors.append(f"{entities_dir}: no entity type contract found")
+    for path in entity_paths:
+        try:
+            entity_type.load_entity_type(path)
+        except contract.ContractError as exc:
+            errors.append(str(exc))
+
     if errors:
         for message in errors:
             print(f"error: {message}", file=sys.stderr)
@@ -68,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"ok: {len(device_paths)} device contract(s), "
+        f"{len(entity_paths)} entity type(s), "
         f"{len(mqtt.topics) if mqtt is not None else 0} MQTT topic(s)"
     )
     return 0
