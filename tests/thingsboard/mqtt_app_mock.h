@@ -94,6 +94,19 @@ extern mqtt_config_validation_callback_t mock_config_validator;
 /* Reset all mock state */
 void mqtt_app_mock_reset(void);
 
+/* Number of publications recorded so far.
+ *
+ * The publication log is also written by components that publish from a thread
+ * of their own (the periodic health document of the Node-RED bridge), so a test
+ * that inspects it while such a thread runs reads it through these accessors
+ * instead of the mock_publishes/mock_publish_count globals: both take the lock
+ * the mock publishes under. */
+int mqtt_app_mock_publish_count(void);
+
+/* Copy the publication at @p index into @p out; false when the index is not a
+ * recorded publication. */
+bool mqtt_app_mock_publish_at(int index, mock_publish_record_t *out);
+
 /* Simulate receiving a message on a subscribed topic */
 void mqtt_app_mock_deliver_message(const char *topic, const char *payload,
                                    size_t payload_len);

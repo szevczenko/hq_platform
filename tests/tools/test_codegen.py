@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1731,8 +1732,90 @@ def mqtt_payload_validator(name: str) -> jsonschema.Draft202012Validator:
     return jsonschema.Draft202012Validator(mqtt_schema(name))
 
 
-def test_mqtt_event_payload_accepts_the_document_the_bridge_publishes():
-    """An event of `hq_nodered` is one instance of the `event_payload` schema."""
+# --------------------------------------------------------------------------
+# The documents the Node-RED bridge publishes
+# --------------------------------------------------------------------------
+
+#: The unit suite of the bridge: it drives hq_nodered over the mqtt_app double
+#: and, run with ``--dump-payloads <dir>``, writes the documents it publishes
+#: into that directory exactly as the transport was given them.
+NODERED_TEST_BINARY = "hq_nodered_tests"
+
+
+@pytest.fixture(scope="module")
+def nodered_payloads(tmp_path_factory) -> dict[str, dict]:
+    """The event and health documents hq_nodered emits, keyed by scenario.
+
+    The schemas of the contract are validated here against the documents the C
+    implementation actually publishes, so a member the schema requires, a type,
+    a constant or the shape of a document cannot drift apart from the firmware
+    without failing this suite.
+    """
+
+    if shutil.which("cmake") is None or shutil.which("cc") is None:
+        pytest.skip("cmake and a C compiler are required to build the bridge")
+
+    work = tmp_path_factory.mktemp("nodered_payloads")
+    build = work / "build"
+    # The ESP-IDF the pipeline exports for the firmware build must not turn the
+    # configure of the host build into a firmware one.
+    env = {k: v for k, v in os.environ.items() if k != "IDF_PATH"}
+    configure = subprocess.run(
+        [
+            "cmake",
+            "-S",
+            str(REPO_ROOT),
+            "-B",
+            str(build),
+            f"-DCMAKE_TOOLCHAIN_FILE={REPO_ROOT / 'cmake' / 'posix.cmake'}",
+            "-DCONFIG_HQ_PLATFORM_POSIX=y",
+            f"-DHQ_DEFCONFIG={REPO_ROOT / 'defconfig' / 'posix.defconfig'}",
+            "-DHQ_BUILD_TESTS=ON",
+            "-DHQ_BUILD_EXAMPLES=OFF",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert configure.returncode == 0, configure.stdout + configure.stderr
+
+    built = subprocess.run(
+        ["cmake", "--build", str(build), "--target", NODERED_TEST_BINARY],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+
+    dump = work / "payloads"
+    dump.mkdir()
+    dumped = subprocess.run(
+        [str(build / "tests" / NODERED_TEST_BINARY), "--dump-payloads", str(dump)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dumped.returncode == 0, dumped.stdout + dumped.stderr
+
+    documents = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(dump.glob("*.json"))
+    }
+    assert set(documents) == {
+        "event_with_data",
+        "event_without_data",
+        "health_with_free_heap",
+        "health_without_free_heap",
+    }
+    return documents
+
+
+def test_mqtt_event_payload_accepts_the_document_the_bridge_publishes(
+    nodered_payloads,
+):
+    """The documents hq_nodered emits are instances of the `event_payload` schema."""
 
     schema = mqtt_schema("event_payload")
 
@@ -1749,45 +1832,30 @@ def test_mqtt_event_payload_accepts_the_document_the_bridge_publishes():
     }
 
     validator = mqtt_payload_validator("event_payload")
-    validator.validate(
-        {
-            "v": 1,
-            "ts": 1766000000000,
-            "seq": 1,
-            "event_id": "000004d2-1",
-            "entity": "reader",
-            "name": "tag_detected",
-            "data": {"uid": "04a1b2c3"},
-        }
-    )
-    # `data` is optional: an event without data is valid as well.
-    validator.validate(
-        {
-            "v": 1,
-            "ts": 1234,
-            "seq": 2,
-            "event_id": "000004d2-2",
-            "entity": "out1",
-            "name": "activated",
-        }
-    )
-    # The schema is closed: a member the contract does not name is refused.
+    # The two documents the bridge publishes: an event with its `data` object
+    # and an event without one, which is valid as well.
+    with_data = nodered_payloads["event_with_data"]
+    without_data = nodered_payloads["event_without_data"]
+    validator.validate(with_data)
+    validator.validate(without_data)
+    assert set(without_data) == set(schema["required"])
+    assert set(with_data) == set(schema["required"]) | {"data"}
+    assert isinstance(with_data["data"], dict)
+
+    # The schema is closed: a member the contract does not name is refused,
+    # and so is a document that lost one the contract requires.
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**without_data, "extra": True})
     with pytest.raises(jsonschema.ValidationError):
         validator.validate(
-            {
-                "v": 1,
-                "ts": 1234,
-                "seq": 2,
-                "event_id": "000004d2-2",
-                "entity": "out1",
-                "name": "activated",
-                "extra": True,
-            }
+            {key: value for key, value in with_data.items() if key != "event_id"}
         )
 
 
-def test_mqtt_health_payload_accepts_the_document_the_bridge_publishes():
-    """A `health` document carries uptime and reconnects; the heap is optional."""
+def test_mqtt_health_payload_accepts_the_document_the_bridge_publishes(
+    nodered_payloads,
+):
+    """The health reports of hq_nodered carry uptime and reconnects; the heap is optional."""
 
     schema = mqtt_schema("health_payload")
 
@@ -1805,29 +1873,20 @@ def test_mqtt_health_payload_accepts_the_document_the_bridge_publishes():
 
     validator = mqtt_payload_validator("health_payload")
     # A platform without a heap statistic publishes no `free_heap_bytes`.
-    validator.validate({"v": 1, "ts": 1234, "uptime_ms": 1234, "reconnects": 0})
-    validator.validate(
-        {
-            "v": 1,
-            "ts": 1766000000000,
-            "uptime_ms": 1234,
-            "reconnects": 3,
-            "free_heap_bytes": 184320,
-        }
-    )
+    without_heap = nodered_payloads["health_without_free_heap"]
+    with_heap = nodered_payloads["health_with_free_heap"]
+    validator.validate(without_heap)
+    validator.validate(with_heap)
+    assert set(without_heap) == set(schema["required"])
+    assert set(with_heap) == set(schema["required"]) | {"free_heap_bytes"}
+
     # `reconnects` is required: the document always reports the session.
     with pytest.raises(jsonschema.ValidationError):
-        validator.validate({"v": 1, "ts": 1234, "uptime_ms": 1234})
-    with pytest.raises(jsonschema.ValidationError):
         validator.validate(
-            {
-                "v": 1,
-                "ts": 1234,
-                "uptime_ms": 1234,
-                "reconnects": 0,
-                "extra": True,
-            }
+            {key: value for key, value in without_heap.items() if key != "reconnects"}
         )
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**without_heap, "extra": True})
 
 
 def test_mqtt_contract_documents_entity_scoped_command_names():

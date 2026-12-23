@@ -24,6 +24,11 @@
  * @note If stack_pointer is NULL, the system allocates the timer control block dynamically.
  * @note If stack_pointer is non-NULL, the buffer must be large enough to hold the
  *       platform-specific timer structure (e.g., StaticTimer_t on FreeRTOS).
+ * @note The ESP (FreeRTOS) backend keeps the per-timer callback metadata in a
+ *       static pool of 16 slots when stack_pointer is NULL, because
+ *       xTimerDelete() only queues the delete command and a still running or
+ *       pending callback reads the metadata after osal_timer_delete() returns;
+ *       the pool bounds how many such timers exist at once.
  */
 osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 				uint32_t period_ms, bool auto_reload,

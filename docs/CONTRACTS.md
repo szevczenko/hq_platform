@@ -559,7 +559,10 @@ twice; `seq` and `event_id` are what makes it de-duplicable:
 * `entity` names the entity instance, `name` the event of its entity type;
 * `data` is the JSON object of the event data fields and is absent when the
   event carries none;
-* `seq` is monotonic per device and advances only when the event is published;
+* `seq` is monotonic per device and advances only when the event is published.
+  It never wraps: a device whose counter is exhausted stops publishing events
+  instead of numbering one 1 again, which a consumer would de-duplicate as the
+  first event of its boot;
 * `event_id` is `<boot id>-<seq>`. The boot id identifies the start of the
   device (in `hq_nodered` the uptime in milliseconds at
   `hq_integration_init()`, in eight hex digits), so the first event after a

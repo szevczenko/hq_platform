@@ -190,6 +190,10 @@ on `hq/v1/<site_id>/<device_id>/event`, QoS 1 and never retained:
 * `seq` only ever moves forward, and it advances only once the event is on the
   wire, so a publication that failed is retried with the same `seq` and
   `event_id` instead of a gap;
+* the counter stops at its last value instead of wrapping: the event numbered
+  `4294967295` is the last one of a boot and the next publication is refused
+  with `HQ_INTEGRATION_ERR_NO_RESOURCE`, because an `event_id` numbered 1 again
+  would be taken for the first event of this boot and dropped as a duplicate;
 * `event_id` is `<boot id>-<seq>`. The boot id is the uptime in milliseconds at
   `hq_integration_init()` in eight hex digits, the rule `examples/escape_room`
   keeps for its events: it is the half that keeps the first event of a restart
@@ -222,10 +226,27 @@ keeps the air time of a device for its functions leaves it at 0):
   out when the platform reports no heap statistic (the host build has none, so
   the member is absent there and present on ESP-IDF).
 
+The timer runs on its own thread, so the document is built from a snapshot of
+the session (the connection state, the reconnect count and the wall clock) taken
+under the state lock the timer shares with the thread that drives the
+integration. The lock is held for the snapshot only, never across a
+publication, so a slow publication on one thread does not block the other.
+
+`event_payload` and `health_payload` are built whole or not at all: a member
+that could not be allocated fails the publication with
+`HQ_INTEGRATION_ERR_NO_RESOURCE` instead of putting a document the schema
+refuses on the wire, and a refused event does not spend its sequence number.
+
 The timer belongs to the session and is deleted by `hq_integration_deinit()`
 before the session ends. A platform that cannot give the bridge a timer logs it
 and keeps the session running: the health document is diagnostics, not part of
 the availability contract.
+
+The unit suite (`tests/hq_nodered`) compares the two documents with the member
+sets of the schemas; run as `hq_nodered_tests --dump-payloads <dir>` it also
+writes the documents it published, exactly as the transport received them, and
+`tests/tools/test_codegen.py` validates those files against
+`contracts/mqtt.asyncapi.yaml` with jsonschema.
 
 ## Target mapping
 

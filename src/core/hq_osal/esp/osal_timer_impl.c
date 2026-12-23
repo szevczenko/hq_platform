@@ -10,11 +10,32 @@
 #include "osal_assert.h"
 #include "osal_macro.h"
 
+/**
+ * Per-timer callback metadata: the callback the OSAL runs for a timer and the
+ * context osal_timer_get_context() hands the application.
+ *
+ * xTimerDelete() only queues the delete command, so a callback the timer
+ * service task is running — or is about to run — for a timer reads the meta
+ * after osal_timer_delete() returned. The meta is therefore never freed: the
+ * non-static timers take it from a static pool, and osal_timer_delete()
+ * returns the slot to the pool with the callback cleared first (a straggler
+ * callback reads either the old callback, which must reject the stale
+ * generation itself, or NULL, never a half-written pointer). A timer whose
+ * caller supplied a static stack keeps its meta in that stack instead; the
+ * caller owns its lifetime.
+ */
 struct osal_timer_meta {
 	void (*callback)(osal_timer_id_t);
 	void *context;
-	bool free_meta;
+	bool from_pool;
 };
+
+/** Meta slots of the timers created without a static stack; never freed. */
+#define OSAL_TIMER_META_POOL_SIZE 16u
+static struct osal_timer_meta s_meta_pool[OSAL_TIMER_META_POOL_SIZE];
+/** Guards the pool scan of osal_timer_meta_create() and the slot release of
+ * osal_timer_delete() against concurrent timer (de)creation. */
+static portMUX_TYPE s_meta_pool_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static TickType_t osal_timeout_to_ticks(uint32_t timeout_ms)
 {
@@ -49,8 +70,6 @@ static void osal_timer_callback(TimerHandle_t handle)
 static struct osal_timer_meta *
 osal_timer_meta_create(osal_stackptr_t stack_pointer, size_t stack_size)
 {
-	struct osal_timer_meta *meta = NULL;
-
 	if (stack_pointer != NULL) {
 		uint8_t *base = (uint8_t *)stack_pointer;
 		uintptr_t addr = (uintptr_t)(base + OSAL_TIMER_STATIC_SIZE);
@@ -58,22 +77,53 @@ osal_timer_meta_create(osal_stackptr_t stack_pointer, size_t stack_size)
 		uintptr_t end = (uintptr_t)base + stack_size;
 
 		addr = (addr + (align - 1U)) & ~(align - 1U);
-		if (addr + sizeof(*meta) <= end) {
-			meta = (struct osal_timer_meta *)addr;
+		if (addr + sizeof(struct osal_timer_meta) <= end) {
+			struct osal_timer_meta *meta =
+				(struct osal_timer_meta *)addr;
+
 			memset(meta, 0, sizeof(*meta));
-			meta->free_meta = false;
 			return meta;
 		}
 	}
 
-	meta = (struct osal_timer_meta *)malloc(sizeof(*meta));
-	if (meta == NULL) {
-		return NULL;
+	/* The pool scan is a critical section: two tasks creating a timer at
+	 * the same time must not be handed the same slot (malloc, which the
+	 * scan replaces, is thread-safe in ESP-IDF). */
+	taskENTER_CRITICAL(&s_meta_pool_lock);
+	for (size_t index = 0; index < OSAL_TIMER_META_POOL_SIZE;
+	     index++) {
+		struct osal_timer_meta *meta = &s_meta_pool[index];
+
+		if (!meta->from_pool) {
+			memset(meta, 0, sizeof(*meta));
+			meta->from_pool = true;
+			taskEXIT_CRITICAL(&s_meta_pool_lock);
+			return meta;
+		}
+	}
+	taskEXIT_CRITICAL(&s_meta_pool_lock);
+	return NULL;
+}
+
+/**
+ * Return a pooled meta slot to the pool.
+ *
+ * The callback is cleared before the slot is marked free (both under the pool
+ * lock): a straggler callback of the timer that owned the slot reads either
+ * the old callback, which must reject the stale generation itself, or NULL -
+ * never a half-written pointer. The slot memory itself is never freed.
+ */
+static void osal_timer_meta_release(struct osal_timer_meta *meta)
+{
+	if (meta == NULL || !meta->from_pool) {
+		return;
 	}
 
-	memset(meta, 0, sizeof(*meta));
-	meta->free_meta = true;
-	return meta;
+	taskENTER_CRITICAL(&s_meta_pool_lock);
+	meta->callback = NULL;
+	meta->context = NULL;
+	meta->from_pool = false;
+	taskEXIT_CRITICAL(&s_meta_pool_lock);
 }
 
 osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
@@ -126,9 +176,7 @@ osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 	}
 
 	if (timer == NULL) {
-		if (meta->free_meta) {
-			free(meta);
-		}
+		osal_timer_meta_release(meta);
 		return OSAL_ERROR;
 	}
 
@@ -193,9 +241,11 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 		return OSAL_TIMER_ERR_INTERNAL;
 	}
 
-	if (meta != NULL && meta->free_meta) {
-		free(meta);
-	}
+	/* xTimerDelete() only queued the delete command: a callback the timer
+	 * service task still runs for this timer - or is about to run - reads
+	 * the meta after this return, so the slot is released (never freed)
+	 * with the callback cleared first; see osal_timer_meta_release(). */
+	osal_timer_meta_release(meta);
 
 	return OSAL_SUCCESS;
 }

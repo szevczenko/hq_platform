@@ -9,6 +9,7 @@
 #include "mqtt_app_mock.h"
 #include "mqtt_config.h"
 
+#include <pthread.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -36,6 +37,12 @@ mock_verified_record_t mock_verified;
 mqtt_config_validation_callback_t mock_config_validator = NULL;
 
 static bool s_will_failure_enabled = false;
+
+/* A component under test may publish from a thread of its own (the periodic
+ * health document of the Node-RED bridge), so the publication log is guarded:
+ * the record is filled in before the count that publishes it, under the same
+ * mutex a reader takes, so no reader sees a half-written record. */
+static pthread_mutex_t s_publish_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static mqtt_connect_callback_t s_connect_cb = NULL;
 static mqtt_disconnect_callback_t s_disconnect_cb = NULL;
@@ -133,7 +140,10 @@ static void replay_subscriptions_if_enabled(void)
 
 void mqtt_app_mock_reset(void)
 {
+    pthread_mutex_lock(&s_publish_lock);
     mock_publish_count = 0;
+    memset(mock_publishes, 0, sizeof(mock_publishes));
+    pthread_mutex_unlock(&s_publish_lock);
     mock_subscribe_count = 0;
     mock_connected = false;
     mock_deinit_count = 0;
@@ -159,7 +169,6 @@ void mqtt_app_mock_reset(void)
     memset(&mock_will_at_init, 0, sizeof(mock_will_at_init));
     memset(&mock_verified, 0, sizeof(mock_verified));
     mock_config_validator = NULL;
-    memset(mock_publishes, 0, sizeof(mock_publishes));
     memset(mock_subscribes, 0, sizeof(mock_subscribes));
     memset(s_subscriptions, 0, sizeof(s_subscriptions));
     memset(s_events, 0, sizeof(s_events));
@@ -249,11 +258,14 @@ bool mqtt_app_publish(const char *topic, const char *message, int qos,
         strlen(message) >= MOCK_MAX_MSG_LEN) {
         return false;
     }
+    pthread_mutex_lock(&s_publish_lock);
+
     if (mock_publish_count >= MOCK_MAX_PUBLISHES) {
+        pthread_mutex_unlock(&s_publish_lock);
         return false;
     }
 
-    mock_publish_record_t *rec = &mock_publishes[mock_publish_count++];
+    mock_publish_record_t *rec = &mock_publishes[mock_publish_count];
     strncpy(rec->topic, topic, MOCK_MAX_TOPIC_LEN - 1);
     rec->topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
     strncpy(rec->message, message, MOCK_MAX_MSG_LEN - 1);
@@ -261,10 +273,44 @@ bool mqtt_app_publish(const char *topic, const char *message, int qos,
     rec->qos = qos;
     rec->retain = retain;
 
+    /* The count publishes the record: a reader that takes the lock sees
+     * either no record or a complete one. */
+    mock_publish_count++;
+
+    pthread_mutex_unlock(&s_publish_lock);
+
     if (s_auto_puback_enabled) {
         schedule_event(MOCK_EVENT_PUBACK, NULL, NULL, 0,
                        s_auto_puback_delay_ms);
     }
+    return true;
+}
+
+int mqtt_app_mock_publish_count(void)
+{
+    int count;
+
+    pthread_mutex_lock(&s_publish_lock);
+    count = mock_publish_count;
+    pthread_mutex_unlock(&s_publish_lock);
+
+    return count;
+}
+
+bool mqtt_app_mock_publish_at(int index, mock_publish_record_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+
+    pthread_mutex_lock(&s_publish_lock);
+    if (index < 0 || index >= mock_publish_count) {
+        pthread_mutex_unlock(&s_publish_lock);
+        return false;
+    }
+    *out = mock_publishes[index];
+    pthread_mutex_unlock(&s_publish_lock);
+
     return true;
 }
 

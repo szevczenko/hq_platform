@@ -75,7 +75,8 @@
  * carries a sequence number that only ever moves forward and an `event_id` of
  * `<boot id>-<seq>`, where the boot id identifies this start of the device, so
  * a consumer can de-duplicate a redelivery and still tell apart an event of
- * the previous boot.
+ * the previous boot. The counter does not wrap: the event numbered
+ * UINT32_MAX is the last one of a boot and the next publication is refused.
  *
  * Health
  * ------
@@ -83,6 +84,19 @@
  * CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds (0 switches it off) by an OSAL
  * timer: uptime, the number of reconnects of the session and, when the
  * platform reports it (osal_task_get_free_heap_bytes()), the free heap.
+ *
+ * The two documents are built whole or not at all: a member that cannot be
+ * allocated fails the publication instead of putting a document the schema
+ * refuses on the wire, and a refused event does not spend its sequence number.
+ *
+ * The health timer runs on its own thread. The session state it reports on
+ * (connection, reconnect count, wall clock, last error) is guarded by a state
+ * lock; the timer takes a snapshot under it and builds and publishes the
+ * document outside it. Its shutdown is synchronous on every OSAL: a
+ * publication that is still running when deinit begins is waited out, and a
+ * callback the OSAL timer task delivers after the delete was only queued (the
+ * ESP-IDF osal_timer_delete() does) is turned away from the session before it
+ * touches it.
  *
  * Child devices belong to the following work package of this component: the
  * calls that need them answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
@@ -106,6 +120,7 @@
 #include "mqtt_app.h"
 #include "mqtt_config.h"
 #include "osal_log.h"
+#include "osal_mutex.h"
 #include "osal_task.h"
 #include "osal_timer.h"
 
@@ -328,6 +343,47 @@ typedef struct nodered_integration_state {
 static nodered_integration_state_t s_integration;
 
 /**
+ * Lock of the session state the health timer shares with the thread that
+ * drives the integration (the MQTT poll context): the connection state, the
+ * reconnect count, the wall clock and the last error. It is taken for the
+ * snapshot a document is built from and never held across a transport call,
+ * so a slow publication on one thread cannot block the other.
+ *
+ * Created by the first hq_integration_init() and kept for the lifetime of the
+ * component: it is never deleted, because a health callback can be preempted
+ * between the s_state_lock_created check of state_lock() and
+ * osal_mutex_take(), and a shutdown that ran to completion in between must
+ * not free the handle the resumed callback takes. Until the first init() the
+ * helpers are no-ops, which is what the calls made before it and in the unit
+ * tests rely on.
+ */
+static osal_mutex_id_t s_state_lock;
+static bool s_state_lock_created;
+
+static void state_lock(void)
+{
+	if (s_state_lock_created) {
+		(void)osal_mutex_take(s_state_lock);
+	}
+}
+
+static void state_unlock(void)
+{
+	if (s_state_lock_created) {
+		(void)osal_mutex_give(s_state_lock);
+	}
+}
+
+/** Note the result of the last call of the integration (locked: the health
+ *  timer reports its own failures on its own thread). */
+static void set_last_error(int32_t error)
+{
+	state_lock();
+	s_integration.last_error = error;
+	state_unlock();
+}
+
+/**
  * Result the device answered for one command of the idempotency window (see
  * publish_command_outcome()). A duplicate delivery is answered from here.
  */
@@ -416,6 +472,28 @@ static uint32_t s_health_period_s = CONFIG_HQ_NODERED_HEALTH_PERIOD_S;
 /** The OSAL timer of the health document, when one was created. */
 static osal_timer_id_t s_health_timer;
 static bool s_health_timer_created;
+/**
+ * The timer of the session whose health publications are admitted: the OSAL
+ * hands a callback the handle of the timer that expired it, and only the
+ * handle of the timer start_health_timer() armed last is. stop_health_timer()
+ * clears it first, so a callback the timer task delivers around the shutdown
+ * (the ESP-IDF osal_timer_delete() only queues xTimerDelete() and returns, so
+ * a running or a still pending callback is not joined by the delete) carries
+ * the handle of a timer that is no longer armed and stays away from the
+ * session it is tearing down - also across a re-init, which arms a new timer
+ * with a new handle instead of clearing a guard the old callback shares. Read
+ * and written under the state lock.
+ */
+static osal_timer_id_t s_armed_health_timer;
+/**
+ * Health publications that have started and have not returned yet, counted by
+ * the callbacks the armed timer admitted. Every access - the increment and
+ * the decrement of the callback, and the poll of the shutdown that waits the
+ * publications out - is one critical section under the state lock, so the
+ * shutdown observes the count of exactly those publications that were
+ * admitted before it disarmed the timer.
+ */
+static uint32_t s_health_callbacks_active;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -472,28 +550,74 @@ static uint32_t uptime_ms(void)
 }
 
 /**
- * Wall clock of the contract: the `ts` of the last controller heartbeat plus
- * the uptime elapsed since it arrived. The difference of two uptimes is the
- * arithmetic osal_task_get_time_ms() is defined for, so the 32-bit wrap of the
- * monotonic clock neither loses nor invents time.
- *
- * Only meaningful once a heartbeat has been consumed (s_integration.clock_valid).
+ * The wall-clock state of the session as one consistent read: the callback that
+ * consumes a controller heartbeat writes it from the poll thread of the
+ * transport, so every reader copies it under the state lock before it computes
+ * anything from it (a torn 64-bit `ts` would be a valid-looking but wrong
+ * clock on a 32-bit target).
  */
-static uint64_t wall_clock_ms(void)
-{
-	uint32_t elapsed = uptime_ms() - s_integration.clock_uptime_ms;
+typedef struct nodered_clock_snapshot {
+	/** Uptime the snapshot was taken at. */
+	uint32_t now_ms;
+	/** Was a controller heartbeat consumed in this session? */
+	bool valid;
+	/** `ts` of the last controller heartbeat, milliseconds since the epoch. */
+	uint64_t ts_ms;
+	/** Uptime at which that heartbeat arrived. */
+	uint32_t heartbeat_uptime_ms;
+} nodered_clock_snapshot_t;
 
-	return s_integration.clock_ts_ms + (uint64_t)elapsed;
+/**
+ * Copy the wall-clock state of the session under the state lock.
+ *
+ * `now_ms` is sampled under the same lock: the heartbeat that moves the state
+ * is written under it too, so a snapshot taken beside a heartbeat in flight
+ * pairs the uptime with the heartbeat state of one point in time. A `now_ms`
+ * sampled before the lock could be older than the `heartbeat_uptime_ms` it is
+ * copied with, and their difference - the uptime elapsed since the heartbeat -
+ * would wrap and invent nearly 2^32 ms of wall clock.
+ */
+static void take_clock_snapshot(nodered_clock_snapshot_t *out)
+{
+	state_lock();
+	out->now_ms = uptime_ms();
+	out->valid = s_integration.clock_valid;
+	out->ts_ms = s_integration.clock_ts_ms;
+	out->heartbeat_uptime_ms = s_integration.clock_uptime_ms;
+	state_unlock();
+}
+
+/**
+ * The clock a clock snapshot describes: the wall clock of the contract — the
+ * `ts` of the last controller heartbeat plus the uptime elapsed since it
+ * arrived — once a heartbeat was consumed, the uptime of the device before
+ * it. The difference of two uptimes is the arithmetic
+ * osal_task_get_time_ms() is defined for, so the 32-bit wrap of the monotonic
+ * clock neither loses nor invents time.
+ */
+static uint64_t snapshot_clock_ms(const nodered_clock_snapshot_t *snapshot)
+{
+	if (!snapshot->valid) {
+		return (uint64_t)snapshot->now_ms;
+	}
+	return snapshot->ts_ms +
+	       (uint64_t)(snapshot->now_ms - snapshot->heartbeat_uptime_ms);
 }
 
 /**
  * Clock of the documents the device publishes: the wall clock once a
  * controller heartbeat has been seen, the uptime of the device before it.
+ *
+ * Event, state and command-result publications run in the caller's context
+ * and share the clock with the heartbeat callback of the poll thread, so the
+ * read goes through a snapshot under the state lock.
  */
 static uint64_t device_clock_ms(void)
 {
-	return s_integration.clock_valid ? wall_clock_ms() :
-					   (uint64_t)uptime_ms();
+	nodered_clock_snapshot_t clock;
+
+	take_clock_snapshot(&clock);
+	return snapshot_clock_ms(&clock);
 }
 
 /**
@@ -506,9 +630,13 @@ static uint64_t device_clock_ms(void)
  */
 void nodered_integration_note_controller_heartbeat(uint64_t ts_ms)
 {
+	uint32_t now_ms = uptime_ms();
+
+	state_lock();
 	s_integration.clock_ts_ms = ts_ms;
-	s_integration.clock_uptime_ms = uptime_ms();
+	s_integration.clock_uptime_ms = now_ms;
 	s_integration.clock_valid = true;
+	state_unlock();
 }
 
 /**
@@ -738,7 +866,7 @@ static bool configure_transport(void)
 static bool publish_retained(const char *topic, const char *payload)
 {
 	if (!mqtt_app_publish(topic, payload, NODERED_PUBLISH_QOS, true)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		return false;
 	}
 
@@ -748,17 +876,25 @@ static bool publish_retained(const char *topic, const char *payload)
 /**
  * Publish the availability message of the device (contract
  * `device_availability`: "online" / "offline").
+ *
+ * The connection is read under the state lock: the transport reports it from
+ * its own thread.
  */
 static void publish_availability(const char *message)
 {
-	if (!s_integration.connected ||
-	    s_integration.availability_topic[0] == '\0') {
+	bool connected;
+
+	state_lock();
+	connected = s_integration.connected;
+	state_unlock();
+
+	if (!connected || s_integration.availability_topic[0] == '\0') {
 		return;
 	}
 
 	if (!mqtt_app_publish(s_integration.availability_topic, message,
 			      NODERED_PUBLISH_QOS, true)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 	}
 }
 
@@ -973,40 +1109,83 @@ static bool build_event_id(uint32_t seq, char *out, size_t capacity)
 }
 
 /**
- * Build the `health` document of this session.
+ * The session state a `health` document is built from, taken under the state
+ * lock: the health timer runs on its own thread, so it never reads a state the
+ * poll thread is halfway through updating.
+ */
+typedef struct nodered_health_snapshot {
+	bool initialized;
+	bool connected;
+	uint32_t connects;
+	/** Wall clock of the document, taken with the rest of the snapshot. */
+	nodered_clock_snapshot_t clock;
+	/** Topic of the document; written by init() before the timer exists. */
+	char topic[NODERED_TOPIC_MAX_LEN];
+} nodered_health_snapshot_t;
+
+/** Take the snapshot of the session the health document describes. */
+static void take_health_snapshot(nodered_health_snapshot_t *out)
+{
+	state_lock();
+	out->initialized = s_integration.initialized;
+	out->connected = s_integration.connected;
+	out->connects = s_integration.connects;
+	out->clock.now_ms = uptime_ms();
+	out->clock.valid = s_integration.clock_valid;
+	out->clock.ts_ms = s_integration.clock_ts_ms;
+	out->clock.heartbeat_uptime_ms = s_integration.clock_uptime_ms;
+	memcpy(out->topic, s_integration.health_topic, sizeof(out->topic));
+	state_unlock();
+}
+
+/**
+ * Build the `health` document of a session snapshot.
  *
- * `uptime_ms` is the uptime of the device, `reconnects` the number of times
- * the broker session was re-established since init() and `free_heap_bytes` the
- * free heap of the platform, which is left out when the platform reports none
+ * The uptime and the `ts` of the document come from the clock of the snapshot;
+ * `reconnects` is the number of times the broker session was re-established
+ * since init() and `has_free_heap` / `free_bytes` the free heap of the
+ * platform, which is left out when the platform reports none
  * (osal_task_get_free_heap_bytes(): the host build has no heap of its own).
+ *
+ * Every member of the document is required by the health_payload schema, so a
+ * document that lost one to an allocation failure is refused here instead of
+ * being published as a valid one.
  *
  * @param[out] out_payload Heap string of the document; the caller releases it
  *                         with cJSON_free().
  *
  * @return true when the document was built.
  */
-static bool build_health_payload(char **out_payload)
+static bool build_health_payload(const nodered_health_snapshot_t *snapshot,
+				 bool has_free_heap, uint32_t free_bytes,
+				 char **out_payload)
 {
 	cJSON *root;
 	char *printed;
-	uint32_t free_bytes = 0;
 	uint32_t reconnects;
+	uint32_t now_ms;
+	double ts_ms;
 
 	root = cJSON_CreateObject();
 	if (root == NULL) {
 		return false;
 	}
 
-	reconnects = s_integration.connects > 0u ? s_integration.connects - 1u :
-						   0u;
+	reconnects = snapshot->connects > 0u ? snapshot->connects - 1u : 0u;
+	now_ms = snapshot->clock.now_ms;
+	ts_ms = (double)snapshot_clock_ms(&snapshot->clock);
 
-	(void)cJSON_AddNumberToObject(root, "v", 1);
-	(void)cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms());
-	(void)cJSON_AddNumberToObject(root, "uptime_ms", (double)uptime_ms());
-	(void)cJSON_AddNumberToObject(root, "reconnects", (double)reconnects);
-	if (s_free_heap_source != NULL && s_free_heap_source(&free_bytes)) {
-		(void)cJSON_AddNumberToObject(root, "free_heap_bytes",
-					      (double)free_bytes);
+	if (cJSON_AddNumberToObject(root, "v", 1) == NULL ||
+	    cJSON_AddNumberToObject(root, "ts", ts_ms) == NULL ||
+	    cJSON_AddNumberToObject(root, "uptime_ms", (double)now_ms) ==
+		    NULL ||
+	    cJSON_AddNumberToObject(root, "reconnects", (double)reconnects) ==
+		    NULL ||
+	    (has_free_heap &&
+	     cJSON_AddNumberToObject(root, "free_heap_bytes",
+				     (double)free_bytes) == NULL)) {
+		cJSON_Delete(root);
+		return false;
 	}
 
 	printed = cJSON_PrintUnformatted(root);
@@ -1028,40 +1207,74 @@ static bool build_health_payload(char **out_payload)
  */
 hq_integration_result_t nodered_integration_publish_health(void)
 {
+	nodered_health_snapshot_t snapshot;
 	char *payload = NULL;
+	uint32_t free_bytes = 0;
+	bool has_free_heap;
 
-	if (!s_integration.initialized) {
+	/* The lock is held for the snapshot only: the document is built and
+	 * published outside it, so the health timer never blocks the poll thread
+	 * for the length of a publication. */
+	take_health_snapshot(&snapshot);
+
+	if (!snapshot.initialized) {
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
-	if (!s_integration.connected || !mqtt_app_is_connected()) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	if (!snapshot.connected || !mqtt_app_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
 		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
 	}
 
-	if (!build_health_payload(&payload)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_NO_RESOURCE;
+	has_free_heap = s_free_heap_source != NULL &&
+			s_free_heap_source(&free_bytes);
+	if (!build_health_payload(&snapshot, has_free_heap, free_bytes,
+				  &payload)) {
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
 		return HQ_INTEGRATION_ERR_NO_RESOURCE;
 	}
 
-	if (!mqtt_app_publish(s_integration.health_topic, payload,
-			      NODERED_HEALTH_QOS, false)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	if (!mqtt_app_publish(snapshot.topic, payload, NODERED_HEALTH_QOS,
+			      false)) {
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		cJSON_free(payload);
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
 	cJSON_free(payload);
-	s_integration.last_error = 0;
+	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
 
 /** OSAL timer callback: one `health` document per configured period. */
 static void health_timer_callback(osal_timer_id_t timer_id)
 {
-	(void)timer_id;
+	bool admitted;
+
+	/* The check and the count are one critical section, so exactly one of
+	 * the two holds: either the shutdown sees this publication in flight
+	 * and waits it out, or this callback sees its generation disarmed and
+	 * stays away from the session it is tearing down. A callback the timer
+	 * task delivers around a shutdown carries the handle of the timer that
+	 * expired it, which is the armed one only while that timer's session
+	 * runs; the handle of a deleted timer - or of a timer a re-init armed
+	 * after it - is not. */
+	state_lock();
+	admitted = timer_id == s_armed_health_timer;
+	if (admitted) {
+		s_health_callbacks_active++;
+	}
+	state_unlock();
+
+	if (!admitted) {
+		return;
+	}
 
 	(void)nodered_integration_publish_health();
+
+	state_lock();
+	s_health_callbacks_active--;
+	state_unlock();
 }
 
 /**
@@ -1073,6 +1286,9 @@ static void health_timer_callback(osal_timer_id_t timer_id)
  */
 static void start_health_timer(void)
 {
+	/* A session without a period publishes no periodic health document;
+	 * nothing is armed, so a callback left over from the previous timer is
+	 * turned away by the handle check just the same. */
 	if (s_health_period_s == 0u) {
 		return;
 	}
@@ -1084,7 +1300,19 @@ static void start_health_timer(void)
 		osal_log_warning("[nodered] health timer not created");
 		return;
 	}
+
+	/* The timer is armed before it is started, so the callback of its first
+	 * expiry is admitted. A re-init arms a fresh timer with a fresh handle:
+	 * a callback still pending from the timer the previous session deleted
+	 * carries the old handle, which is not the armed one. */
+	state_lock();
+	s_armed_health_timer = s_health_timer;
+	state_unlock();
+
 	if (osal_timer_start(s_health_timer, 0u) != OSAL_SUCCESS) {
+		state_lock();
+		s_armed_health_timer = NULL;
+		state_unlock();
 		osal_log_warning("[nodered] health timer not started");
 		(void)osal_timer_delete(s_health_timer, 0u);
 		return;
@@ -1093,15 +1321,56 @@ static void start_health_timer(void)
 	s_health_timer_created = true;
 }
 
+/**
+ * Stop the health timer and wait out a publication it is still running.
+ *
+ * The timer is disarmed first: from that moment no callback is admitted any
+ * more, whichever timer it comes from, so a publication the shutdown waits
+ * out below is one that was already in flight. The shutdown itself is not
+ * synchronous on every OSAL: osal_timer_delete() does not join a running or a
+ * still pending callback everywhere (the ESP-IDF one queues xTimerDelete()
+ * and returns), so the stop and the delete are commanded with
+ * OSAL_MAX_DELAY (a full command queue must not lose the shutdown of the
+ * timer) and their results are checked, and a publication that had already
+ * started is waited out: until it has returned, the session state it reads
+ * must stay alive.
+ */
 static void stop_health_timer(void)
 {
+	uint32_t active;
+
 	if (!s_health_timer_created) {
 		return;
 	}
 
-	(void)osal_timer_stop(s_health_timer, 0u);
-	(void)osal_timer_delete(s_health_timer, 0u);
+	/* Disarm before the timer is touched: a callback the timer task
+	 * delivers from here on - including one still pending when the delete
+	 * below is queued - carries the handle of the disarmed timer and is
+	 * turned away. */
+	state_lock();
+	s_armed_health_timer = NULL;
+	state_unlock();
+
+	if (osal_timer_stop(s_health_timer, OSAL_MAX_DELAY) != OSAL_SUCCESS) {
+		osal_log_warning("[nodered] health timer not stopped");
+	}
+	if (osal_timer_delete(s_health_timer, OSAL_MAX_DELAY) != OSAL_SUCCESS) {
+		osal_log_warning("[nodered] health timer not deleted");
+	}
 	s_health_timer_created = false;
+
+	/* A publication that was admitted before the disarm is waited out under
+	 * the same lock it is counted under, so the loop reads the count of a
+	 * moment instead of racing the decrement of a callback that is still
+	 * publishing. */
+	do {
+		state_lock();
+		active = s_health_callbacks_active;
+		state_unlock();
+		if (active > 0u) {
+			(void)osal_task_delay_ms(1u);
+		}
+	} while (active > 0u);
 }
 
 /**
@@ -1126,6 +1395,19 @@ void nodered_integration_set_free_heap_source(bool (*source)(uint32_t *bytes))
 void nodered_integration_set_health_period_s(uint32_t period_s)
 {
 	s_health_period_s = period_s;
+}
+
+/**
+ * Replace the sequence number of the last event published: the next event of
+ * the session is numbered from here.
+ *
+ * Only tests use it: reaching the end of the 32-bit counter takes four billion
+ * events, so the refusal of a publication at UINT32_MAX is verified from a
+ * counter set next to it.
+ */
+void nodered_integration_set_event_seq(uint32_t seq)
+{
+	s_integration.event_seq = seq;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1354,7 +1636,7 @@ static void publish_command_result(const char *name, const char *corr_id,
 			   s_integration.site_id,
 			   s_integration.integration_id, name);
 	if (written < 0 || (size_t)written >= sizeof(topic)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		set_last_error(HQ_INTEGRATION_ERR_INVALID_ARGUMENT);
 		cJSON_Delete(response);
 		osal_log_warning("[nodered] command result topic too long");
 		return;
@@ -1403,12 +1685,12 @@ static void publish_command_result(const char *name, const char *corr_id,
 	printed = cJSON_PrintUnformatted(result);
 	cJSON_Delete(result);
 	if (printed == NULL) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
 		return;
 	}
 
 	if (!mqtt_app_publish(topic, printed, NODERED_COMMAND_QOS, false)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		osal_log_warning(
 			"[nodered] command result publication failed (len=%u)",
 			(unsigned)strlen(printed));
@@ -1587,11 +1869,16 @@ static void command_window_store(const char *command_id,
  */
 static bool command_is_expired(const cJSON *expires_at)
 {
-	if (!s_integration.clock_valid) {
+	nodered_clock_snapshot_t clock;
+
+	/* A snapshot under the state lock: the heartbeat callback of the poll
+	 * thread moves the wall clock while commands are being answered. */
+	take_clock_snapshot(&clock);
+	if (!clock.valid) {
 		return false;
 	}
 
-	return expires_at->valuedouble < (double)wall_clock_ms();
+	return expires_at->valuedouble < (double)snapshot_clock_ms(&clock);
 }
 
 static void nodered_integration_on_message(const char *topic,
@@ -1863,7 +2150,7 @@ static bool ensure_heartbeat_subscription(void)
 	if (!mqtt_app_subscribe_persistent(
 		    s_integration.heartbeat_topic, NODERED_HEARTBEAT_QOS,
 		    nodered_integration_on_heartbeat_message)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		osal_log_warning("[nodered] heartbeat subscription failed");
 		return false;
 	}
@@ -1891,7 +2178,7 @@ static bool ensure_command_subscription(void)
 	if (!mqtt_app_subscribe_persistent(s_integration.command_filter,
 					   NODERED_COMMAND_QOS,
 					   nodered_integration_on_message)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		osal_log_warning("[nodered] command subscription failed");
 		return false;
 	}
@@ -1923,20 +2210,26 @@ static void nodered_integration_on_connect(void)
 {
 	char *meta = NULL;
 
+	/* The session the health timer reports on starts here: the timer thread
+	 * reads this state under the same lock. */
+	state_lock();
 	s_integration.connected = true;
 	s_integration.meta_published = false;
 	s_integration.last_error = 0;
 	s_integration.connects++;
+	state_unlock();
 
 	osal_log_info("[nodered] connected to %s", s_integration.endpoint);
 
 	if (build_meta_payload(&meta)) {
 		if (publish_retained(s_integration.meta_topic, meta)) {
+			state_lock();
 			s_integration.meta_published = true;
+			state_unlock();
 		}
 		cJSON_free(meta);
 	} else {
-		s_integration.last_error = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
 	}
 
 	publish_availability(NODERED_AVAILABILITY_ONLINE);
@@ -1963,8 +2256,10 @@ static void nodered_integration_on_disconnect(mqtt_disconnect_reason_t reason)
 {
 	(void)reason;
 
+	state_lock();
 	s_integration.connected = false;
 	s_integration.meta_published = false;
+	state_unlock();
 
 	osal_log_info("[nodered] disconnected from %s", s_integration.endpoint);
 }
@@ -1972,7 +2267,7 @@ static void nodered_integration_on_disconnect(mqtt_disconnect_reason_t reason)
 static void
 nodered_integration_on_connect_failure(mqtt_connect_failure_reason_t reason)
 {
-	s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+	set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 
 	osal_log_warning("[nodered] connect to %s failed (reason=%d)",
 			 s_integration.endpoint, (int)reason);
@@ -2044,6 +2339,17 @@ hq_integration_init(const hq_integration_config_t *config)
 	if (!meta_entities_are_valid(config->meta_entities_json)) {
 		osal_log_error("[nodered] meta entities are not a JSON array");
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	/* The lock the health timer shares the session state through: it exists
+	 * before the timer and before the transport can report a connection. */
+	if (!s_state_lock_created) {
+		if (osal_mutex_create(&s_state_lock, "nodered_state") !=
+		    OSAL_SUCCESS) {
+			osal_log_error("[nodered] state lock not created");
+			return HQ_INTEGRATION_ERR_NO_RESOURCE;
+		}
+		s_state_lock_created = true;
 	}
 
 	reset_state();
@@ -2136,14 +2442,20 @@ hq_integration_init(const hq_integration_config_t *config)
 
 	/* The transport may report the connection synchronously (a mock or an
 	 * already open session), so the state is initialized before the start. */
+	state_lock();
 	s_integration.initialized = true;
 	s_integration.last_error = 0;
 	/* The boot id of this session: it is the half of the `event_id` that
 	 * tells this start of the device from the previous one. */
 	s_integration.boot_id = uptime_ms();
+	state_unlock();
+	/* The transport may report the connection from mqtt_app_init() itself
+	 * (the connect callback), so the lock is not held across it. */
 	mqtt_app_init();
 	s_integration.mqtt_started = true;
+	state_lock();
 	s_integration.connected = mqtt_app_is_connected();
+	state_unlock();
 	start_health_timer();
 
 	osal_log_info("[nodered] initialized (id=%s, site=%s, endpoint=%s)",
@@ -2154,8 +2466,11 @@ hq_integration_init(const hq_integration_config_t *config)
 
 void hq_integration_deinit(void)
 {
-	/* The timer publishes on its own thread: it goes first, before the
-	 * session it reports on ends. */
+	bool connected = false;
+
+	/* The timer publishes on its own thread: it goes first, and its shutdown
+	 * is synchronous (see stop_health_timer()), so no publication of it is
+	 * running when the session it reports on ends. */
 	stop_health_timer();
 
 	if (s_integration.initialized && s_integration.mqtt_started) {
@@ -2163,9 +2478,14 @@ void hq_integration_deinit(void)
 		 * transport sends suppresses the will, so the shutdown reports
 		 * `offline` itself. */
 		publish_availability(NODERED_AVAILABILITY_OFFLINE);
+		/* The connection is read under the state lock: a disconnect the
+		 * transport reports from its own thread moves it. */
+		state_lock();
+		connected = s_integration.connected;
+		state_unlock();
 		/* Give the transport its bounded flush window; see
 		 * NODERED_OFFLINE_FLUSH_MS. */
-		if (s_integration.connected) {
+		if (connected) {
 			(void)osal_task_delay_ms(NODERED_OFFLINE_FLUSH_MS);
 		}
 		/* The persistent subscriptions are consumer-owned state that
@@ -2181,12 +2501,21 @@ void hq_integration_deinit(void)
 		mqtt_app_deinit();
 	}
 
+	/* No other thread reads the state the lock protected anymore - the
+	 * health timer is gone and the transport is stopped: it goes with the
+	 * session. The lock itself stays: a health callback that was preempted
+	 * on its way into state_lock() may still take it after this deinit
+	 * returned, so the handle must remain valid (see the note at
+	 * s_state_lock). */
+	state_lock();
 	reset_state();
+	state_unlock();
 }
 
 hq_integration_result_t hq_integration_publish_state(const char *state_json)
 {
 	hq_integration_result_t built;
+	bool connected;
 
 	if (!s_integration.initialized) {
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
@@ -2195,15 +2524,20 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json)
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
-	if (!s_integration.connected || !mqtt_app_is_connected()) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	/* A snapshot of the connection, not a read beside it: the transport
+	 * reports it from its own thread. */
+	state_lock();
+	connected = s_integration.connected;
+	state_unlock();
+	if (!connected || !mqtt_app_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
 		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
 	}
 
 	built = build_state_payload(state_json, s_integration.last_state,
 				    sizeof(s_integration.last_state));
 	if (built != HQ_INTEGRATION_OK) {
-		s_integration.last_error = built;
+		set_last_error(built);
 		return built;
 	}
 
@@ -2215,7 +2549,7 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json)
 	}
 
 	s_integration.published_states++;
-	s_integration.last_error = 0;
+	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
 
@@ -2230,7 +2564,7 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 		s_integration.command_handler = NULL;
 		s_integration.command_user_data = NULL;
 		drop_command_subscription();
-		s_integration.last_error = 0;
+		set_last_error(0);
 		return HQ_INTEGRATION_OK;
 	}
 
@@ -2242,7 +2576,7 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
-	s_integration.last_error = 0;
+	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
 
@@ -2255,6 +2589,7 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 	char event_id[NODERED_EVENT_ID_MAX_LEN];
 	char *printed = NULL;
 	uint32_t seq;
+	bool connected;
 	hq_integration_result_t result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 
 	if (!s_integration.initialized) {
@@ -2274,15 +2609,28 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 		}
 	}
 
-	if (!s_integration.connected || !mqtt_app_is_connected()) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	/* A snapshot of the connection, not a read beside it: the transport
+	 * reports it from its own thread. */
+	state_lock();
+	connected = s_integration.connected;
+	state_unlock();
+	if (!connected || !mqtt_app_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
 		result = HQ_INTEGRATION_ERR_NOT_CONNECTED;
 		goto done;
 	}
 
 	/* The sequence number of the next event: it advances only once the event
 	 * is on the wire, so a publication that failed is retried with the same
-	 * `seq` and `event_id` instead of a gap. */
+	 * `seq` and `event_id` instead of a gap. It never wraps back to 1: a
+	 * consumer that de-duplicates on `event_id` would take the event of a
+	 * wrapped counter for the first event of this boot. */
+	if (s_integration.event_seq == UINT32_MAX) {
+		osal_log_error("[nodered] event sequence number exhausted");
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
 	seq = s_integration.event_seq + 1u;
 	if (!build_event_id(seq, event_id, sizeof(event_id))) {
 		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
@@ -2294,12 +2642,20 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
 		goto done;
 	}
-	(void)cJSON_AddNumberToObject(root, "v", 1);
-	(void)cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms());
-	(void)cJSON_AddNumberToObject(root, "seq", (double)seq);
-	(void)cJSON_AddStringToObject(root, "event_id", event_id);
-	(void)cJSON_AddStringToObject(root, "entity", entity);
-	(void)cJSON_AddStringToObject(root, "name", name);
+	/* Every member but `data` is required by the event_payload schema: a
+	 * document that lost one to an allocation failure would be published as a
+	 * schema-invalid event, and its `seq` would be spent, so the publication
+	 * is refused here and the sequence number is left untouched. */
+	if (cJSON_AddNumberToObject(root, "v", 1) == NULL ||
+	    cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms()) ==
+		    NULL ||
+	    cJSON_AddNumberToObject(root, "seq", (double)seq) == NULL ||
+	    cJSON_AddStringToObject(root, "event_id", event_id) == NULL ||
+	    cJSON_AddStringToObject(root, "entity", entity) == NULL ||
+	    cJSON_AddStringToObject(root, "name", name) == NULL) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
 	if (data != NULL) {
 		if (cJSON_AddItemToObject(root, "data", data) == 0) {
 			result = HQ_INTEGRATION_ERR_NO_RESOURCE;
@@ -2323,13 +2679,13 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 
 	if (!mqtt_app_publish(s_integration.event_topic, printed,
 			      NODERED_EVENT_QOS, false)) {
-		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		result = HQ_INTEGRATION_ERR_TRANSPORT;
 		goto done;
 	}
 
 	s_integration.event_seq = seq;
-	s_integration.last_error = 0;
+	set_last_error(0);
 	result = HQ_INTEGRATION_OK;
 
 done:
@@ -2352,7 +2708,7 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 	if (handler == NULL) {
 		s_integration.heartbeat_handler = NULL;
 		s_integration.heartbeat_user_data = NULL;
-		s_integration.last_error = 0;
+		set_last_error(0);
 		return HQ_INTEGRATION_OK;
 	}
 
@@ -2363,7 +2719,7 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
-	s_integration.last_error = 0;
+	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
 
@@ -2443,6 +2799,7 @@ hq_integration_status(hq_integration_status_t *out_status)
 
 	/* READY is the state a consumer waits for before it sends a command: the
 	 * session is up and the device has said what it is (`meta`). */
+	state_lock();
 	out_status->connection = (s_integration.meta_published &&
 				  s_integration.connected) ?
 					 HQ_INTEGRATION_CONNECTION_READY :
@@ -2453,6 +2810,7 @@ hq_integration_status(hq_integration_status_t *out_status)
 	out_status->last_error = s_integration.last_error;
 	out_status->published_states = s_integration.published_states;
 	out_status->received_commands = s_integration.received_commands;
+	state_unlock();
 
 	return HQ_INTEGRATION_OK;
 }
