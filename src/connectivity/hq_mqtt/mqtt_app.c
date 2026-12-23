@@ -61,6 +61,7 @@ typedef struct {
 	char topic[MQTT_APP_TOPIC_MAX_LEN];
 	char message[MQTT_APP_MESSAGE_MAX_LEN];
 	int qos;
+	bool retain;
 } mqtt_cmd_t;
 
 typedef struct {
@@ -1008,7 +1009,8 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 
 	(void)hq_mqtt_backend_publish(mqtt_state.session,
 				      mqtt_state.publish_topic,
-				      mqtt_state.publish_message, cmd->qos);
+				      mqtt_state.publish_message, cmd->qos,
+				      cmd->retain);
 
 	if (cmd->qos == 1)
 		(void)osal_timer_start(mqtt_timers.puback, 0);
@@ -1708,7 +1710,8 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 	return true;
 }
 
-bool mqtt_app_post_data(const char *topic, const char *message, int qos)
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+		      bool retain)
 {
 	if (!mqtt_state.initialized || !topic || !message)
 		return false;
@@ -1728,12 +1731,18 @@ bool mqtt_app_post_data(const char *topic, const char *message, int qos)
 	cmd.topic[sizeof(cmd.topic) - 1] = '\0';
 	cmd.message[sizeof(cmd.message) - 1] = '\0';
 	cmd.qos = qos;
+	cmd.retain = retain;
 
 	if (osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0) != OSAL_SUCCESS)
 		return false;
 
 	hq_mqtt_backend_wakeup();
 	return true;
+}
+
+bool mqtt_app_post_data(const char *topic, const char *message, int qos)
+{
+	return mqtt_app_publish(topic, message, qos, false);
 }
 
 bool mqtt_app_is_connected(void)

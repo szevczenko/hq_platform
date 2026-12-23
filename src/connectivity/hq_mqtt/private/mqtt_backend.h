@@ -158,7 +158,8 @@ void hq_mqtt_backend_abort(hq_mqtt_backend_session_t *session);
 void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session);
 
 bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
-			     const char *topic, const char *message, int qos);
+			     const char *topic, const char *message, int qos,
+			     bool retain);
 bool hq_mqtt_backend_subscribe(hq_mqtt_backend_session_t *session,
 			       const char *topic, int qos);
 bool hq_mqtt_backend_unsubscribe(hq_mqtt_backend_session_t *session,

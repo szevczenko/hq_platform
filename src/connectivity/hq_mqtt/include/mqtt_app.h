@@ -123,6 +123,17 @@ typedef struct {
 void mqtt_app_init(void);
 void mqtt_app_deinit(void);
 
+/**
+ * @brief Publish a message, optionally flagged as retained.
+ *
+ * `retain` maps to the MQTT PUBLISH retain flag: the broker keeps the message
+ * as the retained message of `topic` and delivers it to later subscribers.
+ * An empty payload with `retain = true` deletes the retained message.
+ */
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+		      bool retain);
+
+/** Equivalent to mqtt_app_publish(..., retain = false). */
 bool mqtt_app_post_data(const char *topic, const char *message, int qos);
 bool mqtt_app_is_connected(void);
 

@@ -354,7 +354,8 @@ void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session)
 }
 
 bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
-			     const char *topic, const char *message, int qos)
+			     const char *topic, const char *message, int qos,
+			     bool retain)
 {
 	struct mg_mqtt_opts opts;
 
@@ -367,6 +368,7 @@ bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
 	opts.topic = mg_str(topic);
 	opts.version = 4;
 	opts.message = mg_str(message);
+	opts.retain = retain;
 
 	(void)mg_mqtt_pub(session->nc, &opts);
 	return true;

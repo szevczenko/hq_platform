@@ -21,6 +21,8 @@
 #endif
 
 #define TEST_TOPIC "hq/test/functional"
+#define TEST_RETAIN_TOPIC "hq/test/functional/retained"
+#define TEST_NONRETAIN_TOPIC "hq/test/functional/nonretained"
 #define TEST_TIMEOUT_MS 3000U
 #define TEST_WAIT_STEP_MS 50U
 #define TEST_WAIT_TOTAL_MS 10000U
@@ -202,10 +204,8 @@ void tearDown(void)
 	teardown_fs();
 }
 
-static void test_connect_sub_pub_unsub_and_reconfigure(void)
+static void connect_to_test_broker(void)
 {
-	int initial_count;
-
 	/* Provision cert files from host FS into OSAL FS */
 	TEST_ASSERT_TRUE_MESSAGE(provision_cert_file("ca.crt", "ca.crt"),
 				 "CA cert provisioned to OSAL FS");
@@ -241,6 +241,13 @@ static void test_connect_sub_pub_unsub_and_reconfigure(void)
 	mqtt_app_init();
 	TEST_ASSERT_TRUE_MESSAGE(wait_for_connected(true),
 				 "MQTT connected to broker");
+}
+
+static void test_connect_sub_pub_unsub_and_reconfigure(void)
+{
+	int initial_count;
+
+	connect_to_test_broker();
 
 	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_subscribe(TEST_TOPIC, 0,
 						    on_mqtt_message,
@@ -293,9 +300,73 @@ static void test_connect_sub_pub_unsub_and_reconfigure(void)
 				  "Disconnected cleanly after final deinit");
 }
 
+static void test_retained_publish_delivered_to_late_subscriber(void)
+{
+	connect_to_test_broker();
+
+	/* Publish both messages before subscribing: the broker must deliver only
+	 * the retained one when the subscription is established later. */
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_publish(TEST_RETAIN_TOPIC,
+						  "retained-payload", 0, true),
+				 "Retained publish succeeded");
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_publish(TEST_NONRETAIN_TOPIC,
+						  "nonretained-payload", 0,
+						  false),
+				 "Non-retained publish succeeded");
+	(void)osal_task_delay_ms(500U);
+
+	g_msg_received = false;
+	g_msg_count = 0;
+	memset(g_last_topic, 0, sizeof(g_last_topic));
+	memset(g_last_payload, 0, sizeof(g_last_payload));
+
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_subscribe(TEST_RETAIN_TOPIC, 0,
+						    on_mqtt_message,
+						    TEST_TIMEOUT_MS),
+				 "Subscribe to retained topic succeeded");
+	TEST_ASSERT_TRUE_MESSAGE(wait_for_message(),
+				 "Retained message delivered on late subscribe");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE(TEST_RETAIN_TOPIC, g_last_topic,
+					 "Retained callback topic matches");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE("retained-payload", g_last_payload,
+					 "Retained callback payload matches");
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_unsubscribe(TEST_RETAIN_TOPIC,
+						      TEST_TIMEOUT_MS),
+				 "Unsubscribe from retained topic succeeded");
+
+	g_msg_received = false;
+	g_msg_count = 0;
+	memset(g_last_topic, 0, sizeof(g_last_topic));
+	memset(g_last_payload, 0, sizeof(g_last_payload));
+
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_subscribe(TEST_NONRETAIN_TOPIC, 0,
+						    on_mqtt_message,
+						    TEST_TIMEOUT_MS),
+				 "Subscribe to non-retained topic succeeded");
+	(void)osal_task_delay_ms(1500U);
+	TEST_ASSERT_FALSE_MESSAGE(g_msg_received,
+				  "Non-retained message not delivered later");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(0, g_msg_count,
+				      "No callback for non-retained topic");
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_unsubscribe(TEST_NONRETAIN_TOPIC,
+						      TEST_TIMEOUT_MS),
+				 "Unsubscribe from non-retained topic succeeded");
+
+	/* Delete the retained message so repeated runs start clean. */
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_publish(TEST_RETAIN_TOPIC, "", 0,
+						  true),
+				 "Retained clear publish succeeded");
+	(void)osal_task_delay_ms(200U);
+
+	mqtt_app_deinit();
+	TEST_ASSERT_FALSE_MESSAGE(mqtt_app_is_connected(),
+				  "Disconnected cleanly after retain test");
+}
+
 static void mqtt_functional_tests_run(void)
 {
 	RUN_TEST(test_connect_sub_pub_unsub_and_reconfigure);
+	RUN_TEST(test_retained_publish_delivered_to_late_subscriber);
 }
 
 #ifdef ESP_PLATFORM
