@@ -419,6 +419,7 @@ nothing in that case.
 | Symbol | Meaning |
 | --- | --- |
 | `HQ_CONTRACT_<ID>_SCHEMA_VERSION`, `_ID`, `_NAME`, `_DESCRIPTION`, `_PROFILE` | Contract identity |
+| `HQ_CONTRACT_<ID>_REV`, `_REV_U32` | Contract revision: 8 hex digits of the SHA-256 over the canonical JSON of the device document and its entity types, as a string and as a 32-bit value |
 | `HQ_CONTRACT_<ID>_VALUE_*`, `hq_contract_<id>_value_type_t` | Value types of the format |
 | `HQ_CONTRACT_<ID>_KIND_*`, `hq_contract_<id>_entity_kind_t` | Entity kinds |
 | `HQ_CONTRACT_<ID>_ENTITY_<ENTITY>`, `hq_contract_<id>_entity_t` | Entity identifiers |

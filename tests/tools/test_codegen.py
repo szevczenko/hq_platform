@@ -219,6 +219,88 @@ def test_generate_writes_headers_with_the_contract_identifiers(tmp_path):
     assert "HQ_MQTT_TOPIC_COUNT 15u" in topics_text
 
 
+def _reverse_keys(value):
+    """Copy ``value`` with every mapping's keys in the opposite order."""
+
+    if isinstance(value, dict):
+        return {key: _reverse_keys(value[key]) for key in reversed(list(value))}
+    if isinstance(value, list):
+        return [_reverse_keys(item) for item in value]
+    return value
+
+
+def test_contract_revision_is_stable_and_emitted(tmp_path):
+    """The contract revision is 8 hex digits, stable across loads, and emitted."""
+
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    device_path = write_device(tmp_path, base_device())
+
+    first = contract.load_device(device_path, entities_dirs=[entity_dir])
+    second = contract.load_device(device_path, entities_dirs=[entity_dir])
+
+    rev = first.contract_rev
+    assert len(rev) == 8
+    assert all(char in "0123456789abcdef" for char in rev)
+    assert second.contract_rev == rev
+
+    out_dir = tmp_path / "gen"
+    assert (
+        generate.main(
+            [
+                str(device_path),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
+    text = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
+    assert f'#define HQ_CONTRACT_DEMO_DEVICE_REV "{rev}"' in text
+    assert f"#define HQ_CONTRACT_DEMO_DEVICE_REV_U32 0x{rev}u" in text
+
+
+def test_contract_revision_is_stable_across_key_order(tmp_path):
+    """Reordering mapping keys of the documents does not change the revision."""
+
+    original_dir = tmp_path / "original"
+    entity_dir = write_entities(original_dir, base_entity_type())
+    device_path = write_device(original_dir, base_device())
+    original = contract.load_device(device_path, entities_dirs=[entity_dir])
+
+    reordered_dir = tmp_path / "reordered"
+    reordered_entity_dir = write_entities(reordered_dir, _reverse_keys(base_entity_type()))
+    reordered_path = write_device(reordered_dir, _reverse_keys(base_device()))
+    reordered = contract.load_device(reordered_path, entities_dirs=[reordered_entity_dir])
+
+    assert reordered.contract_rev == original.contract_rev
+
+
+def test_contract_revision_changes_with_a_referenced_entity_type(tmp_path):
+    """Only a change of a referenced entity type changes the revision."""
+
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    device_path = write_device(tmp_path, base_device())
+    original = contract.load_device(device_path, entities_dirs=[entity_dir]).contract_rev
+
+    unrelated = base_entity_type()
+    unrelated["type"]["id"] = "unrelated_type"
+    write_entity_type(entity_dir, unrelated, name="unrelated_type")
+    assert (
+        contract.load_device(device_path, entities_dirs=[entity_dir]).contract_rev
+        == original
+    )
+
+    changed = base_entity_type()
+    changed["state"].append({"id": "extra", "type": "bool"})
+    write_entity_type(entity_dir, changed)
+    assert (
+        contract.load_device(device_path, entities_dirs=[entity_dir]).contract_rev
+        != original
+    )
+
+
 def test_generate_cli_is_the_documented_command(tmp_path):
     """``python tools/codegen/generate.py <contract> --out <dir>`` works standalone."""
 

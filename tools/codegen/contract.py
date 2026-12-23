@@ -23,6 +23,7 @@ The format is documented in ``docs/CONTRACTS.md``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -119,6 +120,7 @@ class DeviceContract:
     entities: tuple[Entity, ...]
     commands: tuple[Command, ...]
     parameters: tuple[ValueField, ...]
+    contract_rev: str = ""
     source: Path | None = dataclass_field(default=None, compare=False)
 
 
@@ -642,6 +644,28 @@ def configure_command() -> Command:
     )
 
 
+def contract_rev(
+    device_document: Mapping[str, Any],
+    entity_type_documents: Mapping[str, Mapping[str, Any]],
+) -> str:
+    """Revision of one device contract: 8 hex digits of the contract SHA-256.
+
+    The hash covers the device document and every entity type document it
+    references, serialized as canonical JSON: keys sorted and no whitespace, so
+    a change of key order does not change the revision while a change of any
+    referenced type does.
+    """
+
+    canonical = json.dumps(
+        {"device": device_document, "entities": dict(entity_type_documents)},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return digest[:8]
+
+
 def _build_device(
     document: Mapping[str, Any],
     source: Path,
@@ -674,6 +698,16 @@ def _build_device(
                 type=entity["type"],
             )
         )
+    referenced_documents: dict[str, Mapping[str, Any]] = {}
+    for entity in document["entities"]:
+        type_name = entity["type"]
+        if type_name in referenced_documents:
+            continue
+        declared = entity_types.get(type_name)
+        referenced_documents[type_name] = (
+            declared.document if declared is not None and declared.document is not None else {}
+        )
+
     return DeviceContract(
         schema_version=document["schema_version"],
         id=device["id"],
@@ -691,5 +725,6 @@ def _build_device(
         )
         + (configure_command(),),
         parameters=tuple(_build_field(item) for item in document["parameters"]),
+        contract_rev=contract_rev(document, referenced_documents),
         source=source,
     )

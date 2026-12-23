@@ -130,6 +130,8 @@ def render_device_header(
     out.append(f"#define {prefix}_NAME {_c_string(device.name)}")
     out.append(f"#define {prefix}_DESCRIPTION {_c_string(device.description)}")
     out.append(f"#define {prefix}_PROFILE {_c_string(device.profile)}")
+    out.append(f"#define {prefix}_REV {_c_string(device.contract_rev)}")
+    out.append(f"#define {prefix}_REV_U32 0x{device.contract_rev}u")
     out.append("")
 
     out.extend(_render_value_type_enum(prefix))
