@@ -2,6 +2,21 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
+  if(CONFIG_HQ_INPUT)
+    add_executable(hq_level_input_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_input/hq_level_input_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/io/hq_input/hq_level_input.c
+    )
+    target_include_directories(hq_level_input_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/io/hq_input/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    )
+    target_compile_options(hq_level_input_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_level_input_tests unity)
+    add_test(NAME hq_level_input_tests COMMAND hq_level_input_tests)
+    set_tests_properties(hq_level_input_tests PROPERTIES LABELS "unit;io;input")
+  endif()
+
   if(CONFIG_HQ_OUTPUT)
     add_executable(hq_output_tests
       ${CMAKE_CURRENT_SOURCE_DIR}/hq_output/hq_output_test.c
