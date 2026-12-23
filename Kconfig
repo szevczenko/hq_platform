@@ -152,6 +152,7 @@ endmenu
 
 source "src/core/hq_osal/Kconfig"
 source "src/domain/hq_liveness/Kconfig"
+source "src/domain/hq_entity/Kconfig"
 source "src/domain/hq_puzzle/Kconfig"
 source "src/hal/hq_hal/Kconfig"
 source "src/fieldbus/hq_can/Kconfig"

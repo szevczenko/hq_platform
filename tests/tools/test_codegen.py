@@ -47,6 +47,7 @@ VALIDATOR = REPO_ROOT / "tools" / "codegen" / "validate.py"
 DEMO_SOURCE = REPO_ROOT / "examples" / "common" / "contract_demo.c"
 APP_SERVICES_INCLUDE = REPO_ROOT / "src" / "core" / "hq_app_services" / "include"
 OSAL_INCLUDE = REPO_ROOT / "src" / "core" / "hq_osal" / "include"
+ENTITY_INCLUDE = REPO_ROOT / "src" / "domain" / "hq_entity" / "include"
 
 
 # --------------------------------------------------------------------------
@@ -2005,6 +2006,143 @@ def test_generate_rejects_a_broken_mqtt_contract(tmp_path):
 
     assert result == 1
     assert not out_dir.exists()
+
+
+# --------------------------------------------------------------------------
+# Entity descriptor table
+# --------------------------------------------------------------------------
+
+
+def test_entity_table_compiles_and_describes_all_eight_instances(tmp_path):
+    out_dir = tmp_path / "gen"
+    assert (
+        generate.main([str(DEVICES_DIR / "er_multi_io.yaml"), "--out", str(out_dir)])
+        == 0
+    )
+    source = tmp_path / "entity_table.c"
+    source.write_text(
+        "#define HQ_CONTRACT_ENTITY_TABLE\n"
+        '#include "hq_contract_er_multi_io.h"\n'
+        "#include <string.h>\n"
+        "int main(void)\n"
+        "{\n"
+        "\tconst hq_entity_device_desc_t *device = &hq_contract_er_multi_io_entity_table;\n"
+        "\tconst hq_entity_desc_t *out;\n"
+        "\tconst hq_entity_desc_t *in;\n"
+        "\tif (device->entity_count != 8u) return 1;\n"
+        "\tout = &device->entities[0];\n"
+        "\tin = &device->entities[4];\n"
+        "\tif (strcmp(out->id, \"out1\") || strcmp(out->type, \"output\")) return 2;\n"
+        "\tif (out->state_count != 2u || out->state[1].type != HQ_ENTITY_VALUE_UINT) return 3;\n"
+        "\tif (out->state[1].min.as.uint_value != 0u ||\n"
+        "\t    out->state[1].max.as.uint_value != 100u) return 4;\n"
+        "\tif (out->command_count != 2u || out->commands[0].param_count != 2u) return 5;\n"
+        "\tif (strcmp(out->commands[0].id, \"set\") ||\n"
+        "\t    strcmp(out->commands[0].wire_name, \"out1.set\")) return 6;\n"
+        "\tif (!out->commands[0].params[0].required ||\n"
+        "\t    out->commands[0].params[1].max.as.uint_value != 100u) return 7;\n"
+        "\tif (out->parameter_count != 2u ||\n"
+        "\t    out->parameters[0].default_value.type != HQ_ENTITY_VALUE_BOOL ||\n"
+        "\t    out->parameters[0].default_value.as.boolean) return 8;\n"
+        "\tif (out->parameters[1].default_value.type != HQ_ENTITY_VALUE_ENUM ||\n"
+        "\t    strcmp(out->parameters[1].default_value.as.string, \"off\") ||\n"
+        "\t    out->parameters[1].enum_value_count != 3u) return 9;\n"
+        "\tif (in->event_count != 2u || strcmp(in->events[0], \"activated\")) return 10;\n"
+        "\tif (in->parameters[1].default_value.as.uint_value != 50u ||\n"
+        "\t    in->parameters[1].max.as.uint_value != 5000u) return 11;\n"
+        "\tif (device->command_count != 1u ||\n"
+        "\t    strcmp(device->commands[0].wire_name, \"configure\") ||\n"
+        "\t    device->commands[0].param_count != 3u) return 12;\n"
+        "\treturn 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    binary = tmp_path / "entity_table"
+    _compile(source, [out_dir, ENTITY_INCLUDE], binary)
+    assert subprocess.run([str(binary)], check=False).returncode == 0
+
+
+def test_entity_table_supports_signed_float_string_and_empty_arrays(tmp_path):
+    entity_document = base_entity_type()
+    entity_document["state"] = [
+        {"id": "signed", "type": "int", "default": -7, "min": -10, "max": 10},
+        {"id": "ratio", "type": "float", "default": 1.5, "min": 0.0, "max": 2.5},
+        {"id": "label", "type": "string", "default": "hello"},
+    ]
+    entity_document["events"] = []
+    entity_document["commands"] = [
+        {"id": "noop", "description": "No parameters.", "params": []}
+    ]
+    entity_document["parameters"] = []
+    entity_dir = write_entities(tmp_path, entity_document)
+    document = base_device()
+    document["entities"] = [{"id": "thing", "name": "Thing", "type": "demo_type"}]
+    document["commands"] = []
+    document["parameters"] = []
+    out_dir = tmp_path / "gen"
+    assert (
+        generate.main(
+            [
+                str(write_device(tmp_path, document)),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
+    source = tmp_path / "scalar_entity_table.c"
+    source.write_text(
+        "#define HQ_CONTRACT_ENTITY_TABLE\n"
+        '#include "hq_contract_demo_device.h"\n'
+        "#include <string.h>\n"
+        "int main(void)\n"
+        "{\n"
+        "\tconst hq_entity_device_desc_t *device = &hq_contract_demo_device_entity_table;\n"
+        "\tconst hq_entity_desc_t *entity = &device->entities[0];\n"
+        "\tif (entity->state[0].default_value.as.int_value != -7 ||\n"
+        "\t    entity->state[0].min.as.int_value != -10 ||\n"
+        "\t    entity->state[0].max.as.int_value != 10) return 1;\n"
+        "\tif (entity->state[1].default_value.as.float_value != 1.5f ||\n"
+        "\t    entity->state[1].min.as.float_value != 0.0f ||\n"
+        "\t    entity->state[1].max.as.float_value != 2.5f) return 2;\n"
+        "\tif (strcmp(entity->state[2].default_value.as.string, \"hello\")) return 3;\n"
+        "\tif (entity->events != NULL || entity->event_count != 0u) return 4;\n"
+        "\tif (entity->commands[0].params != NULL ||\n"
+        "\t    entity->commands[0].param_count != 0u) return 5;\n"
+        "\tif (entity->parameters != NULL || entity->parameter_count != 0u ||\n"
+        "\t    device->parameters != NULL || device->parameter_count != 0u) return 6;\n"
+        "\treturn 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    binary = tmp_path / "scalar_entity_table"
+    _compile(source, [out_dir, ENTITY_INCLUDE], binary)
+    assert subprocess.run([str(binary)], check=False).returncode == 0
+
+
+def test_repository_entity_tables_can_share_one_translation_unit(tmp_path):
+    out_dir = tmp_path / "gen"
+    contracts = sorted(DEVICES_DIR.glob("*.yaml"))
+    assert generate.main([str(path) for path in contracts] + ["--out", str(out_dir)]) == 0
+    source = tmp_path / "entity_tables.c"
+    source.write_text(
+        "#define HQ_CONTRACT_ENTITY_TABLE\n"
+        '#include "hq_contract_er_multi_io.h"\n'
+        '#include "hq_contract_puzzle_rfid.h"\n'
+        '#include "hq_contract_rgb_lamp.h"\n'
+        "int main(void)\n"
+        "{\n"
+        "\treturn (hq_contract_er_multi_io_entity_table.entity_count == 8u &&\n"
+        "\t\thq_contract_puzzle_rfid_entity_table.entity_count > 0u &&\n"
+        "\t\thq_contract_rgb_lamp_entity_table.entity_count > 0u) ? 0 : 1;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    binary = tmp_path / "entity_tables"
+    _compile(source, [out_dir, ENTITY_INCLUDE], binary)
+    assert subprocess.run([str(binary)], check=False).returncode == 0
 
 
 # --------------------------------------------------------------------------

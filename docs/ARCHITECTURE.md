@@ -20,7 +20,7 @@ hq_platform/
 ├─ core/            hq_osal, hq_storage, hq_app_services
 ├─ hal/             hq_hal
 ├─ io/              hq_input
-├─ domain/          hq_liveness, hq_puzzle
+├─ domain/          hq_liveness, hq_entity, hq_puzzle
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard,
@@ -36,7 +36,7 @@ The paths below `src/` are the ones that exist in this tree:
 | hal | `src/hal/hq_hal` |
 | fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939`, `src/fieldbus/hq_canopen` |
 | io | `src/io/hq_input` |
-| domain | `src/domain/hq_liveness`, `src/domain/hq_puzzle` |
+| domain | `src/domain/hq_liveness`, `src/domain/hq_entity`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
 | integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered` |
 | tools | `src/tools/hq_cmd` |
@@ -50,10 +50,11 @@ needs one must provide it outside the platform. (`hq_app_state` has its own
 "safe-off" state; that is a lifecycle state, not a safety claim.)
 
 The domain layer is populated by `hq_liveness` (heartbeat watchdog, manual mode,
-timeout policy) and `hq_puzzle` (escape-room puzzle API: C vtable, state
-machine, static puzzle list and startup configuration loading). A domain
-component may use only the core and io interfaces; channels, storage, clock and
-transport are injected by the profile.
+timeout policy), `hq_entity` (header-only descriptor types for contract-generated
+entity tables) and `hq_puzzle` (escape-room puzzle API: C vtable, state machine,
+static puzzle list and startup configuration loading). A domain component may
+use only the core and io interfaces; channels, storage, clock and transport are
+injected by the profile.
 
 The fieldbus layer is populated by `hq_can` (the CAN service: controller
 ownership, dispatch to consumers by identifier and mask, serialised transmit,
@@ -189,11 +190,11 @@ component and none of its integration-specific headers are built.
 | `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` plus `hq_cmd` | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
-`hq_app_services`, `hq_hal` and `hq_input`. The two domain components
-`hq_liveness` and `hq_puzzle` are pure logic (no I/O, no connectivity) and are
-opt-in: both default to `n`, so a product image (for example the smart-home
-profiles) does not link the escape-room API. Only `posix` and
-`posix_core_only` enable them explicitly; they keep the domain unit tests
+`hq_app_services`, `hq_hal` and `hq_input`. The domain components are opt-in and
+default to `n`. `hq_liveness` and `hq_puzzle` are pure logic (no I/O or
+connectivity), while `hq_entity` currently provides descriptor types only. Only
+`posix` and `posix_core_only` enable the former two explicitly; no shipped
+profile enables `hq_entity` yet. They keep the domain unit tests
 (`ctest -L domain`) in the gate, which runs `ctest -L unit` on
 `posix_core_only`. The profile table lists the components each profile enables. `hq_cmd` remains optional: the core-only profile ships
 it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,

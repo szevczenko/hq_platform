@@ -222,6 +222,8 @@ hq_register_component(hq_input            DIR src/io/hq_input                   
 # Pure domain logic: no I/O, no component dependency. The clock and the
 # persistent manual-mode flag are injected through the public header.
 hq_register_component(hq_liveness          DIR src/domain/hq_liveness                     SYMBOL HQ_LIVENESS)
+# Header-only descriptor types consumed by contract-generated entity tables.
+hq_register_component(hq_entity            DIR src/domain/hq_entity                       SYMBOL HQ_ENTITY)
 # Escape-room puzzle API (vtable, state machine, static puzzle list, startup
 # configuration loading). Pure domain logic as well: the I/O channels, the
 # configuration store and the transport are injected by the profile.

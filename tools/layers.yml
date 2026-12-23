@@ -50,6 +50,7 @@ components:
   hq_input: io
   # domain
   hq_liveness: domain
+  hq_entity: domain
   hq_puzzle: domain
   # connectivity
   hq_net: connectivity

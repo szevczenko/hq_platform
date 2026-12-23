@@ -530,6 +530,7 @@ def test_shipped_layer_matrix_is_valid() -> None:
     assert matrix.layer_of("osal") == "core"
     assert matrix.layer_of("hq_osal") == "core"
     assert matrix.layer_of("hq_hal") == "hal"
+    assert matrix.layer_of("hq_entity") == "domain"
     assert matrix.layer_of("thingsboard") == "integrations"
     assert matrix.layer_of("cmd") == "tools"
     assert matrix.is_layer("connectivity")
