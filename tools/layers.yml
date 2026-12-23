@@ -48,6 +48,7 @@ components:
   hq_canopen: fieldbus
   # io
   hq_input: io
+  hq_output: io
   # domain
   hq_liveness: domain
   hq_entity: domain

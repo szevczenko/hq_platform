@@ -109,6 +109,19 @@ def test_entity_component_is_documented_and_opt_in(config):
     assert symbol.str_value == "n"
 
 
+def test_output_component_is_documented_and_requires_hal(config, tmp_path):
+    """The output service follows the HAL like the existing input service."""
+
+    symbol = config.syms["HQ_OUTPUT"]
+    assert is_prompted(symbol), "HQ_OUTPUT"
+    assert is_documented(symbol), "HQ_OUTPUT"
+    assert symbol.str_value == "y"
+    assert "HQ_HAL" in expression_names(symbol.direct_dep)
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_HAL is not set\n")
+    assert tree.syms["HQ_OUTPUT"].str_value == "n"
+
+
 def test_integration_choice_is_exclusive(config):
     """HQ_INTEGRATION is a choice with the four documented options."""
 

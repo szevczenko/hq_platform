@@ -2,6 +2,19 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
+  if(CONFIG_HQ_OUTPUT)
+    add_executable(hq_output_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_output/hq_output_test.c
+    )
+    target_include_directories(hq_output_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+    )
+    target_compile_options(hq_output_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_output_tests hq_output hq_hal unity)
+    add_test(NAME hq_output_tests COMMAND hq_output_tests)
+    set_tests_properties(hq_output_tests PROPERTIES LABELS "unit;io;output")
+  endif()
+
   # ---- hq_liveness domain logic tests ----
   # The component is pure logic: the tests inject a fake clock and a fake
   # manual-mode store, so timeout, heartbeat refresh, manual mode, restart

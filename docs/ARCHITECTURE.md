@@ -19,7 +19,7 @@ directories only organise the tree.
 hq_platform/
 ├─ core/            hq_osal, hq_storage, hq_app_services
 ├─ hal/             hq_hal
-├─ io/              hq_input
+├─ io/              hq_input, hq_output
 ├─ domain/          hq_liveness, hq_entity, hq_puzzle
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
@@ -35,11 +35,15 @@ The paths below `src/` are the ones that exist in this tree:
 | core | `src/core/hq_osal`, `src/core/hq_storage`, `src/core/hq_app_services` |
 | hal | `src/hal/hq_hal` |
 | fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939`, `src/fieldbus/hq_canopen` |
-| io | `src/io/hq_input` |
+| io | `src/io/hq_input`, `src/io/hq_output` |
 | domain | `src/domain/hq_liveness`, `src/domain/hq_entity`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
 | integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered` |
 | tools | `src/tools/hq_cmd` |
+
+The I/O layer provides debounced inputs and `hq_output`, which drives one HAL
+GPIO or PWM channel with a percentage level, runtime electrical inversion and
+caller-polled pulses.
 
 **What the platform claims about safety.** `hq_liveness` is a heartbeat
 watchdog with a manual-mode flag and a fail-safe / fail-secure timeout policy;
@@ -190,8 +194,8 @@ component and none of its integration-specific headers are built.
 | `smart_home_ha_esp` | ESP32 | same as `smart_home_ha` plus `hq_cmd` | ESP-IDF twin of `smart_home_ha`, pinned by `examples/smart_home_ha/esp` |
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
-`hq_app_services`, `hq_hal` and `hq_input`. The domain components are opt-in and
-default to `n`. `hq_liveness`, `hq_entity` and `hq_puzzle` are pure logic (no
+`hq_app_services`, `hq_hal`, `hq_input` and `hq_output`. The domain components
+are opt-in and default to `n`. `hq_liveness`, `hq_entity` and `hq_puzzle` are pure logic (no
 I/O or connectivity). `posix` enables all three and `posix_core_only` enables
 `hq_liveness` and `hq_puzzle`, keeping the domain unit tests (`ctest -L domain`)
 in the gate; the latter profile runs `ctest -L unit`. The profile table lists

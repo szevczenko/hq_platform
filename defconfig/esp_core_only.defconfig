@@ -2,9 +2,9 @@
 #
 # ESP counterpart of defconfig/posix_core_only.defconfig and the reference for
 # the downward-only dependency direction (docs/archive/MIGRATION_PLAN.md, M2 exit
-# criterion): exactly the six core components are built -
+# criterion): exactly the seven core components are built -
 #
-#   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_cmd
+#   hq_osal, hq_storage, hq_app_services, hq_hal, hq_input, hq_output, hq_cmd
 #
 # and nothing else. No Wi-Fi component, no Mongoose, no network service, no
 # MQTT client and no broker integration (HQ_INTEGRATION_NONE). The only other
@@ -27,6 +27,7 @@ CONFIG_HQ_STORAGE=y
 CONFIG_HQ_APP_SERVICES=y
 CONFIG_HQ_HAL=y
 CONFIG_HQ_INPUT=y
+CONFIG_HQ_OUTPUT=y
 
 # --- the diagnostic CLI ----------------------------------------------------
 CONFIG_HQ_CMD=y
