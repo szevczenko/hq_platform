@@ -7,6 +7,7 @@
 #include "hq_config.h"
 #include "mqtt_backend.h"
 #include "mqtt_config.h"
+#include "mqtt_topic_filter.h"
 #include "osal_bin_sem.h"
 #include "osal_log.h"
 #include "osal_mutex.h"
@@ -15,7 +16,10 @@
 #include "osal_timer.h"
 
 #define RETRY_COUNT 3
-#define MAX_SUBSCRIPTIONS 10
+#ifndef CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS
+#define CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS 10
+#endif
+#define MAX_SUBSCRIPTIONS CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS
 #define TIMEOUT_DEFAULT_MS 5000
 #define DEFAULT_KEEPALIVE_SEC 60U
 #define DEFAULT_RECONNECT_INITIAL_DELAY_MS 30000U
@@ -803,34 +807,33 @@ static void clear_nonpersistent_subscriptions(void)
 
 static void resubscribe_all(void)
 {
-	char topics[MAX_SUBSCRIPTIONS][MQTT_APP_TOPIC_MAX_LEN] = { 0 };
-	int qos[MAX_SUBSCRIPTIONS] = { 0 };
-	int topic_count = 0;
+	char topic[MQTT_APP_TOPIC_MAX_LEN];
+	int qos;
 
 	if (!mqtt_state.session)
 		return;
 
-	if (!mqtt_sub_lock_take())
-		return;
-
+	/* One topic at a time: the poll task stack stays independent of
+	 * MAX_SUBSCRIPTIONS. */
 	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-		if (mqtt_subscriptions[i].active) {
-			strncpy(topics[topic_count],
-				mqtt_subscriptions[i].topic,
-				sizeof(topics[topic_count]) - 1);
-			topics[topic_count][sizeof(topics[topic_count]) - 1] =
-				'\0';
-			qos[topic_count] = mqtt_subscriptions[i].qos;
-			mqtt_subscriptions[i].needs_subscribe = false;
-			topic_count++;
+		if (!mqtt_sub_lock_take())
+			return;
+
+		if (!mqtt_subscriptions[i].active) {
+			mqtt_sub_lock_give();
+			continue;
 		}
-	}
 
-	mqtt_sub_lock_give();
+		strncpy(topic, mqtt_subscriptions[i].topic,
+			sizeof(topic) - 1);
+		topic[sizeof(topic) - 1] = '\0';
+		qos = mqtt_subscriptions[i].qos;
+		mqtt_subscriptions[i].needs_subscribe = false;
 
-	for (int i = 0; i < topic_count; i++) {
-		(void)hq_mqtt_backend_subscribe(mqtt_state.session, topics[i],
-						qos[i], NULL);
+		mqtt_sub_lock_give();
+
+		(void)hq_mqtt_backend_subscribe(mqtt_state.session, topic,
+						qos, NULL);
 	}
 }
 
@@ -852,69 +855,42 @@ static void resubscribe_all(void)
  * resync retries it. */
 static void sync_persistent_subscriptions(uint32_t max_order)
 {
-	struct {
-		char topic[MQTT_APP_TOPIC_MAX_LEN];
-		int qos;
-		uint32_t generation;
-	} subs[MAX_SUBSCRIPTIONS] = { 0 };
-	int sub_count = 0;
-	struct {
-		char topic[MQTT_APP_TOPIC_MAX_LEN];
-		uint32_t order;
-	} unsubs[MAX_SUBSCRIPTIONS] = { 0 };
-	int unsub_count = 0;
+	char topic[MQTT_APP_TOPIC_MAX_LEN];
+	uint32_t order;
+	int qos;
+	uint32_t generation;
 	int i;
 
 	if (!mqtt_state.session || !mqtt_state.connected)
 		return;
 
-	if (!mqtt_sub_lock_take())
-		return;
-
+	/* Each intent is copied out under the lock one entry at a time, so the
+	 * poll task stack never scales with MAX_SUBSCRIPTIONS.  Removals go
+	 * first, so a topic removed and immediately re-registered ends up
+	 * subscribed on the broker. */
 	for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-		if (mqtt_subscriptions[i].active &&
-		    mqtt_subscriptions[i].needs_subscribe &&
-		    mqtt_subscriptions[i].generation <= max_order) {
-			strncpy(subs[sub_count].topic,
-				mqtt_subscriptions[i].topic,
-				sizeof(subs[sub_count].topic) - 1);
-			subs[sub_count].qos = mqtt_subscriptions[i].qos;
-			subs[sub_count].generation =
-				mqtt_subscriptions[i].generation;
-			sub_count++;
-		}
-	}
-
-	/* Pending removals leave the registry only in the snapshot below: the
-	 * snapshot is in flight, and a failed send must be able to put the
-	 * entry back. */
-	for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-		if (mqtt_pending_unsubs[i].active &&
-		    mqtt_pending_unsubs[i].order <= max_order) {
-			strncpy(unsubs[unsub_count].topic,
-				mqtt_pending_unsubs[i].topic,
-				sizeof(unsubs[unsub_count].topic) - 1);
-			unsubs[unsub_count]
-				.topic[sizeof(unsubs[unsub_count].topic) - 1] =
-				'\0';
-			unsubs[unsub_count].order =
-				mqtt_pending_unsubs[i].order;
-			memset(mqtt_pending_unsubs[i].topic, 0,
-			       sizeof(mqtt_pending_unsubs[i].topic));
-			mqtt_pending_unsubs[i].active = false;
-			unsub_count++;
-		}
-	}
-
-	mqtt_sub_lock_give();
-
-	/* Removals go first, so a topic removed and immediately re-registered
-	 * ends up subscribed on the broker. */
-	for (i = 0; i < unsub_count; i++) {
 		uint16_t packet_id = 0;
 
-		if (hq_mqtt_backend_unsubscribe(mqtt_state.session,
-						unsubs[i].topic,
+		if (!mqtt_sub_lock_take())
+			return;
+
+		if (!mqtt_pending_unsubs[i].active ||
+		    mqtt_pending_unsubs[i].order > max_order) {
+			mqtt_sub_lock_give();
+			continue;
+		}
+
+		strncpy(topic, mqtt_pending_unsubs[i].topic,
+			sizeof(topic) - 1);
+		topic[sizeof(topic) - 1] = '\0';
+		order = mqtt_pending_unsubs[i].order;
+		memset(mqtt_pending_unsubs[i].topic, 0,
+		       sizeof(mqtt_pending_unsubs[i].topic));
+		mqtt_pending_unsubs[i].active = false;
+
+		mqtt_sub_lock_give();
+
+		if (hq_mqtt_backend_unsubscribe(mqtt_state.session, topic,
 						&packet_id) &&
 		    packet_id != 0)
 			continue;
@@ -925,26 +901,41 @@ static void sync_persistent_subscriptions(uint32_t max_order)
 		 * add_pending_unsub_locked() is idempotent) while this packet
 		 * was in flight. */
 		if (mqtt_sub_lock_take()) {
-			if (!find_subscription(unsubs[i].topic))
-				(void)add_pending_unsub_locked(
-					unsubs[i].topic, unsubs[i].order);
+			if (!find_subscription(topic))
+				(void)add_pending_unsub_locked(topic, order);
 			mqtt_sub_lock_give();
 		}
 	}
 
-	for (i = 0; i < sub_count; i++) {
+	for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
 		uint16_t packet_id = 0;
 
-		if (!hq_mqtt_backend_subscribe(mqtt_state.session,
-					       subs[i].topic, subs[i].qos,
+		if (!mqtt_sub_lock_take())
+			return;
+
+		if (!mqtt_subscriptions[i].active ||
+		    !mqtt_subscriptions[i].needs_subscribe ||
+		    mqtt_subscriptions[i].generation > max_order) {
+			mqtt_sub_lock_give();
+			continue;
+		}
+
+		strncpy(topic, mqtt_subscriptions[i].topic,
+			sizeof(topic) - 1);
+		topic[sizeof(topic) - 1] = '\0';
+		qos = mqtt_subscriptions[i].qos;
+		generation = mqtt_subscriptions[i].generation;
+
+		mqtt_sub_lock_give();
+
+		if (!hq_mqtt_backend_subscribe(mqtt_state.session, topic, qos,
 					       &packet_id) ||
 		    packet_id == 0)
 			continue; /* stays dirty, retried on next wakeup */
 
 		if (mqtt_sub_lock_take()) {
-			mqtt_subscription_t *entry =
-				find_subscription(subs[i].topic);
-			if (entry && entry->generation == subs[i].generation)
+			mqtt_subscription_t *entry = find_subscription(topic);
+			if (entry && entry->generation == generation)
 				entry->needs_subscribe = false;
 			mqtt_sub_lock_give();
 		}
@@ -1501,7 +1492,7 @@ static void drain_command_queue(void)
  * exactly one topic level and '#' matches the remaining levels.  The
  * transport delivers raw topic strings, so the matching belongs to the
  * protocol layer and not to a backend. */
-static bool mqtt_topic_matches(const char *filter, const char *topic)
+bool mqtt_topic_matches(const char *filter, const char *topic)
 {
 	if (!filter || !topic)
 		return false;
@@ -1533,7 +1524,12 @@ static bool mqtt_topic_matches(const char *filter, const char *topic)
 static void handle_mqtt_message(const hq_mqtt_backend_event_t *event)
 {
 	char topic_str[MQTT_APP_TOPIC_MAX_LEN] = { 0 };
-	mqtt_message_callback_t callback = NULL;
+	/* Poll-thread-owned static storage: the backend contract guarantees a
+	 * single poll thread, so the snapshot never lands on another thread's
+	 * stack and the poll-task stack frame stays independent of
+	 * MAX_SUBSCRIPTIONS. */
+	static mqtt_message_callback_t callbacks[MAX_SUBSCRIPTIONS];
+	size_t callback_count = 0;
 	size_t topic_len = event->topic_len < sizeof(topic_str) - 1 ?
 				   event->topic_len :
 				   sizeof(topic_str) - 1;
@@ -1550,20 +1546,18 @@ static void handle_mqtt_message(const hq_mqtt_backend_event_t *event)
 	if (mqtt_sub_lock_take()) {
 		for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
 			if (mqtt_subscriptions[i].active &&
-			    mqtt_subscriptions[i].callback) {
-				if (mqtt_topic_matches(
-					    mqtt_subscriptions[i].topic,
-					    topic_str)) {
-					callback = mqtt_subscriptions[i].callback;
-					break;
-				}
+			    mqtt_subscriptions[i].callback &&
+			    mqtt_topic_matches(mqtt_subscriptions[i].topic,
+					       topic_str)) {
+				callbacks[callback_count++] =
+					mqtt_subscriptions[i].callback;
 			}
 		}
 		mqtt_sub_lock_give();
 	}
 
-	if (callback)
-		callback(topic_str, event->payload, event->payload_len);
+	for (size_t i = 0; i < callback_count; i++)
+		callbacks[i](topic_str, event->payload, event->payload_len);
 }
 
 /* ---------- Backend event dispatch (transport poll thread) ---------------- */

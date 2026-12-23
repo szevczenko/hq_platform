@@ -35,6 +35,18 @@ config HQ_MQTT
 
 if HQ_MQTT
 
+config HQ_MQTT_MAX_SUBSCRIPTIONS
+  int "Maximum number of MQTT subscriptions"
+  default 10
+  range 4 64
+  help
+    Maximum number of simultaneous MQTT subscriptions kept by the client.
+    Each exact or wildcard filter ("+" or "#") occupies one slot; the registry
+    also keeps one pending-unsubscribe entry per slot, so the value bounds the
+    subscription tables. Reconciliation handles one entry at a time and the
+    receive dispatch snapshot lives in poll-thread-owned static storage, so
+    the transport poll task stack does not grow with this value.
+
 config MQTT_APP_MESSAGE_MAX_LEN
   int "MQTT message size limit (bytes)"
   default 1536

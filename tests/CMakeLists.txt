@@ -523,7 +523,62 @@ if(NOT ESP_PLATFORM)
   add_test(NAME mqtt_tests COMMAND mqtt_tests)
   set_tests_properties(mqtt_tests PROPERTIES LABELS "unit;mqtt")
 
-  message(STATUS "Tests: Building MQTT test application (mqtt_tests)")
+  add_executable(mqtt_topic_filter_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_topic_filter_test.c
+  )
+
+  target_include_directories(mqtt_topic_filter_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_link_libraries(mqtt_topic_filter_tests
+    hq_mqtt
+    unity
+    pthread
+  )
+
+  add_test(NAME mqtt_topic_filter_tests COMMAND mqtt_topic_filter_tests)
+  set_tests_properties(mqtt_topic_filter_tests PROPERTIES LABELS "unit;mqtt")
+
+  # Compile the client once at the maximum subscription bound: the component
+  # must stay valid at CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS=64.  The generated
+  # configuration copy is identical to the profile's except for the bound.
+  set(HQ_MQTT_MAX_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/mqtt_max_subscriptions_config")
+  file(MAKE_DIRECTORY "${HQ_MQTT_MAX_CONFIG_DIR}")
+  file(READ "${HQ_CONFIG_HEADER}" _hq_mqtt_max_config)
+  string(REGEX REPLACE
+    "#define CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS[^\n]*"
+    "#define CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS 64"
+    _hq_mqtt_max_config "${_hq_mqtt_max_config}")
+  file(WRITE "${HQ_MQTT_MAX_CONFIG_DIR}/hq_config.h" "${_hq_mqtt_max_config}")
+
+  add_executable(mqtt_max_subscriptions_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_max_subscriptions_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/mqtt_app.c
+  )
+
+  target_include_directories(mqtt_max_subscriptions_tests
+    PRIVATE ${HQ_MQTT_MAX_CONFIG_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+  )
+
+  target_link_libraries(mqtt_max_subscriptions_tests
+    hq_mqtt
+    hq_mongoose
+    unity
+    pthread
+  )
+
+  add_test(NAME mqtt_max_subscriptions_tests COMMAND mqtt_max_subscriptions_tests)
+  set_tests_properties(mqtt_max_subscriptions_tests PROPERTIES LABELS "unit;mqtt")
+
+  message(STATUS "Tests: Building MQTT topic filter test application (mqtt_topic_filter_tests)")
+  message(STATUS "Tests: Building MQTT max-subscription test application (mqtt_max_subscriptions_tests)")
   endif() # CONFIG_HQ_MQTT
 
   # ---- MQTT safety observer + configuration gate tests ----

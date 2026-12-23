@@ -175,6 +175,30 @@ def test_canopen_symbol_is_visible_and_needs_the_can_service(config):
     assert {"HQ_CAN", "HQ_OSAL"} <= expression_names(symbol.direct_dep)
 
 
+def test_mqtt_max_subscriptions_is_visible_and_bounded(config):
+    """The MQTT subscription table bound is a documented, server-side symbol."""
+
+    symbol = config.syms["HQ_MQTT_MAX_SUBSCRIPTIONS"]
+    assert is_prompted(symbol), "HQ_MQTT_MAX_SUBSCRIPTIONS"
+    assert is_documented(symbol), "HQ_MQTT_MAX_SUBSCRIPTIONS"
+    assert symbol.str_value == "10"
+    assert "HQ_MQTT" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    assert (low.str_value, high.str_value) == ("4", "64")
+    assert "HQ_MQTT" in expression_names(condition)
+
+
+@pytest.mark.parametrize("value", ("4", "24", "64"))
+def test_mqtt_max_subscriptions_accepts_configured_values(tmp_path, value):
+    """A defconfig can raise or lower the bound within its documented range."""
+
+    tree = loaded(tmp_path, f"CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS={value}\n")
+    assert tree.syms["HQ_MQTT_MAX_SUBSCRIPTIONS"].str_value == value
+
+
 def test_lifecycle_gates_are_visible_symbols(config):
     """Every lifecycle gate is a prompted, documented symbol of the root tree."""
 

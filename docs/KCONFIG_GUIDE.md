@@ -304,6 +304,7 @@ added:
 | Symbol | Meaning | Range / default |
 |--------|---------|-----------------|
 | `HQ_MQTT_BACKEND_MONGOOSE` | MQTT transport backend (choice `HQ_MQTT_BACKEND`) | `y` (the only backend today) |
+| `HQ_MQTT_MAX_SUBSCRIPTIONS` | Maximum simultaneous MQTT subscriptions (exact or wildcard filters) | `4..64`, default `10` |
 | `MQTT_APP_MESSAGE_MAX_LEN` | Bound of one published/received MQTT message, including the NUL | `512..65536`, default `1536` |
 | `MQTT_DEFAULT_ADDRESS` | Broker URL used when `mqtt.json` is absent (empty by default: the client then reports "MQTT address is empty") | string |
 | `MQTT_DEFAULT_SSL` | TLS mode used when `mqtt.json` is absent | `n` |
