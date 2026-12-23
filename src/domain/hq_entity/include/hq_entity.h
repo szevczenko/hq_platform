@@ -87,7 +87,21 @@ typedef enum hq_entity_status {
 	HQ_ENTITY_ERR_NOT_FOUND = -3,
 	HQ_ENTITY_ERR_TYPE_MISMATCH = -4,
 	HQ_ENTITY_ERR_INSUFFICIENT_STORAGE = -5,
+	HQ_ENTITY_ERR_UNKNOWN_COMMAND = -6,
+	HQ_ENTITY_ERR_INVALID_PARAM = -7,
+	HQ_ENTITY_ERR_REJECTED = -8,
 } hq_entity_status_t;
+
+/**
+ * Command outcome for a transport adapter.  code is one of the static strings
+ * "ok", "unknown_command", "invalid_param" or "rejected".  A handler may set
+ * error to a short lived string when it rejects a command; dispatch never
+ * frees or modifies that string.
+ */
+typedef struct hq_entity_command_result {
+	const char *code;
+	const char *error;
+} hq_entity_command_result_t;
 
 typedef struct hq_entity hq_entity_t;
 
@@ -101,6 +115,31 @@ typedef void (*hq_entity_state_change_fn_t)(hq_entity_t *dev,
 					    const char *field,
 					    const hq_entity_value_t *value,
 					    void *user);
+
+/** Event callback, invoked synchronously by hq_entity_emit(). */
+typedef void (*hq_entity_event_fn_t)(hq_entity_t *dev, const char *entity,
+				     const char *event,
+				     const hq_entity_value_t *data, size_t count,
+				     void *user);
+
+/**
+ * Command callback.  entity is NULL for a device-level command.  The descriptor
+ * and parameter array remain owned by the caller and are valid for the callback.
+ * Return HQ_ENTITY_OK to accept the command or any other status to reject it.
+ */
+typedef hq_entity_status_t (*hq_entity_handler_fn_t)(
+	hq_entity_t *dev, const hq_entity_desc_t *entity,
+	const hq_entity_command_desc_t *command,
+	const hq_entity_value_t *params, size_t count,
+	hq_entity_command_result_t *result, void *user);
+
+#define HQ_ENTITY_MAX_HANDLERS 8u
+
+typedef struct hq_entity_handler_slot {
+	const hq_entity_desc_t *entity;
+	hq_entity_handler_fn_t fn;
+	void *user;
+} hq_entity_handler_slot_t;
 
 /**
  * Entity runtime instance.  The caller allocates it; its fields are private.
@@ -116,6 +155,9 @@ struct hq_entity {
 	size_t state_count;
 	hq_entity_state_change_fn_t on_state_change;
 	void *on_state_change_user;
+	hq_entity_event_fn_t on_event;
+	void *on_event_user;
+	hq_entity_handler_slot_t handlers[HQ_ENTITY_MAX_HANDLERS];
 	bool initialized;
 };
 
@@ -146,6 +188,42 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 hq_entity_status_t hq_entity_on_state_change(hq_entity_t *dev,
 					     hq_entity_state_change_fn_t fn,
 					     void *user);
+
+/** Register the device-wide event callback, or clear it when fn is NULL. */
+hq_entity_status_t hq_entity_on_event(hq_entity_t *dev,
+				      hq_entity_event_fn_t fn, void *user);
+
+/**
+ * Emit a declared entity event.  data may be NULL only when count is zero.
+ * The callback is optional; a valid event succeeds when no callback is set.
+ */
+hq_entity_status_t hq_entity_emit(hq_entity_t *dev, const char *entity,
+				  const char *event,
+				  const hq_entity_value_t *data, size_t count);
+
+/**
+ * Register the handler for all commands of one entity.  entity NULL selects
+ * device-level commands.  Registering again replaces the handler; fn NULL
+ * clears it.  At most HQ_ENTITY_MAX_HANDLERS entity/device handlers can be
+ * registered at once.
+ */
+hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
+					      const char *entity,
+					      hq_entity_handler_fn_t fn,
+					      void *user);
+
+/**
+ * Validate and synchronously dispatch a command by its descriptor wire_name.
+ * Unknown or duplicate parameters, missing required parameters, type mismatches,
+ * out-of-range numbers and values outside an enum domain return
+ * HQ_ENTITY_ERR_INVALID_PARAM without calling the handler.  An unknown wire name
+ * returns HQ_ENTITY_ERR_UNKNOWN_COMMAND.  A missing handler or any non-OK handler
+ * return produces HQ_ENTITY_ERR_REJECTED.  result is required and always receives
+ * the corresponding static code string after command lookup begins.
+ */
+hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
+				      const hq_entity_value_t *params, size_t count,
+				      hq_entity_command_result_t *result);
 
 /**
  * Set a typed state field.  The callback is invoked only if the new value is
