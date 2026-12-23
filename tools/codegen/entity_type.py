@@ -14,7 +14,8 @@ Validation follows the device contract (``contract.py``):
    model: the type identifier matches the file name, identifiers are unique in
    their scope, a default value matches the declared type and lies inside
    ``min``/``max``, ``min`` is not greater than ``max``, enum values are
-   distinct and ``required`` is only used on command parameters.
+   distinct, ``required`` is only used on command parameters and the data
+   fields of an event are unique and valid value fields.
 
 Every problem is reported as a :class:`contract.ContractError` whose message
 lists all findings of the document.
@@ -38,6 +39,15 @@ ENTITY_TYPES_DIR = ENTITIES_DIR
 
 
 @dataclass(frozen=True)
+class Event:
+    """One event of an entity type."""
+
+    id: str
+    description: str = ""
+    data: tuple[contract.ValueField, ...] = ()
+
+
+@dataclass(frozen=True)
 class EntityType:
     """A validated entity type contract."""
 
@@ -46,7 +56,7 @@ class EntityType:
     name: str
     description: str
     state: tuple[contract.ValueField, ...] = ()
-    events: tuple[str, ...] = ()
+    events: tuple[Event, ...] = ()
     commands: tuple[contract.Command, ...] = ()
     parameters: tuple[contract.ValueField, ...] = ()
     source: Path | None = dataclass_field(default=None, compare=False)
@@ -113,7 +123,11 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
             [item["id"] for item in document["state"]], source, "state field"
         )
     )
-    errors.extend(contract._unique_ids(list(document["events"]), source, "event"))
+    errors.extend(
+        contract._unique_ids(
+            [_event_id(event) for event in document["events"]], source, "event"
+        )
+    )
     errors.extend(
         contract._unique_ids(
             [command["id"] for command in document["commands"]], source, "command"
@@ -133,6 +147,24 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
                 allow_required=False,
             )
         )
+
+    for event in document["events"]:
+        if isinstance(event, str):
+            continue
+        where = f"{source}: event '{event['id']}'"
+        errors.extend(
+            contract._unique_ids(
+                [field["id"] for field in event.get("data", [])],
+                where,
+                "data field",
+            )
+        )
+        for field in event.get("data", []):
+            errors.extend(
+                contract._field_errors(
+                    field, f"{where} data '{field['id']}'", allow_required=False
+                )
+            )
 
     for command in document["commands"]:
         where = f"{source}: command '{command['id']}'"
@@ -162,6 +194,20 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
     return errors
 
 
+def _event_id(event: Any) -> str:
+    return event if isinstance(event, str) else event["id"]
+
+
+def _build_event(event: Any) -> Event:
+    if isinstance(event, str):
+        return Event(id=event)
+    return Event(
+        id=event["id"],
+        description=event.get("description", ""),
+        data=tuple(contract._build_field(item) for item in event.get("data", [])),
+    )
+
+
 def _build_entity_type(document: Mapping[str, Any], source: Path) -> EntityType:
     declared = document["type"]
     return EntityType(
@@ -170,7 +216,7 @@ def _build_entity_type(document: Mapping[str, Any], source: Path) -> EntityType:
         name=declared["name"],
         description=declared.get("description", ""),
         state=tuple(contract._build_field(item) for item in document["state"]),
-        events=tuple(document["events"]),
+        events=tuple(_build_event(event) for event in document["events"]),
         commands=tuple(
             contract.Command(
                 id=command["id"],

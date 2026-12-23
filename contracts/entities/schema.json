@@ -23,7 +23,7 @@
     "events": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/identifier"
+        "$ref": "#/$defs/event"
       }
     },
     "commands": {
@@ -135,6 +135,49 @@
           }
         }
       ]
+    },
+    "event": {
+      "description": "One event of the entity type. A bare identifier is shorthand for an object with only 'id'.",
+      "type": ["string", "object"],
+      "allOf": [
+        {
+          "if": {
+            "type": "string"
+          },
+          "then": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/event_object"
+          }
+        }
+      ]
+    },
+    "event_object": {
+      "description": "One event of the entity type with an optional description and optional data fields.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        }
+      }
     },
     "command": {
       "description": "One command of the entity type, published on the cmd/<entity>.<id> topic.",

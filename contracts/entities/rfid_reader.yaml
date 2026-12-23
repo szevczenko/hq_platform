@@ -18,7 +18,10 @@ state:
     description: Identifier of the last tag read, empty when none is present.
 
 events:
-  - tag_detected
+  - id: tag_detected
+    data:
+      - id: uid
+        type: string
   - tag_removed
 
 commands: []

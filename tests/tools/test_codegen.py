@@ -550,7 +550,10 @@ def test_repository_entity_types_are_valid():
         assert declared.schema_version == 1
 
     assert [field.id for field in types["input"].state] == ["active"]
-    assert types["input"].events == ("activated", "deactivated")
+    assert types["input"].events == (
+        entity_type.Event(id="activated"),
+        entity_type.Event(id="deactivated"),
+    )
     assert types["input"].commands == ()
     assert {param.id for param in types["input"].parameters} == {
         "invert",
@@ -566,7 +569,11 @@ def test_repository_entity_types_are_valid():
     }
 
     assert [field.id for field in types["rfid_reader"].state] == ["present", "uid"]
-    assert types["rfid_reader"].events == ("tag_detected", "tag_removed")
+    tag_detected, tag_removed = types["rfid_reader"].events
+    assert tag_detected.id == "tag_detected"
+    assert [field.id for field in tag_detected.data] == ["uid"]
+    assert tag_detected.data[0].type == "string"
+    assert tag_removed == entity_type.Event(id="tag_removed")
     assert types["rfid_reader"].commands == ()
     assert types["rfid_reader"].parameters == ()
 
@@ -576,12 +583,13 @@ def test_repository_entity_types_are_valid():
         "solved",
         "solve_reason",
     ]
-    assert types["puzzle"].events == (
+    assert [event.id for event in types["puzzle"].events] == [
         "state_changed",
         "solved",
         "attempt",
         "fault",
-    )
+    ]
+    assert all(event.data == () for event in types["puzzle"].events)
     assert {command.id for command in types["puzzle"].commands} == {
         "start",
         "stop",
@@ -649,8 +657,49 @@ def test_validate_cli_rejects_a_broken_entity_type(tmp_path, capsys):
         ),
         pytest.param(
             lambda document: document["events"].append(42),
-            "is not of type 'string'",
-            id="event-not-a-string",
+            "is not of type 'string', 'object'",
+            id="event-not-a-string-or-object",
+        ),
+        pytest.param(
+            lambda document: document["events"].append({"description": "no id"}),
+            "'id' is a required property",
+            id="event-object-without-id",
+        ),
+        pytest.param(
+            lambda document: document["events"].append({"id": "state_changed", "uid": 1}),
+            "Additional properties are not allowed",
+            id="event-unknown-member",
+        ),
+        pytest.param(
+            lambda document: document["events"].append(
+                {"id": "tag", "data": [{"id": "uid", "type": "date"}]}
+            ),
+            "is not one of",
+            id="event-data-unknown-type",
+        ),
+        pytest.param(
+            lambda document: document["events"].append(
+                {
+                    "id": "tag",
+                    "data": [{"id": "uid", "type": "string"}, {"id": "uid", "type": "string"}],
+                }
+            ),
+            "duplicate data field identifier 'uid'",
+            id="event-duplicate-data-field",
+        ),
+        pytest.param(
+            lambda document: document["events"].append(
+                {"id": "tag", "data": [{"id": "uid", "type": "string", "required": True}]}
+            ),
+            "'required' is only meaningful on command parameters",
+            id="event-data-required",
+        ),
+        pytest.param(
+            lambda document: document["events"].append(
+                {"id": "tag", "data": [{"id": "level", "type": "uint", "min": 5, "max": 1}]}
+            ),
+            "is greater than",
+            id="event-data-min-above-max",
         ),
         pytest.param(
             lambda document: document["state"].append(
@@ -737,6 +786,40 @@ def _duplicate_enum_value_in_entity_type(document: dict) -> None:
     parameter.pop("min", None)
     parameter.pop("max", None)
     parameter.update({"type": "enum", "values": ["a", "a"], "default": "a"})
+
+
+def test_entity_type_event_objects_and_bare_strings(tmp_path):
+    """An event may carry a description and typed data fields; a string is shorthand."""
+
+    document = base_entity_type()
+    document["events"] = [
+        "state_changed",
+        {
+            "id": "tag_detected",
+            "description": "A tag was presented.",
+            "data": [{"id": "uid", "type": "string"}],
+        },
+    ]
+    path = write_entity_type(tmp_path, document)
+    parsed = entity_type.load_entity_type(path)
+
+    assert parsed.events == (
+        entity_type.Event(id="state_changed"),
+        entity_type.Event(
+            id="tag_detected",
+            description="A tag was presented.",
+            data=(contract.ValueField(id="uid", type="string"),),
+        ),
+    )
+
+
+def test_entity_type_event_ids_are_unique_across_forms(tmp_path):
+    """A string and an object event may not declare the same identifier."""
+
+    document = base_entity_type()
+    document["events"].append({"id": "state_changed"})
+    message = invalid_entity_type(document, tmp_path)
+    assert "duplicate event identifier 'state_changed'" in message
 
 
 def test_entity_type_duplicate_enum_value_is_rejected(tmp_path):
