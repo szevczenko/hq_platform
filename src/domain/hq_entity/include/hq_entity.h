@@ -90,6 +90,7 @@ typedef enum hq_entity_status {
 	HQ_ENTITY_ERR_UNKNOWN_COMMAND = -6,
 	HQ_ENTITY_ERR_INVALID_PARAM = -7,
 	HQ_ENTITY_ERR_REJECTED = -8,
+	HQ_ENTITY_ERR_STORE = -9,
 } hq_entity_status_t;
 
 /**
@@ -133,12 +134,38 @@ typedef hq_entity_status_t (*hq_entity_handler_fn_t)(
 	const hq_entity_value_t *params, size_t count,
 	hq_entity_command_result_t *result, void *user);
 
+/** Parameter-change hook belonging to an entity or device handler slot. */
+typedef void (*hq_entity_param_change_fn_t)(
+	hq_entity_t *dev, const hq_entity_desc_t *entity,
+	const hq_entity_field_desc_t *param,
+	const hq_entity_value_t *value, void *user);
+
+/**
+ * Injected persistent parameter storage.  Keys are <entity>.<param> for an
+ * entity parameter and <param> for a device parameter.  load returns
+ * HQ_ENTITY_ERR_NOT_FOUND when key has no stored value.  On success it fills
+ * value with the stored type and contents, which the runtime validates against
+ * the contract.  String values loaded by the callback must remain valid until
+ * replaced or reinitialized.
+ */
+typedef struct hq_entity_param_store {
+	void *context;
+	hq_entity_status_t (*load)(void *context, const char *key,
+				   hq_entity_value_t *value);
+	hq_entity_status_t (*save)(void *context, const char *key,
+				   const hq_entity_value_t *value);
+} hq_entity_param_store_t;
+
 #define HQ_ENTITY_MAX_HANDLERS 8u
+/* Two contract-maximum 40-character IDs, a dot and the terminating null. */
+#define HQ_ENTITY_PARAM_KEY_CAPACITY 82u
 
 typedef struct hq_entity_handler_slot {
 	const hq_entity_desc_t *entity;
 	hq_entity_handler_fn_t fn;
 	void *user;
+	hq_entity_param_change_fn_t on_param_changed;
+	void *on_param_changed_user;
 } hq_entity_handler_slot_t;
 
 /**
@@ -153,6 +180,8 @@ struct hq_entity {
 	hq_entity_value_t *storage;
 	size_t capacity;
 	size_t state_count;
+	size_t parameter_count;
+	hq_entity_param_store_t param_store;
 	hq_entity_state_change_fn_t on_state_change;
 	void *on_state_change_user;
 	hq_entity_event_fn_t on_event;
@@ -164,16 +193,18 @@ struct hq_entity {
 /**
  * Initialize a device from its contract descriptor.
  *
- * Storage is a caller-owned array of hq_entity_value_t in descriptor order:
- * all state fields of the first entity, then those of the second, and so on.
- * Capacity is the total number of array elements, not the number of entities.
- * The runtime performs no allocation and never writes beyond the required
- * fields.  Contract-generated STATE_COUNT constants can size the array.
+ * Storage is a caller-owned array of hq_entity_value_t.  It contains all state
+ * fields in entity descriptor order, followed by device parameters and then
+ * entity parameters in descriptor order.  Capacity is the total number of
+ * array elements, not the number of entities.  The runtime performs no
+ * allocation and never writes beyond the required fields.  Contract-generated
+ * STATE_COUNT and PARAMETER_COUNT constants can size the array.
  *
  * Each value starts at its contract default.  A missing default means false,
  * zero, or an empty string.  String values are pointer-based: default strings
- * must be static, and strings passed to hq_entity_set_string() must remain
- * valid until replaced or until the device is reinitialized.
+ * must be static, and strings passed to hq_entity_set_string() or
+ * hq_entity_param_set() (including through configure) must remain valid until
+ * replaced or until the device is reinitialized.
  *
  * @return HQ_ENTITY_OK, HQ_ENTITY_ERR_INVALID_ARGUMENT or
  *         HQ_ENTITY_ERR_INSUFFICIENT_STORAGE.  A failed call leaves dev
@@ -183,6 +214,38 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 				  const hq_entity_device_desc_t *desc,
 				  hq_entity_value_t *storage,
 				  size_t capacity);
+
+/**
+ * Attach persistent storage and load every available parameter.  The store is
+ * copied into the runtime and its save callback is used by later calls to
+ * hq_entity_param_set().  Missing values keep their current value.  A NULL load
+ * callback only attaches the store for subsequent saves.  Invalid stored
+ * values are rejected without replacing the current value.  Restored changes
+ * invoke on_param_changed but are not saved again.
+ */
+hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
+					const hq_entity_param_store_t *store);
+
+/**
+ * Set one device parameter (entity NULL) or entity parameter.  value->id is
+ * optional, but must match param when present.  Types, numeric ranges, finite
+ * floats and enum domains are validated before storage or callbacks are
+ * touched.  A real change is saved first, then committed and reported through
+ * on_param_changed; an unchanged value does neither.
+ */
+hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
+					const char *param,
+					const hq_entity_value_t *value);
+
+/** Get a parameter value.  On error, the output is not modified. */
+hq_entity_status_t hq_entity_param_get(const hq_entity_t *dev,
+					const char *entity, const char *param,
+					hq_entity_value_t *value);
+
+/** Register or clear the parameter-change hook for one entity or device. */
+hq_entity_status_t hq_entity_on_param_changed(
+	hq_entity_t *dev, const char *entity, hq_entity_param_change_fn_t fn,
+	void *user);
 
 /** Register fn and user, or clear the callback when fn is NULL. */
 hq_entity_status_t hq_entity_on_state_change(hq_entity_t *dev,
@@ -203,9 +266,9 @@ hq_entity_status_t hq_entity_emit(hq_entity_t *dev, const char *entity,
 
 /**
  * Register the handler for all commands of one entity.  entity NULL selects
- * device-level commands.  Registering again replaces the handler; fn NULL
- * clears it.  At most HQ_ENTITY_MAX_HANDLERS entity/device handlers can be
- * registered at once.
+ * device-level commands.  Registering again replaces the command handler; fn
+ * NULL clears it without clearing a parameter-change hook.  At most
+ * HQ_ENTITY_MAX_HANDLERS entity/device handler slots can be used at once.
  */
 hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 					      const char *entity,
@@ -214,7 +277,10 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 
 /**
  * Validate and synchronously dispatch a command by its descriptor wire_name.
- * Unknown or duplicate parameters, missing required parameters, type mismatches,
+ * The device-wide configure command is handled internally: its string value is
+ * converted to the selected parameter's declared type, validated and persisted;
+ * it is not passed to a device command handler.  For other commands, unknown or
+ * duplicate parameters, missing required parameters, type mismatches,
  * out-of-range numbers and values outside an enum domain return
  * HQ_ENTITY_ERR_INVALID_PARAM without calling the handler.  An unknown wire name
  * returns HQ_ENTITY_ERR_UNKNOWN_COMMAND.  A missing handler or any non-OK handler

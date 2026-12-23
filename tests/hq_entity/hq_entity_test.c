@@ -147,6 +147,109 @@ static const hq_entity_device_desc_t device_desc = {
 	.command_count = sizeof(device_commands) / sizeof(device_commands[0]),
 };
 
+static const hq_entity_field_desc_t parameter_state[] = {
+	{
+		.id = "on",
+		.type = HQ_ENTITY_VALUE_BOOL,
+		.default_value = { .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = false },
+	},
+};
+
+static const char *const parameter_modes[] = { "off", "on", "hold" };
+
+static const hq_entity_field_desc_t lamp_parameters[] = {
+	{
+		.id = "invert",
+		.type = HQ_ENTITY_VALUE_BOOL,
+		.default_value = { .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = false },
+	},
+	{
+		.id = "debounce_ms",
+		.type = HQ_ENTITY_VALUE_UINT,
+		.default_value = { .type = HQ_ENTITY_VALUE_UINT, .as.uint_value = 50u },
+		.min = { .type = HQ_ENTITY_VALUE_UINT, .as.uint_value = 0u },
+		.max = { .type = HQ_ENTITY_VALUE_UINT, .as.uint_value = 5000u },
+	},
+	{
+		.id = "offset",
+		.type = HQ_ENTITY_VALUE_INT,
+		.default_value = { .type = HQ_ENTITY_VALUE_INT, .as.int_value = -7 },
+		.min = { .type = HQ_ENTITY_VALUE_INT, .as.int_value = -10 },
+		.max = { .type = HQ_ENTITY_VALUE_INT, .as.int_value = 10 },
+	},
+	{
+		.id = "ratio",
+		.type = HQ_ENTITY_VALUE_FLOAT,
+		.default_value = { .type = HQ_ENTITY_VALUE_FLOAT, .as.float_value = 0.5f },
+		.min = { .type = HQ_ENTITY_VALUE_FLOAT, .as.float_value = 0.0f },
+		.max = { .type = HQ_ENTITY_VALUE_FLOAT, .as.float_value = 1.0f },
+	},
+	{
+		.id = "mode",
+		.type = HQ_ENTITY_VALUE_ENUM,
+		.default_value = { .type = HQ_ENTITY_VALUE_ENUM, .as.string = "off" },
+		.enum_values = parameter_modes,
+		.enum_value_count = sizeof(parameter_modes) / sizeof(parameter_modes[0]),
+	},
+	{
+		.id = "label",
+		.type = HQ_ENTITY_VALUE_STRING,
+		.default_value = { .type = HQ_ENTITY_VALUE_STRING, .as.string = "lamp" },
+	},
+};
+
+static const hq_entity_field_desc_t device_parameters[] = {
+	{
+		.id = "enabled",
+		.type = HQ_ENTITY_VALUE_BOOL,
+		.default_value = { .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = true },
+	},
+};
+
+static const hq_entity_field_desc_t configure_params[] = {
+	{ .id = "entity", .type = HQ_ENTITY_VALUE_STRING },
+	{ .id = "id", .type = HQ_ENTITY_VALUE_STRING, .required = true },
+	{ .id = "value", .type = HQ_ENTITY_VALUE_STRING, .required = true },
+};
+
+static const hq_entity_command_desc_t parameter_device_commands[] = {
+	{
+		.id = "configure",
+		.wire_name = "configure",
+		.params = configure_params,
+		.param_count = sizeof(configure_params) / sizeof(configure_params[0]),
+	},
+};
+
+static const hq_entity_desc_t parameter_entities[] = {
+	{
+		.id = "lamp",
+		.name = "Lamp",
+		.type = "output",
+		.state = parameter_state,
+		.state_count = sizeof(parameter_state) / sizeof(parameter_state[0]),
+		.parameters = lamp_parameters,
+		.parameter_count = sizeof(lamp_parameters) / sizeof(lamp_parameters[0]),
+	},
+};
+
+static const hq_entity_device_desc_t parameter_device_desc = {
+	.id = "parameter_demo",
+	.name = "Parameter demo",
+	.entities = parameter_entities,
+	.entity_count = sizeof(parameter_entities) / sizeof(parameter_entities[0]),
+	.commands = parameter_device_commands,
+	.command_count = sizeof(parameter_device_commands) /
+			 sizeof(parameter_device_commands[0]),
+	.parameters = device_parameters,
+	.parameter_count = sizeof(device_parameters) / sizeof(device_parameters[0]),
+};
+
+#define TEST_PARAM_STORAGE_COUNT                                               \
+	(sizeof(parameter_state) / sizeof(parameter_state[0]) +                  \
+	 sizeof(device_parameters) / sizeof(device_parameters[0]) +              \
+	 sizeof(lamp_parameters) / sizeof(lamp_parameters[0]))
+
 typedef struct {
 	unsigned calls;
 	hq_entity_t *dev;
@@ -164,6 +267,28 @@ static void record_change(hq_entity_t *dev, const char *entity, const char *fiel
 	recorder->dev = dev;
 	recorder->entity = entity;
 	recorder->field = field;
+	recorder->value = *value;
+}
+
+typedef struct {
+	unsigned calls;
+	hq_entity_t *dev;
+	const hq_entity_desc_t *entity;
+	const hq_entity_field_desc_t *param;
+	hq_entity_value_t value;
+} param_change_recorder_t;
+
+static void record_param_change(hq_entity_t *dev,
+				const hq_entity_desc_t *entity,
+				const hq_entity_field_desc_t *param,
+				const hq_entity_value_t *value, void *user)
+{
+	param_change_recorder_t *recorder = (param_change_recorder_t *)user;
+
+	recorder->calls++;
+	recorder->dev = dev;
+	recorder->entity = entity;
+	recorder->param = param;
 	recorder->value = *value;
 }
 
@@ -222,6 +347,134 @@ static hq_entity_status_t record_command(hq_entity_t *dev,
 		result->error = recorder->error;
 	}
 	return recorder->status;
+}
+
+enum {
+	MEMORY_STORE_CAPACITY = 8,
+	MEMORY_STRING_CAPACITY = 64,
+};
+
+typedef struct {
+	bool used;
+	char key[HQ_ENTITY_PARAM_KEY_CAPACITY];
+	hq_entity_value_t value;
+	char string[MEMORY_STRING_CAPACITY];
+} memory_entry_t;
+
+typedef struct {
+	memory_entry_t entries[MEMORY_STORE_CAPACITY];
+	unsigned loads;
+	unsigned saves;
+} memory_store_t;
+
+static memory_entry_t *memory_find(memory_store_t *memory, const char *key)
+{
+	size_t index;
+
+	for (index = 0; index < MEMORY_STORE_CAPACITY; index++) {
+		if (memory->entries[index].used &&
+		    strcmp(memory->entries[index].key, key) == 0) {
+			return &memory->entries[index];
+		}
+	}
+	return NULL;
+}
+
+static hq_entity_status_t memory_load(void *context, const char *key,
+				      hq_entity_value_t *value)
+{
+	memory_store_t *memory = (memory_store_t *)context;
+	memory_entry_t *entry;
+
+	memory->loads++;
+	entry = memory_find(memory, key);
+	if (entry == NULL) {
+		return HQ_ENTITY_ERR_NOT_FOUND;
+	}
+	*value = entry->value;
+	return HQ_ENTITY_OK;
+}
+
+static hq_entity_status_t memory_save(void *context, const char *key,
+				      const hq_entity_value_t *value)
+{
+	memory_store_t *memory = (memory_store_t *)context;
+	memory_entry_t *entry;
+	size_t key_length = strlen(key);
+	size_t string_length = 0;
+	size_t index;
+
+	memory->saves++;
+	if (key_length >= HQ_ENTITY_PARAM_KEY_CAPACITY) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	if (value->type == HQ_ENTITY_VALUE_STRING ||
+	    value->type == HQ_ENTITY_VALUE_ENUM) {
+		string_length = strlen(value->as.string);
+		if (string_length >= MEMORY_STRING_CAPACITY) {
+			return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+		}
+	}
+	entry = memory_find(memory, key);
+	if (entry == NULL) {
+		for (index = 0; index < MEMORY_STORE_CAPACITY; index++) {
+			if (!memory->entries[index].used) {
+				entry = &memory->entries[index];
+				break;
+			}
+		}
+	}
+	if (entry == NULL) {
+		return HQ_ENTITY_ERR_INSUFFICIENT_STORAGE;
+	}
+	memset(entry, 0, sizeof(*entry));
+	entry->used = true;
+	memcpy(entry->key, key, key_length + 1u);
+	entry->value = *value;
+	if (value->type == HQ_ENTITY_VALUE_STRING ||
+	    value->type == HQ_ENTITY_VALUE_ENUM) {
+		memcpy(entry->string, value->as.string, string_length + 1u);
+		entry->value.as.string = entry->string;
+	}
+	return HQ_ENTITY_OK;
+}
+
+static hq_entity_status_t init_parameter_device(
+	hq_entity_t *dev, hq_entity_value_t *storage,
+	const hq_entity_param_store_t *store)
+{
+	hq_entity_status_t status = hq_entity_init(dev, &parameter_device_desc,
+						  storage, TEST_PARAM_STORAGE_COUNT);
+
+	if (status == HQ_ENTITY_OK) {
+		status = hq_entity_param_load(dev, store);
+	}
+	return status;
+}
+
+static hq_entity_status_t dispatch_configure(
+	hq_entity_t *dev, const char *entity, const char *id, const char *text,
+	hq_entity_command_result_t *result)
+{
+	hq_entity_value_t params[3];
+	size_t count = 0;
+
+	memset(params, 0, sizeof(params));
+	if (entity != NULL) {
+		params[count].id = "entity";
+		params[count].type = HQ_ENTITY_VALUE_STRING;
+		params[count].as.string = entity;
+		count++;
+	}
+	params[count].id = "id";
+	params[count].type = HQ_ENTITY_VALUE_STRING;
+	params[count].as.string = id;
+	count++;
+	params[count].id = "value";
+	params[count].type = HQ_ENTITY_VALUE_STRING;
+	params[count].as.string = text;
+	count++;
+	return hq_entity_dispatch(dev, "configure", params, count, result);
 }
 
 static hq_entity_status_t init_device(hq_entity_t *dev,
@@ -728,6 +981,220 @@ static void test_device_command_handler(void)
 	TEST_ASSERT_EQUAL_UINT(1u, recorder.calls);
 }
 
+static void test_param_defaults_set_reload_and_invalid(void)
+{
+	hq_entity_t dev;
+	hq_entity_t reloaded;
+	hq_entity_value_t storage[TEST_PARAM_STORAGE_COUNT];
+	hq_entity_value_t reload_storage[TEST_PARAM_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+	memory_store_t memory = { 0 };
+	hq_entity_param_store_t store = {
+		.context = &memory,
+		.load = memory_load,
+		.save = memory_save,
+	};
+	param_change_recorder_t recorder = { 0 };
+	memory_entry_t *stored;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_parameter_device(&dev, storage, &store));
+	TEST_ASSERT_EQUAL_UINT(1u, dev.state_count);
+	TEST_ASSERT_EQUAL_UINT(7u, dev.parameter_count);
+	TEST_ASSERT_EQUAL_UINT(7u, memory.loads);
+	TEST_ASSERT_EQUAL_UINT(0u, memory.saves);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_VALUE_UINT, value.type);
+	TEST_ASSERT_EQUAL_UINT32(50u, value.as.uint_value);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, NULL, "enabled", &value));
+	TEST_ASSERT_TRUE(value.as.boolean);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_param_changed(&dev, "lamp",
+							 record_param_change, &recorder));
+	value.id = NULL;
+	value.type = HQ_ENTITY_VALUE_UINT;
+	value.as.uint_value = 125u;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_set(&dev, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+	TEST_ASSERT_EQUAL_UINT(1u, recorder.calls);
+	TEST_ASSERT_EQUAL_PTR(&dev, recorder.dev);
+	TEST_ASSERT_EQUAL_STRING("lamp", recorder.entity->id);
+	TEST_ASSERT_EQUAL_STRING("debounce_ms", recorder.param->id);
+	TEST_ASSERT_EQUAL_UINT32(125u, recorder.value.as.uint_value);
+	stored = memory_find(&memory, "lamp.debounce_ms");
+	TEST_ASSERT_TRUE(stored != NULL);
+	TEST_ASSERT_EQUAL_UINT32(125u, stored->value.as.uint_value);
+
+	value.id = "debounce_ms";
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_set(&dev, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+	TEST_ASSERT_EQUAL_UINT(1u, recorder.calls);
+
+	value.id = NULL;
+	value.type = HQ_ENTITY_VALUE_BOOL;
+	value.as.boolean = true;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_TYPE_MISMATCH,
+			      hq_entity_param_set(&dev, "lamp", "debounce_ms", &value));
+	value.type = HQ_ENTITY_VALUE_UINT;
+	value.as.uint_value = 5001u;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_param_set(&dev, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+	TEST_ASSERT_EQUAL_UINT(1u, recorder.calls);
+	TEST_ASSERT_EQUAL_UINT32(125u, stored->value.as.uint_value);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_UINT32(125u, value.as.uint_value);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&reloaded, &parameter_device_desc,
+					     reload_storage, TEST_PARAM_STORAGE_COUNT));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_param_changed(&reloaded, "lamp",
+							 record_param_change, &recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_load(&reloaded, &store));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&reloaded, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_UINT32(125u, value.as.uint_value);
+	TEST_ASSERT_EQUAL_UINT(2u, recorder.calls);
+	TEST_ASSERT_EQUAL_PTR(&reloaded, recorder.dev);
+	TEST_ASSERT_EQUAL_UINT32(125u, recorder.value.as.uint_value);
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+}
+
+static void test_configure_persists_without_command_handler(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_PARAM_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+	memory_store_t memory = { 0 };
+	hq_entity_param_store_t store = {
+		.context = &memory,
+		.load = memory_load,
+		.save = memory_save,
+	};
+	command_recorder_t device_recorder = { 0 };
+	command_recorder_t lamp_recorder = { 0 };
+	param_change_recorder_t change_recorder = { 0 };
+	hq_entity_command_result_t result = { 0 };
+	memory_entry_t *stored;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_parameter_device(&dev, storage, &store));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&dev, NULL, record_command,
+							 &device_recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&dev, "lamp", record_command,
+							 &lamp_recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_param_changed(&dev, "lamp",
+							 record_param_change, &change_recorder));
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "debounce_ms", "250",
+						  &result));
+	TEST_ASSERT_EQUAL_STRING("ok", result.code);
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+	TEST_ASSERT_EQUAL_UINT(1u, change_recorder.calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "debounce_ms", &value));
+	TEST_ASSERT_EQUAL_UINT32(250u, value.as.uint_value);
+	stored = memory_find(&memory, "lamp.debounce_ms");
+	TEST_ASSERT_TRUE(stored != NULL);
+	TEST_ASSERT_EQUAL_UINT32(250u, stored->value.as.uint_value);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      dispatch_configure(&dev, "lamp", "debounce_ms", "5001",
+						  &result));
+	TEST_ASSERT_EQUAL_STRING("invalid_param", result.code);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      dispatch_configure(&dev, "lamp", "debounce_ms", "12x",
+						  &result));
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+	TEST_ASSERT_EQUAL_UINT(1u, change_recorder.calls);
+	TEST_ASSERT_EQUAL_UINT32(250u, stored->value.as.uint_value);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "debounce_ms", "250",
+						  &result));
+	TEST_ASSERT_EQUAL_UINT(1u, memory.saves);
+	TEST_ASSERT_EQUAL_UINT(1u, change_recorder.calls);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, NULL, "enabled", "false", &result));
+	TEST_ASSERT_EQUAL_UINT(2u, memory.saves);
+	TEST_ASSERT_TRUE(memory_find(&memory, "enabled") != NULL);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, NULL, "enabled", &value));
+	TEST_ASSERT_FALSE(value.as.boolean);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "mode", "hold", &result));
+	TEST_ASSERT_EQUAL_UINT(3u, memory.saves);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "mode", &value));
+	TEST_ASSERT_EQUAL_STRING("hold", value.as.string);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      dispatch_configure(&dev, "lamp", "mode", "other", &result));
+	TEST_ASSERT_EQUAL_UINT(3u, memory.saves);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "mode", &value));
+	TEST_ASSERT_EQUAL_STRING("hold", value.as.string);
+	TEST_ASSERT_EQUAL_UINT(0u, device_recorder.calls);
+	TEST_ASSERT_EQUAL_UINT(0u, lamp_recorder.calls);
+}
+
+static void test_configure_scalar_conversions(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_PARAM_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+	memory_store_t memory = { 0 };
+	hq_entity_param_store_t store = {
+		.context = &memory,
+		.load = memory_load,
+		.save = memory_save,
+	};
+	hq_entity_command_result_t result = { 0 };
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_parameter_device(&dev, storage, &store));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "invert", "true", &result));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "invert", &value));
+	TEST_ASSERT_TRUE(value.as.boolean);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "offset", "-9", &result));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "offset", &value));
+	TEST_ASSERT_EQUAL_INT32(-9, value.as.int_value);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "ratio", "0.25", &result));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "ratio", &value));
+	TEST_ASSERT_EQUAL_FLOAT(0.25f, value.as.float_value);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "label", "hello world",
+						  &result));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "label", &value));
+	TEST_ASSERT_EQUAL_STRING("hello world", value.as.string);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      dispatch_configure(&dev, "lamp", "ratio", "nan", &result));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "ratio", &value));
+	TEST_ASSERT_EQUAL_FLOAT(0.25f, value.as.float_value);
+}
+
 void setUp(void)
 {
 }
@@ -750,5 +1217,8 @@ int main(void)
 	RUN_TEST(test_dispatch_invalid_params);
 	RUN_TEST(test_dispatch_rejected);
 	RUN_TEST(test_device_command_handler);
+	RUN_TEST(test_param_defaults_set_reload_and_invalid);
+	RUN_TEST(test_configure_persists_without_command_handler);
+	RUN_TEST(test_configure_scalar_conversions);
 	return UNITY_END();
 }

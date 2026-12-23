@@ -1,6 +1,10 @@
 #include "hq_entity.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -98,7 +102,8 @@ hq_entity_find_handler_slot(hq_entity_t *dev, const hq_entity_desc_t *entity)
 	size_t index;
 
 	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
-		if (dev->handlers[index].fn != NULL &&
+		if ((dev->handlers[index].fn != NULL ||
+		     dev->handlers[index].on_param_changed != NULL) &&
 		    dev->handlers[index].entity == entity) {
 			return &dev->handlers[index];
 		}
@@ -131,13 +136,12 @@ static bool hq_entity_numeric_bound(const hq_entity_field_desc_t *field,
 	}
 }
 
-static bool hq_entity_valid_param(const hq_entity_field_desc_t *field,
+static bool hq_entity_valid_value(const hq_entity_field_desc_t *field,
 				  const hq_entity_value_t *value)
 {
 	size_t index;
 
-	if (field->id == NULL || value->id == NULL ||
-	    strcmp(field->id, value->id) != 0 || field->type != value->type) {
+	if (field->type != value->type) {
 		return false;
 	}
 	switch (field->type) {
@@ -168,6 +172,14 @@ static bool hq_entity_valid_param(const hq_entity_field_desc_t *field,
 	default:
 		return false;
 	}
+}
+
+static bool hq_entity_valid_param(const hq_entity_field_desc_t *field,
+				  const hq_entity_value_t *value)
+{
+	return field->id != NULL && value->id != NULL &&
+	       strcmp(field->id, value->id) == 0 &&
+	       hq_entity_valid_value(field, value);
 }
 
 static bool hq_entity_valid_params(const hq_entity_command_desc_t *command,
@@ -276,6 +288,82 @@ static hq_entity_status_t hq_entity_find_field(const hq_entity_t *dev,
 	return HQ_ENTITY_ERR_NOT_FOUND;
 }
 
+static hq_entity_status_t hq_entity_find_param(const hq_entity_t *dev,
+					       const char *entity_id,
+					       const char *param_id,
+					       hq_entity_field_ref_t *ref)
+{
+	size_t offset;
+	size_t entity_index;
+
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (param_id == NULL || ref == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	offset = dev->state_count;
+	if (entity_id == NULL) {
+		size_t param_index;
+
+		for (param_index = 0; param_index < dev->desc->parameter_count;
+		     param_index++) {
+			const hq_entity_field_desc_t *field =
+				&dev->desc->parameters[param_index];
+
+			if (strcmp(field->id, param_id) == 0) {
+				ref->index = offset + param_index;
+				ref->entity = NULL;
+				ref->field = field;
+				return HQ_ENTITY_OK;
+			}
+		}
+		return HQ_ENTITY_ERR_NOT_FOUND;
+	}
+
+	offset += dev->desc->parameter_count;
+	for (entity_index = 0; entity_index < dev->desc->entity_count;
+	     entity_index++) {
+		const hq_entity_desc_t *entity = &dev->desc->entities[entity_index];
+		size_t param_index;
+
+		if (strcmp(entity->id, entity_id) == 0) {
+			for (param_index = 0; param_index < entity->parameter_count;
+			     param_index++) {
+				const hq_entity_field_desc_t *field =
+					&entity->parameters[param_index];
+
+				if (strcmp(field->id, param_id) == 0) {
+					ref->index = offset + param_index;
+					ref->entity = entity;
+					ref->field = field;
+					return HQ_ENTITY_OK;
+				}
+			}
+			return HQ_ENTITY_ERR_NOT_FOUND;
+		}
+		offset += entity->parameter_count;
+	}
+	return HQ_ENTITY_ERR_NOT_FOUND;
+}
+
+static hq_entity_status_t hq_entity_param_key(const hq_entity_field_ref_t *ref,
+					      char *key, size_t capacity)
+{
+	int length;
+
+	if (ref->entity == NULL) {
+		length = snprintf(key, capacity, "%s", ref->field->id);
+	} else {
+		length = snprintf(key, capacity, "%s.%s", ref->entity->id,
+				  ref->field->id);
+	}
+	if (length < 0 || (size_t)length >= capacity) {
+		return HQ_ENTITY_ERR_INSUFFICIENT_STORAGE;
+	}
+	return HQ_ENTITY_OK;
+}
+
 static hq_entity_status_t hq_entity_resolve(const hq_entity_t *dev,
 					    const char *entity_id,
 					    const char *field_id,
@@ -292,6 +380,29 @@ static hq_entity_status_t hq_entity_resolve(const hq_entity_t *dev,
 		return HQ_ENTITY_ERR_TYPE_MISMATCH;
 	}
 	return HQ_ENTITY_OK;
+}
+
+static bool hq_entity_value_equal(enum hq_entity_value_type type,
+				  const hq_entity_value_t *left,
+				  const hq_entity_value_t *right)
+{
+	switch (type) {
+	case HQ_ENTITY_VALUE_BOOL:
+		return left->as.boolean == right->as.boolean;
+	case HQ_ENTITY_VALUE_UINT:
+		return left->as.uint_value == right->as.uint_value;
+	case HQ_ENTITY_VALUE_INT:
+		return left->as.int_value == right->as.int_value;
+	case HQ_ENTITY_VALUE_FLOAT:
+		return left->as.float_value == right->as.float_value;
+	case HQ_ENTITY_VALUE_STRING:
+	case HQ_ENTITY_VALUE_ENUM:
+		return left->as.string != NULL && right->as.string != NULL &&
+		       strcmp(left->as.string, right->as.string) == 0;
+	case HQ_ENTITY_VALUE_NONE:
+	default:
+		return false;
+	}
 }
 
 static hq_entity_status_t hq_entity_commit(hq_entity_t *dev,
@@ -336,12 +447,71 @@ static hq_entity_status_t hq_entity_commit(hq_entity_t *dev,
 	return HQ_ENTITY_OK;
 }
 
+static bool hq_entity_valid_field_desc(const hq_entity_field_desc_t *field)
+{
+	hq_entity_value_t default_value;
+
+	if (field->id == NULL || !hq_entity_known_type(field->type)) {
+		return false;
+	}
+	if (field->default_value.type == HQ_ENTITY_VALUE_NONE) {
+		return true;
+	}
+	default_value = field->default_value;
+	default_value.id = field->id;
+	return hq_entity_valid_param(field, &default_value);
+}
+
+static bool hq_entity_valid_field_descs(const hq_entity_field_desc_t *fields,
+					size_t count)
+{
+	size_t index;
+
+	if (count > 0u && fields == NULL) {
+		return false;
+	}
+	for (index = 0; index < count; index++) {
+		if (!hq_entity_valid_field_desc(&fields[index])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void hq_entity_init_field(hq_entity_value_t *value,
+				 const hq_entity_field_desc_t *field)
+{
+	memset(value, 0, sizeof(*value));
+	value->id = field->id;
+	value->type = field->type;
+	if (field->default_value.type == field->type) {
+		value->as = field->default_value.as;
+	}
+	if ((field->type == HQ_ENTITY_VALUE_STRING ||
+	     field->type == HQ_ENTITY_VALUE_ENUM) && value->as.string == NULL) {
+		value->as.string = "";
+	}
+}
+
+static void hq_entity_init_fields(const hq_entity_field_desc_t *fields,
+				  size_t count, hq_entity_value_t *storage,
+				  size_t *output_index)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		hq_entity_init_field(&storage[(*output_index)++], &fields[index]);
+	}
+}
+
 hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 				  const hq_entity_device_desc_t *desc,
 				  hq_entity_value_t *storage,
 				  size_t capacity)
 {
-	size_t total = 0;
+	size_t state_total = 0;
+	size_t parameter_total = 0;
+	size_t total;
 	size_t entity_index;
 	size_t output_index = 0;
 
@@ -350,34 +520,30 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 	}
 	memset(dev, 0, sizeof(*dev));
 	if (desc == NULL || (desc->entity_count > 0u && desc->entities == NULL) ||
-	    (capacity > 0u && storage == NULL)) {
+	    (capacity > 0u && storage == NULL) ||
+	    !hq_entity_valid_field_descs(desc->parameters, desc->parameter_count)) {
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 	}
+	parameter_total = desc->parameter_count;
 
 	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
 		const hq_entity_desc_t *entity = &desc->entities[entity_index];
-		size_t field_index;
 
 		if (entity->id == NULL ||
-		    (entity->state_count > 0u && entity->state == NULL) ||
-		    entity->state_count > SIZE_MAX - total) {
+		    !hq_entity_valid_field_descs(entity->state, entity->state_count) ||
+		    !hq_entity_valid_field_descs(entity->parameters,
+						 entity->parameter_count) ||
+		    entity->state_count > SIZE_MAX - state_total ||
+		    entity->parameter_count > SIZE_MAX - parameter_total) {
 			return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 		}
-		for (field_index = 0; field_index < entity->state_count; field_index++) {
-			const hq_entity_field_desc_t *field = &entity->state[field_index];
-
-			if (field->id == NULL || !hq_entity_known_type(field->type) ||
-			    (field->default_value.type != HQ_ENTITY_VALUE_NONE &&
-			     field->default_value.type != field->type) ||
-			    ((field->type == HQ_ENTITY_VALUE_STRING ||
-			      field->type == HQ_ENTITY_VALUE_ENUM) &&
-			     field->default_value.type == field->type &&
-			     field->default_value.as.string == NULL)) {
-				return HQ_ENTITY_ERR_INVALID_ARGUMENT;
-			}
-		}
-		total += entity->state_count;
+		state_total += entity->state_count;
+		parameter_total += entity->parameter_count;
 	}
+	if (parameter_total > SIZE_MAX - state_total) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	total = state_total + parameter_total;
 
 	if (total > 0u && storage == NULL) {
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
@@ -388,31 +554,224 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 
 	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
 		const hq_entity_desc_t *entity = &desc->entities[entity_index];
-		size_t field_index;
 
-		for (field_index = 0; field_index < entity->state_count; field_index++) {
-			const hq_entity_field_desc_t *field = &entity->state[field_index];
-			hq_entity_value_t *value = &storage[output_index++];
+		hq_entity_init_fields(entity->state, entity->state_count, storage,
+				      &output_index);
+	}
+	hq_entity_init_fields(desc->parameters, desc->parameter_count, storage,
+			      &output_index);
+	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
+		const hq_entity_desc_t *entity = &desc->entities[entity_index];
 
-			memset(value, 0, sizeof(*value));
-			value->id = field->id;
-			value->type = field->type;
-			if (field->default_value.type == field->type) {
-				value->as = field->default_value.as;
-			}
-			if ((field->type == HQ_ENTITY_VALUE_STRING ||
-			     field->type == HQ_ENTITY_VALUE_ENUM) &&
-			    value->as.string == NULL) {
-				value->as.string = "";
-			}
-		}
+		hq_entity_init_fields(entity->parameters, entity->parameter_count,
+				      storage, &output_index);
 	}
 
 	dev->desc = desc;
 	dev->storage = storage;
 	dev->capacity = capacity;
-	dev->state_count = total;
+	dev->state_count = state_total;
+	dev->parameter_count = parameter_total;
 	dev->initialized = true;
+	return HQ_ENTITY_OK;
+}
+
+static hq_entity_status_t hq_entity_commit_param(
+	hq_entity_t *dev, const hq_entity_field_ref_t *ref,
+	const hq_entity_value_t *new_value, bool persist)
+{
+	hq_entity_value_t *current = &dev->storage[ref->index];
+	hq_entity_handler_slot_t *slot;
+
+	if (hq_entity_value_equal(ref->field->type, current, new_value)) {
+		return HQ_ENTITY_OK;
+	}
+	if (persist && dev->param_store.save != NULL) {
+		char key[HQ_ENTITY_PARAM_KEY_CAPACITY];
+		hq_entity_status_t status = hq_entity_param_key(ref, key, sizeof(key));
+
+		if (status != HQ_ENTITY_OK) {
+			return status;
+		}
+		status = dev->param_store.save(dev->param_store.context, key, new_value);
+		if (status != HQ_ENTITY_OK) {
+			return HQ_ENTITY_ERR_STORE;
+		}
+	}
+
+	current->as = new_value->as;
+	slot = hq_entity_find_handler_slot(dev, ref->entity);
+	if (slot != NULL && slot->on_param_changed != NULL) {
+		slot->on_param_changed(dev, ref->entity, ref->field, current,
+				       slot->on_param_changed_user);
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
+					const char *param,
+					const hq_entity_value_t *value)
+{
+	hq_entity_field_ref_t ref;
+	hq_entity_value_t normalized;
+	hq_entity_status_t status = hq_entity_find_param(dev, entity, param, &ref);
+
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	if (value == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	if (value->id != NULL && strcmp(value->id, param) != 0) {
+		return HQ_ENTITY_ERR_INVALID_PARAM;
+	}
+	if (value->type != ref.field->type) {
+		return HQ_ENTITY_ERR_TYPE_MISMATCH;
+	}
+	normalized = *value;
+	normalized.id = ref.field->id;
+	if (!hq_entity_valid_value(ref.field, &normalized)) {
+		return HQ_ENTITY_ERR_INVALID_PARAM;
+	}
+	return hq_entity_commit_param(dev, &ref, &normalized, true);
+}
+
+hq_entity_status_t hq_entity_param_get(const hq_entity_t *dev,
+					const char *entity, const char *param,
+					hq_entity_value_t *value)
+{
+	hq_entity_field_ref_t ref;
+	hq_entity_status_t status;
+
+	if (value == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = hq_entity_find_param(dev, entity, param, &ref);
+	if (status == HQ_ENTITY_OK) {
+		*value = dev->storage[ref.index];
+	}
+	return status;
+}
+
+static hq_entity_status_t hq_entity_load_fields(
+	hq_entity_t *dev, const hq_entity_desc_t *entity,
+	const hq_entity_field_desc_t *fields, size_t count, size_t *storage_index)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		hq_entity_field_ref_t ref;
+		hq_entity_value_t loaded = { 0 };
+		char key[HQ_ENTITY_PARAM_KEY_CAPACITY];
+		hq_entity_status_t status;
+
+		ref.index = (*storage_index)++;
+		ref.entity = entity;
+		ref.field = &fields[index];
+		status = hq_entity_param_key(&ref, key, sizeof(key));
+		if (status != HQ_ENTITY_OK) {
+			return status;
+		}
+		loaded.id = ref.field->id;
+		loaded.type = ref.field->type;
+		status = dev->param_store.load(dev->param_store.context, key, &loaded);
+		if (status == HQ_ENTITY_ERR_NOT_FOUND) {
+			continue;
+		}
+		if (status != HQ_ENTITY_OK) {
+			return HQ_ENTITY_ERR_STORE;
+		}
+		loaded.id = ref.field->id;
+		if (!hq_entity_valid_value(ref.field, &loaded)) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		status = hq_entity_commit_param(dev, &ref, &loaded, false);
+		if (status != HQ_ENTITY_OK) {
+			return status;
+		}
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
+					const hq_entity_param_store_t *store)
+{
+	size_t storage_index;
+	size_t entity_index;
+	hq_entity_status_t status;
+
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (store == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	dev->param_store = *store;
+	if (store->load == NULL) {
+		return HQ_ENTITY_OK;
+	}
+
+	storage_index = dev->state_count;
+	status = hq_entity_load_fields(dev, NULL, dev->desc->parameters,
+				       dev->desc->parameter_count, &storage_index);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	for (entity_index = 0; entity_index < dev->desc->entity_count;
+	     entity_index++) {
+		const hq_entity_desc_t *entity = &dev->desc->entities[entity_index];
+
+		status = hq_entity_load_fields(dev, entity, entity->parameters,
+					       entity->parameter_count, &storage_index);
+		if (status != HQ_ENTITY_OK) {
+			return status;
+		}
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_on_param_changed(
+	hq_entity_t *dev, const char *entity, hq_entity_param_change_fn_t fn,
+	void *user)
+{
+	const hq_entity_desc_t *desc = NULL;
+	hq_entity_handler_slot_t *slot;
+	hq_entity_handler_slot_t *free_slot = NULL;
+	hq_entity_status_t status;
+	size_t index;
+
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (entity != NULL) {
+		status = hq_entity_find_entity(dev, entity, &desc);
+		if (status != HQ_ENTITY_OK) {
+			return status;
+		}
+	}
+	slot = hq_entity_find_handler_slot(dev, desc);
+	if (slot == NULL) {
+		if (fn == NULL) {
+			return HQ_ENTITY_OK;
+		}
+		for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
+			if (dev->handlers[index].fn == NULL &&
+			    dev->handlers[index].on_param_changed == NULL) {
+				free_slot = &dev->handlers[index];
+				break;
+			}
+		}
+		if (free_slot == NULL) {
+			return HQ_ENTITY_ERR_INSUFFICIENT_STORAGE;
+		}
+		slot = free_slot;
+		slot->entity = desc;
+	}
+	slot->on_param_changed = fn;
+	slot->on_param_changed_user = fn != NULL ? user : NULL;
+	if (slot->fn == NULL && slot->on_param_changed == NULL) {
+		memset(slot, 0, sizeof(*slot));
+	}
 	return HQ_ENTITY_OK;
 }
 
@@ -492,11 +851,10 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 	}
 	slot = hq_entity_find_handler_slot(dev, desc);
 	if (slot != NULL) {
-		if (fn == NULL) {
+		slot->fn = fn;
+		slot->user = fn != NULL ? user : NULL;
+		if (slot->fn == NULL && slot->on_param_changed == NULL) {
 			memset(slot, 0, sizeof(*slot));
-		} else {
-			slot->fn = fn;
-			slot->user = user;
 		}
 		return HQ_ENTITY_OK;
 	}
@@ -504,7 +862,8 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 		return HQ_ENTITY_OK;
 	}
 	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
-		if (dev->handlers[index].fn == NULL) {
+		if (dev->handlers[index].fn == NULL &&
+		    dev->handlers[index].on_param_changed == NULL) {
 			free_slot = &dev->handlers[index];
 			break;
 		}
@@ -516,6 +875,152 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 	free_slot->fn = fn;
 	free_slot->user = user;
 	return HQ_ENTITY_OK;
+}
+
+static hq_entity_status_t hq_entity_parse_configure_value(
+	const hq_entity_field_desc_t *field, const char *text,
+	hq_entity_value_t *value)
+{
+	char *end = NULL;
+	unsigned long unsigned_value;
+	long signed_value;
+	float float_value;
+
+	if (text == NULL) {
+		return HQ_ENTITY_ERR_INVALID_PARAM;
+	}
+	memset(value, 0, sizeof(*value));
+	value->id = field->id;
+	value->type = field->type;
+	switch (field->type) {
+	case HQ_ENTITY_VALUE_BOOL:
+		if (strcmp(text, "true") == 0 || strcmp(text, "1") == 0) {
+			value->as.boolean = true;
+		} else if (strcmp(text, "false") == 0 || strcmp(text, "0") == 0) {
+			value->as.boolean = false;
+		} else {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		return HQ_ENTITY_OK;
+	case HQ_ENTITY_VALUE_UINT:
+		if (text[0] == '\0' || text[0] == '-' ||
+		    isspace((unsigned char)text[0])) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		errno = 0;
+		unsigned_value = strtoul(text, &end, 10);
+		if (errno == ERANGE || end == text || *end != '\0' ||
+		    unsigned_value > UINT32_MAX) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		value->as.uint_value = (uint32_t)unsigned_value;
+		return HQ_ENTITY_OK;
+	case HQ_ENTITY_VALUE_INT:
+		if (text[0] == '\0' || isspace((unsigned char)text[0])) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		errno = 0;
+		signed_value = strtol(text, &end, 10);
+		if (errno == ERANGE || end == text || *end != '\0' ||
+		    signed_value < INT32_MIN || signed_value > INT32_MAX) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		value->as.int_value = (int32_t)signed_value;
+		return HQ_ENTITY_OK;
+	case HQ_ENTITY_VALUE_FLOAT:
+		if (text[0] == '\0' || isspace((unsigned char)text[0])) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		errno = 0;
+		float_value = strtof(text, &end);
+		if (errno == ERANGE || end == text || *end != '\0' ||
+		    !isfinite(float_value)) {
+			return HQ_ENTITY_ERR_INVALID_PARAM;
+		}
+		value->as.float_value = float_value;
+		return HQ_ENTITY_OK;
+	case HQ_ENTITY_VALUE_STRING:
+	case HQ_ENTITY_VALUE_ENUM:
+		value->as.string = text;
+		return HQ_ENTITY_OK;
+	case HQ_ENTITY_VALUE_NONE:
+	default:
+		return HQ_ENTITY_ERR_INVALID_PARAM;
+	}
+}
+
+static hq_entity_status_t hq_entity_configure(
+	hq_entity_t *dev, const hq_entity_value_t *params, size_t count,
+	hq_entity_command_result_t *result)
+{
+	const hq_entity_value_t *entity_value = NULL;
+	const hq_entity_value_t *id_value = NULL;
+	const hq_entity_value_t *new_value = NULL;
+	const char *entity_id;
+	hq_entity_field_ref_t ref;
+	hq_entity_value_t parsed;
+	hq_entity_status_t status;
+	size_t index;
+
+	if (params == NULL || count < 2u || count > 3u) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+					       "invalid_param");
+	}
+	for (index = 0; index < count; index++) {
+		const hq_entity_value_t *input = &params[index];
+		const hq_entity_value_t **destination;
+
+		if (input->id == NULL || input->type != HQ_ENTITY_VALUE_STRING ||
+		    input->as.string == NULL) {
+			return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+						       "invalid_param");
+		}
+		if (strcmp(input->id, "entity") == 0) {
+			destination = &entity_value;
+		} else if (strcmp(input->id, "id") == 0) {
+			destination = &id_value;
+		} else if (strcmp(input->id, "value") == 0) {
+			destination = &new_value;
+		} else {
+			return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+						       "invalid_param");
+		}
+		if (*destination != NULL) {
+			return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+						       "invalid_param");
+		}
+		*destination = input;
+	}
+	if (id_value == NULL || new_value == NULL) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+					       "invalid_param");
+	}
+	entity_id = entity_value == NULL || entity_value->as.string[0] == '\0'
+			    ? NULL
+			    : entity_value->as.string;
+	status = hq_entity_find_param(dev, entity_id, id_value->as.string, &ref);
+	if (status != HQ_ENTITY_OK) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+					       "invalid_param");
+	}
+	status = hq_entity_parse_configure_value(ref.field, new_value->as.string,
+						 &parsed);
+	if (status == HQ_ENTITY_OK) {
+		status = hq_entity_param_set(dev, entity_id, id_value->as.string,
+					     &parsed);
+	}
+	if (status == HQ_ENTITY_OK) {
+		result->code = "ok";
+		result->error = NULL;
+		return HQ_ENTITY_OK;
+	}
+	if (status == HQ_ENTITY_ERR_STORE ||
+	    status == HQ_ENTITY_ERR_INSUFFICIENT_STORAGE) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_REJECTED,
+					       "rejected");
+	}
+	return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+				       "invalid_param");
 }
 
 hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
@@ -537,6 +1042,9 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 	if (wire_name == NULL || result == NULL) {
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 	}
+	if (strcmp(wire_name, "configure") == 0) {
+		return hq_entity_configure(dev, params, count, result);
+	}
 	if (!hq_entity_find_command(dev, wire_name, &entity, &command)) {
 		return hq_entity_command_error(result, HQ_ENTITY_ERR_UNKNOWN_COMMAND,
 					       "unknown_command");
@@ -547,7 +1055,7 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 					       "invalid_param");
 	}
 	slot = hq_entity_find_handler_slot(dev, entity);
-	if (slot == NULL) {
+	if (slot == NULL || slot->fn == NULL) {
 		return hq_entity_command_error(result, HQ_ENTITY_ERR_REJECTED,
 					       "rejected");
 	}
