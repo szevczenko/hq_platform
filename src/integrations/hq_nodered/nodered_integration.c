@@ -58,7 +58,9 @@
  * -----------
  * The last CONFIG_HQ_NODERED_COMMAND_WINDOW command_id values are kept with
  * the result the device answered. QoS 1 delivers a command twice; a duplicate
- * is answered from the window and never reaches the handler again.
+ * is answered from the window and never reaches the handler again. Every
+ * command_id a valid envelope can carry is kept, whatever its length: the
+ * envelope bounds it only by the size of the message it arrived in.
  *
  * Events, the game-controller heartbeat and child devices belong to the
  * following work packages of this component: the calls that need them answer
@@ -74,6 +76,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -182,7 +185,12 @@
 #endif
 #define NODERED_COMMAND_WINDOW ((size_t)CONFIG_HQ_NODERED_COMMAND_WINDOW)
 
-/** Bound (without the NUL) of the command_id kept in the window. */
+/**
+ * Bound (without the NUL) of the command_id a record keeps inline. The
+ * envelope bounds a command_id only by the size of the message it arrived in,
+ * so a longer id is kept on the heap instead of leaving the window: every
+ * command the bridge accepts must be recognised as a duplicate.
+ */
 #define NODERED_COMMAND_ID_MAX_LEN 64u
 
 /**
@@ -261,7 +269,10 @@ typedef enum nodered_command_outcome {
 typedef struct nodered_command_record {
 	bool used;
 	nodered_command_outcome_t outcome;
+	/** The command_id when it fits #NODERED_COMMAND_ID_MAX_LEN. */
 	char command_id[NODERED_COMMAND_ID_MAX_LEN + 1u];
+	/** The command_id of a longer id, owned by the record, NULL otherwise. */
+	char *long_command_id;
 	/** Answer of the handler as it wrote it, "" when it gave none. */
 	char response[NODERED_COMMAND_RESPONSE_MAX_BYTES];
 } nodered_command_record_t;
@@ -274,6 +285,22 @@ typedef struct nodered_command_record {
 static nodered_command_record_t s_command_window[NODERED_COMMAND_WINDOW];
 /** Slot of the oldest command: the next one stored overwrites it. */
 static size_t s_command_window_next;
+
+/** The command_id a record keeps, inline or on the heap. */
+static const char *record_command_id(const nodered_command_record_t *record)
+{
+	return record->long_command_id != NULL ? record->long_command_id :
+						 record->command_id;
+}
+
+/** Release the slot @p index of the window and mark it unused. */
+static void command_window_forget(size_t index)
+{
+	nodered_command_record_t *record = &s_command_window[index];
+
+	free(record->long_command_id);
+	memset(record, 0, sizeof(*record));
+}
 
 /**
  * Monotonic clock behind the uptime of the device and its wall clock. A test
@@ -320,7 +347,9 @@ static bool is_blank(const char *value)
 static void reset_state(void)
 {
 	memset(&s_integration, 0, sizeof(s_integration));
-	memset(s_command_window, 0, sizeof(s_command_window));
+	for (size_t index = 0; index < NODERED_COMMAND_WINDOW; index++) {
+		command_window_forget(index);
+	}
 	s_command_window_next = 0u;
 }
 
@@ -1142,7 +1171,7 @@ command_window_find(const char *command_id)
 			&s_command_window[index];
 
 		if (record->used &&
-		    strcmp(record->command_id, command_id) == 0) {
+		    strcmp(record_command_id(record), command_id) == 0) {
 			return record;
 		}
 	}
@@ -1154,10 +1183,11 @@ command_window_find(const char *command_id)
  * Keep the result of @p command_id in the window, overwriting the oldest
  * command of it.
  *
- * A command_id longer than #NODERED_COMMAND_ID_MAX_LEN cannot be kept: the
- * command is still delivered and answered, but a redelivery of it is not
- * recognised as a duplicate, so the limit is logged instead of silently
- * refusing a command whose envelope is valid.
+ * Every command_id the envelope accepts is kept: an id too long for the inline
+ * field of the record is copied to the heap, so a redelivery of any valid
+ * command is answered from the window. Only a command whose id cannot be
+ * allocated at all — the heap is exhausted — is dropped from the window, and
+ * that is logged; the command itself is still answered.
  */
 static void command_window_store(const char *command_id,
 				 nodered_command_outcome_t outcome,
@@ -1165,21 +1195,29 @@ static void command_window_store(const char *command_id,
 {
 	nodered_command_record_t *record;
 	size_t length = strlen(command_id);
+	char *long_id = NULL;
 
 	if (length > NODERED_COMMAND_ID_MAX_LEN) {
-		osal_log_warning(
-			"[nodered] command_id longer than %u is not kept in the "
-			"idempotency window (len=%u)",
-			(unsigned)NODERED_COMMAND_ID_MAX_LEN,
-			(unsigned)length);
-		return;
+		long_id = malloc(length + 1u);
+		if (long_id == NULL) {
+			osal_log_warning(
+				"[nodered] command_id of %u bytes left out of "
+				"the idempotency window: no memory",
+				(unsigned)length);
+			return;
+		}
+		memcpy(long_id, command_id, length + 1u);
 	}
 
 	record = &s_command_window[s_command_window_next];
-	memset(record, 0, sizeof(*record));
+	command_window_forget(s_command_window_next);
 	record->used = true;
 	record->outcome = outcome;
-	memcpy(record->command_id, command_id, length + 1u);
+	if (long_id != NULL) {
+		record->long_command_id = long_id;
+	} else {
+		memcpy(record->command_id, command_id, length + 1u);
+	}
 	if (outcome_keeps_response(outcome) && response_text != NULL) {
 		/* The handler answers into one HQ_INTEGRATION_RESPONSE_MAX_BYTES
 		 * buffer, which is the size of the record field: a longer answer

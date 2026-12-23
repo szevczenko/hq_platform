@@ -1702,6 +1702,64 @@ static void test_command_window_keeps_only_the_last_commands(void)
 	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
 }
 
+/* The envelope bounds a command_id only by the size of the message it arrives
+ * in, so an id longer than the inline field of a window record is a duplicate
+ * like any other. */
+static void
+test_duplicate_of_a_long_command_id_is_answered_from_the_window(void)
+{
+	char command_id[200];
+	char other_id[200];
+	int base;
+
+	memset(command_id, 'i', sizeof(command_id) - 1u);
+	command_id[sizeof(command_id) - 1u] = '\0';
+	memcpy(other_id, command_id, sizeof(other_id));
+	/* Same first 64 characters, different id: a window that compared a
+	 * prefix would answer this command with the result of the other one. */
+	other_id[sizeof(other_id) - 2u] = 'j';
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = "{\"on\":true}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope(command_id, "corr-l1", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+
+	s_command.response = "{\"on\":false}";
+	deliver_command("out1.set",
+			command_envelope(command_id, "corr-l2", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(1, status_snapshot().received_commands);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	assert_command_result(&mock_publishes[base + 1], "corr-l2", true, "ok");
+
+	/* The window compares the whole id: a different long id is a command
+	 * of its own and reaches the handler. */
+	deliver_command("out1.set",
+			command_envelope(other_id, "corr-l3", "{}"));
+	TEST_ASSERT_EQUAL_INT(2, s_command.calls);
+
+	/* A new session clears the window, including the id it held on the
+	 * heap: the command is delivered again instead of being answered from
+	 * a result of the previous session. */
+	hq_integration_deinit();
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	s_command.calls = 0;
+	deliver_command("out1.set",
+			command_envelope(command_id, "corr-l4", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+}
+
 /* The window belongs to the session: a new session must not answer a
  * command of the previous one from a result that is gone. */
 static void test_a_new_session_starts_with_an_empty_window(void)
@@ -2011,6 +2069,8 @@ int main(void)
 	RUN_TEST(test_duplicate_of_an_invalid_response_repeats_the_error);
 	RUN_TEST(test_duplicate_of_an_unhandled_command_is_not_delivered);
 	RUN_TEST(test_command_window_keeps_only_the_last_commands);
+	RUN_TEST(
+		test_duplicate_of_a_long_command_id_is_answered_from_the_window);
 	RUN_TEST(test_a_new_session_starts_with_an_empty_window);
 	RUN_TEST(test_command_after_its_expiry_is_rejected);
 	RUN_TEST(

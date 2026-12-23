@@ -147,10 +147,12 @@ range 1..64) `command_id` values with the result it answered. A command whose
 `corr_id` of the delivery being answered, the `ok`, `code`, `error` and
 `response` of the outcome the device gave — and never reaches the handler
 again; the oldest command leaves the window when it is full. The window belongs
-to the session: `hq_integration_deinit()` clears it, a reconnect keeps it. A
-`command_id` longer than 64 characters is not kept in the window (the command
-is still delivered and answered); the limit is logged instead of refusing an
-envelope the contract allows.
+to the session: `hq_integration_deinit()` clears it, a reconnect keeps it.
+Every `command_id` a valid envelope can carry is kept, whatever its length: an
+id longer than 64 characters (the inline field of a window record) is held on
+the heap, because the contract bounds a `command_id` only by the size of the
+message it arrives in. A command whose id cannot be stored at all — the heap is
+exhausted — is still delivered and answered, and the omission is logged.
 
 Once a controller heartbeat has given the device a wall clock, a command whose
 `expires_at` lies in the past is answered with `ok: false` and
