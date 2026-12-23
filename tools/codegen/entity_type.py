@@ -138,6 +138,13 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
             [command["id"] for command in document["commands"]], source, "command"
         )
     )
+    for command in document["commands"]:
+        if command["id"] == contract.CONFIGURE_COMMAND_ID:
+            errors.append(
+                f"{source}: duplicate command identifier '{command['id']}': "
+                f"every device has an implicit device-level "
+                f"'{command['id']}' command"
+            )
     errors.extend(
         contract._unique_ids(
             [param["id"] for param in document["parameters"]], source, "parameter"

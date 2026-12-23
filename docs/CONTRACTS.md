@@ -175,9 +175,17 @@ on disk, so a product keeps its contract in its own repository.
 
 ### 3.2 Commands
 
-A command is published on `hq/v1/<site_id>/<device_id>/cmd/<id>`; the
-identifier of the command is the `<name>` of the topic. Its parameters are the
-members of the `params` object of the command payload.
+A command is published on `hq/v1/<site_id>/<device_id>/cmd/<name>`; its
+parameters are the members of the `params` object of the command payload. A
+command declared by an entity type belongs to each instance of that type and
+its wire name is `<entity>.<command>`. A command declared by the device keeps
+the plain identifier. No wire name may be longer than 48 characters
+(`HQ_INTEGRATION_COMMAND_NAME_MAX_LEN`).
+
+Every device implicitly has the device-level command `configure` with the
+parameters `entity` (string, optional), `id` (string, required) and `value`
+(string, required); the application uses it to write a configuration parameter.
+A contract that declares its own `configure` is rejected.
 
 ```yaml
 commands:
@@ -193,7 +201,8 @@ commands:
 
 ### 3.3 Parameters
 
-Configuration parameters of the device (timeouts, limits, installed hardware).
+Configuration parameters of the device or of an entity type (timeouts, limits,
+installed hardware). An entity type parameter belongs to each entity instance.
 They are validated by the application against the contract - the generated
 header carries the default value and the allowed range.
 
@@ -239,7 +248,9 @@ definition:
    the repository `contracts/entities/` are searched in this order;
 5. the semantic rules the schema cannot express:
    * `device.id` equals the file name;
-   * entity, command and parameter identifiers are unique in their scope;
+   * entity, command and parameter identifiers are unique in their scope, the
+     scoped command wire name is at most 48 characters and the device does not
+     declare its own `configure`;
    * the `integration` block of a referenced type fits the state fields of
      that type and the commands of the device;
    * a `default` matches the declared type and lies inside `min`/`max`;
@@ -414,11 +425,14 @@ nothing in that case.
 | `HQ_CONTRACT_<ID>_ENTITY_<ENTITY>_{ID,NAME,KIND,STATE_COUNT,EVENT_COUNT}` | Entity constants |
 | `HQ_CONTRACT_<ID>_STATE_<ENTITY>_<FIELD>`, `hq_contract_<id>_state_t` | State field identifiers |
 | `HQ_CONTRACT_<ID>_STATE_<ENTITY>_<FIELD>_{ID,ENTITY,TYPE,UNIT,VALUES,VALUE_COUNT}` | State field constants |
-| `HQ_CONTRACT_<ID>_CMD_<COMMAND>`, `hq_contract_<id>_command_t` | Command identifiers |
-| `HQ_CONTRACT_<ID>_CMD_<COMMAND>_{ID,PARAM_COUNT}` | Command constants |
+| `HQ_CONTRACT_<ID>_CMD_<COMMAND>`, `hq_contract_<id>_command_t` | Device-level command identifiers |
+| `HQ_CONTRACT_<ID>_CMD_<COMMAND>_{ID,PARAM_COUNT}` | Device-level command constants |
+| `HQ_CONTRACT_<ID>_CMD_<ENTITY>_<COMMAND>` | Entity-scoped command identifiers |
+| `HQ_CONTRACT_<ID>_CMD_<ENTITY>_<COMMAND>_{ID,PARAM_COUNT}` | Entity-scoped command constants (`_ID` is the wire name `<entity>.<command>`) |
 | `HQ_CONTRACT_<ID>_CMD_<COMMAND>_PARAM_<PARAM>_*` | Command parameter constants |
-| `HQ_CONTRACT_<ID>_PARAM_<PARAM>`, `hq_contract_<id>_parameter_t` | Parameter identifiers |
-| `HQ_CONTRACT_<ID>_PARAM_<PARAM>_{ID,TYPE,UNIT,VALUES,VALUE_COUNT,DEFAULT,MIN,MAX}` | Parameter constants |
+| `HQ_CONTRACT_<ID>_PARAM_<PARAM>`, `hq_contract_<id>_parameter_t` | Device-level parameter identifiers |
+| `HQ_CONTRACT_<ID>_PARAM_<PARAM>_{ID,TYPE,UNIT,VALUES,VALUE_COUNT,DEFAULT,MIN,MAX}` | Device-level parameter constants |
+| `HQ_CONTRACT_<ID>_PARAM_<ENTITY>_<PARAM>_*` | Entity-scoped parameter constants |
 | `hq_contract_<id>_{entity,state,event,command,parameter}_meta_t` | Metadata skeleton |
 | `hq_contract_<id>_meta_t`, `hq_contract_<id>_meta()` | Device metadata and its accessor |
 | `hq_contract_<id>_value_type_name()` | Printable name of a value type |

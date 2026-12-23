@@ -39,6 +39,11 @@ DEVICE_SCHEMA_PATH = DEVICES_DIR / "schema.json"
 MQTT_CONTRACT_PATH = CONTRACTS_DIR / "mqtt.asyncapi.yaml"
 DEVICE_SCHEMA_VERSION = 2
 
+#: Maximum length of a command wire name (HQ_INTEGRATION_COMMAND_NAME_MAX_LEN).
+COMMAND_NAME_MAX_LEN = 48
+#: Device-level command every device has; a contract may not declare it.
+CONFIGURE_COMMAND_ID = "configure"
+
 
 class ContractError(Exception):
     """A contract document is unreadable, invalid or internally inconsistent."""
@@ -80,6 +85,8 @@ class Entity:
     description: str = ""
     state: tuple[ValueField, ...] = ()
     events: tuple[str, ...] = ()
+    commands: tuple[Command, ...] = ()
+    parameters: tuple[ValueField, ...] = ()
     light: LightMapping | None = None
     type: str = ""
 
@@ -91,6 +98,13 @@ class Command:
     id: str
     description: str
     params: tuple[ValueField, ...] = ()
+    entity: str = ""
+
+    @property
+    def wire_name(self) -> str:
+        """Name of the command on the wire (``<entity>.<command>`` when scoped)."""
+
+        return f"{self.entity}.{self.id}" if self.entity else self.id
 
 
 @dataclass(frozen=True)
@@ -367,6 +381,7 @@ def _semantic_errors(
     errors.extend(_unique_ids([entity["id"] for entity in document["entities"]], source, "entity"))
     errors.extend(_unique_ids([command["id"] for command in document["commands"]], source, "command"))
     errors.extend(_unique_ids([param["id"] for param in document["parameters"]], source, "parameter"))
+    errors.extend(_scope_errors(document, source, entity_types))
 
     for entity in document["entities"]:
         where = f"{source}: entity '{entity['id']}'"
@@ -388,6 +403,93 @@ def _semantic_errors(
     for param in document["parameters"]:
         errors.extend(_field_errors(param, f"{source}: parameter '{param['id']}'", allow_required=False))
 
+    return errors
+
+
+def _c_ident(text: str) -> str:
+    """Upper-case C identifier fragment used by the generated header."""
+
+    return "".join(char.upper() if char.isalnum() else "_" for char in text)
+
+
+def _scope_errors(
+    document: Mapping[str, Any],
+    source: Path,
+    entity_types: Mapping[str, Any],
+) -> list[str]:
+    """Check command wire names, the implicit configure command and duplicates."""
+
+    errors: list[str] = []
+    commands: list[tuple[str, str, str]] = []
+    parameters: list[tuple[str, str, str]] = []
+
+    for command in document["commands"]:
+        command_id = command["id"]
+        where = f"{source}: command '{command_id}'"
+        if command_id == CONFIGURE_COMMAND_ID:
+            errors.append(
+                f"{where}: duplicate command identifier '{CONFIGURE_COMMAND_ID}': "
+                f"every device has an implicit device-level "
+                f"'{CONFIGURE_COMMAND_ID}' command"
+            )
+        commands.append((command_id, f"CMD_{_c_ident(command_id)}", where))
+
+    configure = configure_command()
+    commands.append(
+        (configure.id, f"CMD_{_c_ident(configure.id)}", f"{source}: command '{configure.id}'")
+    )
+
+    for param in document["parameters"]:
+        param_id = param["id"]
+        parameters.append(
+            (param_id, f"PARAM_{_c_ident(param_id)}", f"{source}: parameter '{param_id}'")
+        )
+
+    for entity in document["entities"]:
+        declared = entity_types.get(entity.get("type"))
+        if declared is None:
+            continue
+        entity_id = entity["id"]
+        for command in declared.commands:
+            wire = f"{entity_id}.{command.id}"
+            where = f"{source}: entity '{entity_id}' command '{command.id}'"
+            commands.append(
+                (wire, f"CMD_{_c_ident(entity_id)}_{_c_ident(command.id)}", where)
+            )
+        for param in declared.parameters:
+            key = f"{entity_id}.{param.id}"
+            where = f"{source}: entity '{entity_id}' parameter '{param.id}'"
+            parameters.append(
+                (key, f"PARAM_{_c_ident(entity_id)}_{_c_ident(param.id)}", where)
+            )
+
+    for wire, _symbol, where in commands:
+        if len(wire) > COMMAND_NAME_MAX_LEN:
+            errors.append(
+                f"{where}: wire name '{wire}' is {len(wire)} characters, longer than "
+                f"{COMMAND_NAME_MAX_LEN} (HQ_INTEGRATION_COMMAND_NAME_MAX_LEN)"
+            )
+
+    errors.extend(_scope_duplicate_errors(commands, "command"))
+    errors.extend(_scope_duplicate_errors(parameters, "parameter"))
+    return errors
+
+
+def _scope_duplicate_errors(
+    entries: Sequence[tuple[str, str, str]], what: str
+) -> list[str]:
+    errors: list[str] = []
+    seen_names: dict[str, str] = {}
+    seen_symbols: dict[str, str] = {}
+    for name, symbol, where in entries:
+        if name in seen_names:
+            errors.append(f"{where}: duplicate {what} name '{name}'")
+        else:
+            seen_names[name] = where
+        if symbol in seen_symbols:
+            errors.append(f"{where}: duplicate {what} symbol '{symbol}'")
+        else:
+            seen_symbols[symbol] = where
     return errors
 
 
@@ -526,6 +628,20 @@ def _build_light(raw: Mapping[str, Any] | None) -> LightMapping | None:
     )
 
 
+def configure_command() -> Command:
+    """Device-level command every device has: write one configuration value."""
+
+    return Command(
+        id=CONFIGURE_COMMAND_ID,
+        description="Write one configuration parameter of an entity or of the device.",
+        params=(
+            ValueField(id="entity", type="string"),
+            ValueField(id="id", type="string", required=True),
+            ValueField(id="value", type="string", required=True),
+        ),
+    )
+
+
 def _build_device(
     document: Mapping[str, Any],
     source: Path,
@@ -544,6 +660,16 @@ def _build_device(
                 description=declared.description,
                 state=declared.state,
                 events=tuple(event.id for event in declared.events),
+                commands=tuple(
+                    Command(
+                        id=command.id,
+                        description=command.description,
+                        params=command.params,
+                        entity=entity["id"],
+                    )
+                    for command in declared.commands
+                ),
+                parameters=declared.parameters,
                 light=declared.light,
                 type=entity["type"],
             )
@@ -562,7 +688,8 @@ def _build_device(
                 params=tuple(_build_field(item) for item in command.get("params", [])),
             )
             for command in document["commands"]
-        ),
+        )
+        + (configure_command(),),
         parameters=tuple(_build_field(item) for item in document["parameters"]),
         source=source,
     )

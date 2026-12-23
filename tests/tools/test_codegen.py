@@ -320,7 +320,7 @@ def test_generated_header_compiles_in_the_example(tmp_path):
 
 
 def test_generated_header_compiles_with_empty_metadata_tables(tmp_path):
-    """A contract without state, events, commands or parameters still compiles."""
+    """A contract without state, events or parameters still compiles (only configure)."""
 
     bare_type = base_entity_type()
     bare_type["type"]["id"] = "bare_type"
@@ -356,7 +356,7 @@ def test_generated_header_compiles_with_empty_metadata_tables(tmp_path):
         "{\n"
         "\tconst hq_contract_demo_device_meta_t *meta = hq_contract_demo_device_meta();\n"
         "\n"
-        "\treturn (meta->command_count == 0u && meta->state_count == 0u &&\n"
+        "\treturn (meta->command_count == 1u && meta->state_count == 0u &&\n"
         "\t\tmeta->state == NULL) ? 0 : 1;\n"
         "}\n",
         encoding="utf-8",
@@ -782,6 +782,138 @@ def test_an_entity_description_comes_from_its_type(tmp_path):
     )
 
     assert device.entities[0].description == "Entity type used by the generator tests."
+
+
+# --------------------------------------------------------------------------
+# Entity-scoped commands and parameters
+# --------------------------------------------------------------------------
+
+
+def test_entity_commands_and_parameters_are_scoped_to_the_instance(tmp_path):
+    """Entity type commands/parameters get the entity prefix and a wire name."""
+
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    device_path = write_device(tmp_path, base_device())
+    out_dir = tmp_path / "gen"
+    assert (
+        generate.main(
+            [
+                str(device_path),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
+
+    text = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER = 2" in text
+    assert '#define HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER_ID "light.set_power"' in text
+    assert '#define HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER_PARAM_POWER_ID "power"' in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER_PARAM_POWER_REQUIRED true" in text
+    assert '#define HQ_CONTRACT_DEMO_DEVICE_CMD_SET_POWER_ID "set_power"' in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_PARAM_LIGHT_TIMEOUT_MS_DEFAULT 1000u" in text
+    assert '#define HQ_CONTRACT_DEMO_DEVICE_PARAM_LIGHT_TIMEOUT_MS_ID "timeout_ms"' in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_PARAM_TIMEOUT_MS_DEFAULT 1000u" in text
+    assert '{"light.set_power", "Switch the entity.", 1u},' in text
+    assert '{"light.timeout_ms", HQ_CONTRACT_DEMO_DEVICE_VALUE_UINT, "ms"},' in text
+
+
+def test_configure_command_is_implicit_on_every_device(tmp_path):
+    """Every device has the device-level configure command with its parameters."""
+
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    device = contract.load_device(
+        write_device(tmp_path, base_device()), entities_dirs=[entity_dir]
+    )
+    configure = next(command for command in device.commands if command.id == "configure")
+    assert configure.wire_name == "configure"
+    assert [(param.id, param.type, param.required) for param in configure.params] == [
+        ("entity", "string", False),
+        ("id", "string", True),
+        ("value", "string", True),
+    ]
+
+    out_dir = tmp_path / "gen"
+    assert (
+        generate.main(
+            [
+                str(write_device(tmp_path, base_device())),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
+    text = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
+    assert "#define HQ_CONTRACT_DEMO_DEVICE_CMD_CONFIGURE_ID \"configure\"" in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_CONFIGURE_PARAM_COUNT 3u" in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_CONFIGURE_PARAM_ENTITY_REQUIRED false" in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_CONFIGURE_PARAM_ID_REQUIRED true" in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_CONFIGURE_PARAM_VALUE_REQUIRED true" in text
+
+
+def test_contract_declaring_configure_is_rejected(tmp_path):
+    """configure is reserved for the implicit device-level command."""
+
+    document = base_device()
+    document["commands"].append(
+        {"id": "configure", "description": "Conflict with the implicit command."}
+    )
+    message = invalid(document, tmp_path)
+    assert "configure" in message
+    assert "duplicate command identifier 'configure'" in message
+
+    entity_document = base_entity_type()
+    entity_document["commands"].append(
+        {"id": "configure", "description": "Conflict with the device command."}
+    )
+    assert "duplicate command identifier 'configure'" in invalid_entity_type(
+        entity_document, tmp_path
+    )
+
+
+def test_command_wire_name_is_limited_to_48_characters(tmp_path):
+    """A scoped wire name longer than HQ_INTEGRATION_COMMAND_NAME_MAX_LEN fails."""
+
+    entity_document = base_entity_type()
+    entity_document["commands"][0]["id"] = "c" * 40
+    entity_dir = write_entities(tmp_path, entity_document)
+    document = base_device()
+    document["entities"][0]["id"] = "e" * 10
+    message = invalid(document, tmp_path, entity_types=[entity_document])
+    assert "longer than 48" in message
+
+    # Exactly 48 characters (7 + '.' + 40) is accepted.
+    document["entities"][0]["id"] = "abcdefg"
+    device = contract.load_device(
+        write_device(tmp_path, document, name="demo_device"),
+        entities_dirs=[entity_dir],
+    )
+    assert device.entities[0].commands[0].wire_name == "abcdefg." + "c" * 40
+    assert len(device.entities[0].commands[0].wire_name) == 48
+
+
+def test_duplicate_scoped_command_and_parameter_symbols_are_rejected(tmp_path):
+    """A device-level id that collides with a scoped C symbol is rejected."""
+
+    document = base_device()
+    document["commands"].append(
+        {"id": "light_set_power", "description": "Collides with light.set_power."}
+    )
+    message = invalid(document, tmp_path)
+    assert "duplicate command symbol 'CMD_LIGHT_SET_POWER'" in message
+
+    document = base_device()
+    document["parameters"].append(
+        {"id": "light_timeout_ms", "type": "uint", "default": 1, "min": 0, "max": 5}
+    )
+    message = invalid(document, tmp_path)
+    assert "duplicate parameter symbol 'PARAM_LIGHT_TIMEOUT_MS'" in message
 
 
 def test_generated_headers_keep_the_consumed_entity_and_state_symbols(tmp_path):

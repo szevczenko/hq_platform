@@ -196,6 +196,7 @@ def _render_entities(device: DeviceContract, prefix: str) -> list[str]:
 ENTITY_ID_MAX = 32  # HQ_INTEGRATION_ENTITY_ID_MAX_LEN
 ENTITIES_MAX = 8  # HQ_INTEGRATION_ENTITIES_MAX
 PATH_MAX = 48  # HQ_INTEGRATION_PATH_MAX_LEN
+COMMAND_NAME_MAX_LEN = 48  # HQ_INTEGRATION_COMMAND_NAME_MAX_LEN
 DICT_METHODS = frozenset(
     {"clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"}
 )
@@ -349,20 +350,51 @@ def _render_state_fields(device: DeviceContract, prefix: str) -> list[str]:
     return out
 
 
+def _device_commands(device: DeviceContract) -> list:
+    """Device-level commands (including the implicit configure) and entity commands."""
+
+    commands = list(device.commands)
+    for entity in device.entities:
+        commands.extend(entity.commands)
+    return commands
+
+
+def _device_parameters(device: DeviceContract) -> list:
+    """Device-level parameters and the parameters of every entity instance."""
+
+    parameters = [(None, param) for param in device.parameters]
+    for entity in device.entities:
+        parameters.extend((entity, param) for param in entity.parameters)
+    return parameters
+
+
+def _command_symbol(prefix: str, command) -> str:
+    if command.entity:
+        return f"{prefix}_CMD_{_ident(command.entity)}_{_ident(command.id)}"
+    return f"{prefix}_CMD_{_ident(command.id)}"
+
+
+def _parameter_symbol(prefix: str, entity, param: ValueField) -> str:
+    if entity is not None:
+        return f"{prefix}_PARAM_{_ident(entity.id)}_{_ident(param.id)}"
+    return f"{prefix}_PARAM_{_ident(param.id)}"
+
+
 def _render_commands(device: DeviceContract, prefix: str) -> list[str]:
+    commands = _device_commands(device)
     out = ["/* ---- commands ---- */"]
-    if device.commands:
+    if commands:
         out.append(f"typedef enum {prefix.lower()}_command {{")
-        for index, command in enumerate(device.commands):
-            out.append(f"\t{prefix}_CMD_{_ident(command.id)} = {index},")
+        for index, command in enumerate(commands):
+            out.append(f"\t{_command_symbol(prefix, command)} = {index},")
         out.append(f"}} {prefix.lower()}_command_t;")
     else:
         out.append("/* the contract declares no command */")
     out.append("")
-    out.append(f"#define {prefix}_COMMAND_COUNT {len(device.commands)}u")
-    for command in device.commands:
-        command_prefix = f"{prefix}_CMD_{_ident(command.id)}"
-        out.append(f"#define {command_prefix}_ID {_c_string(command.id)}")
+    out.append(f"#define {prefix}_COMMAND_COUNT {len(commands)}u")
+    for command in commands:
+        command_prefix = _command_symbol(prefix, command)
+        out.append(f"#define {command_prefix}_ID {_c_string(command.wire_name)}")
         out.append(f"#define {command_prefix}_PARAM_COUNT {len(command.params)}u")
         for param in command.params:
             param_prefix = f"{command_prefix}_PARAM_{_ident(param.id)}"
@@ -375,19 +407,25 @@ def _render_commands(device: DeviceContract, prefix: str) -> list[str]:
 
 
 def _render_parameters(device: DeviceContract, prefix: str) -> list[str]:
+    parameters = _device_parameters(device)
     out = ["/* ---- parameters ---- */"]
-    if device.parameters:
+    if parameters:
         out.append(f"typedef enum {prefix.lower()}_parameter {{")
-        for index, param in enumerate(device.parameters):
-            out.append(f"\t{prefix}_PARAM_{_ident(param.id)} = {index},")
+        for index, (entity, param) in enumerate(parameters):
+            out.append(f"\t{_parameter_symbol(prefix, entity, param)} = {index},")
         out.append(f"}} {prefix.lower()}_parameter_t;")
     else:
         out.append("/* the contract declares no parameter */")
     out.append("")
-    out.append(f"#define {prefix}_PARAMETER_COUNT {len(device.parameters)}u")
-    for param in device.parameters:
-        param_prefix = f"{prefix}_PARAM_{_ident(param.id)}"
+    out.append(f"#define {prefix}_PARAMETER_COUNT {len(parameters)}u")
+    for entity, param in parameters:
+        param_prefix = _parameter_symbol(prefix, entity, param)
         out.append(f"#define {param_prefix}_ID {_c_string(param.id)}")
+        if entity is not None:
+            out.append(
+                f"#define {param_prefix}_ENTITY "
+                f"{prefix}_ENTITY_{_ident(entity.id)}"
+            )
         out.append(f"#define {param_prefix}_TYPE {prefix}_VALUE_{param.type.upper()}")
         out.extend(_value_macros(param, param_prefix, prefix))
     out.append("")
@@ -543,26 +581,29 @@ def _render_metadata(device: DeviceContract, prefix: str) -> list[str]:
         for entity, name in events
     ]
 
+    commands = _device_commands(device)
+    parameters = _device_parameters(device)
+
     command_rows = [
         "\t\t{"
         + ", ".join(
-            [_c_string(command.id), _c_string(command.description), f"{len(command.params)}u"]
+            [_c_string(command.wire_name), _c_string(command.description), f"{len(command.params)}u"]
         )
         + "},"
-        for command in device.commands
+        for command in commands
     ]
 
     parameter_rows = [
         "\t\t{"
         + ", ".join(
             [
-                _c_string(param.id),
+                _c_string(f"{entity.id}.{param.id}" if entity is not None else param.id),
                 f"{prefix}_VALUE_{param.type.upper()}",
                 _c_string(param.unit) if param.unit else "NULL",
             ]
         )
         + "},"
-        for param in device.parameters
+        for entity, param in parameters
     ]
 
     for name, type_name, rows in (
@@ -589,10 +630,10 @@ def _render_metadata(device: DeviceContract, prefix: str) -> list[str]:
     out.append(f"\t\t{_table_pointer('state', len(state_fields))},")
     out.append(f"\t\t{_table_length('events', len(events))},")
     out.append(f"\t\t{_table_pointer('events', len(events))},")
-    out.append(f"\t\t{_table_length('commands', len(device.commands))},")
-    out.append(f"\t\t{_table_pointer('commands', len(device.commands))},")
-    out.append(f"\t\t{_table_length('parameters', len(device.parameters))},")
-    out.append(f"\t\t{_table_pointer('parameters', len(device.parameters))},")
+    out.append(f"\t\t{_table_length('commands', len(commands))},")
+    out.append(f"\t\t{_table_pointer('commands', len(commands))},")
+    out.append(f"\t\t{_table_length('parameters', len(parameters))},")
+    out.append(f"\t\t{_table_pointer('parameters', len(parameters))},")
     out.append("\t};")
     out.append("\treturn &meta;")
     out.append("}")
