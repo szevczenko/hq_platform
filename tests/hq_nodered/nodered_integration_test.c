@@ -47,6 +47,12 @@
 	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/availability"
 #define NODERED_STATE_TOPIC \
 	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/state"
+#define NODERED_COMMAND_FILTER \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/cmd/+"
+#define NODERED_COMMAND_TOPIC(name)                                     \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/cmd/" name
+#define NODERED_COMMAND_RESULT_TOPIC(name) \
+	NODERED_COMMAND_TOPIC(name) "/res"
 
 #define NODERED_DEVICE_TYPE "er_multi_io"
 #define NODERED_CONTRACT_REV "3f9c1a02"
@@ -904,6 +910,571 @@ static void test_reinit_after_deinit_starts_a_new_session(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Commands                                                                  */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+	unsigned calls;
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1u];
+	char payload[256];
+	hq_integration_command_result_t result;
+	const char *response;
+} command_recorder_t;
+
+static command_recorder_t s_command;
+
+static hq_integration_command_result_t
+record_command(const hq_integration_command_t *command, char *response_json,
+	       size_t response_size, void *user_data)
+{
+	command_recorder_t *recorder = user_data;
+
+	recorder->calls++;
+	(void)snprintf(recorder->name, sizeof(recorder->name), "%s",
+		       command->name);
+	(void)snprintf(recorder->payload, sizeof(recorder->payload), "%s",
+		       command->payload_json);
+
+	if (recorder->result != HQ_INTEGRATION_COMMAND_UNHANDLED &&
+	    recorder->response != NULL) {
+		(void)snprintf(response_json, response_size, "%s",
+			       recorder->response);
+	}
+
+	return recorder->result;
+}
+
+/** Build a command_payload envelope for @p params. */
+static const char *command_envelope(const char *command_id, const char *corr_id,
+				    const char *params)
+{
+	static char buffer[1024];
+
+	(void)snprintf(buffer, sizeof(buffer),
+		       "{\"v\":1,\"ts\":123,\"command_id\":\"%s\","
+		       "\"corr_id\":\"%s\",\"expires_at\":9999999999,"
+		       "\"params\":%s}",
+		       command_id, corr_id,
+		       params != NULL ? params : "{}");
+	return buffer;
+}
+
+static void deliver_command(const char *name, const char *payload)
+{
+	char topic[160];
+
+	(void)snprintf(topic, sizeof(topic),
+		       "hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID
+		       "/cmd/%s",
+		       name);
+	mqtt_app_mock_deliver_message(topic, payload, strlen(payload));
+}
+
+static void assert_command_result(const mock_publish_record_t *record,
+				  const char *corr_id, bool ok,
+				  const char *code)
+{
+	cJSON *document;
+	const cJSON *member;
+
+	TEST_ASSERT_EQUAL_STRING(NODERED_COMMAND_RESULT_TOPIC("out1.set"),
+				 record->topic);
+	TEST_ASSERT_EQUAL_INT(1, record->qos);
+	TEST_ASSERT_FALSE(record->retain);
+
+	document = cJSON_Parse(record->message);
+	TEST_ASSERT_NOT_NULL_MESSAGE(document, record->message);
+	TEST_ASSERT_EQUAL_INT(
+		1, cJSON_GetObjectItemCaseSensitive(document, "v")->valueint);
+	TEST_ASSERT_TRUE(cJSON_IsNumber(
+		cJSON_GetObjectItemCaseSensitive(document, "ts")));
+	member = cJSON_GetObjectItemCaseSensitive(document, "corr_id");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING(corr_id, member->valuestring);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ok");
+	TEST_ASSERT_TRUE(cJSON_IsBool(member));
+	TEST_ASSERT_EQUAL(ok, cJSON_IsTrue(member));
+	member = cJSON_GetObjectItemCaseSensitive(document, "code");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING(code, member->valuestring);
+	for (member = document->child; member != NULL; member = member->next) {
+		const bool known =
+			strcmp(member->string, "v") == 0 ||
+			strcmp(member->string, "ts") == 0 ||
+			strcmp(member->string, "corr_id") == 0 ||
+			strcmp(member->string, "ok") == 0 ||
+			strcmp(member->string, "code") == 0 ||
+			strcmp(member->string, "error") == 0 ||
+			strcmp(member->string, "response") == 0;
+
+		TEST_ASSERT_TRUE_MESSAGE(known, member->string);
+	}
+	cJSON_Delete(document);
+}
+
+static void test_on_command_requires_initialization(void)
+{
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+			      hq_integration_on_command(record_command,
+							&s_command));
+}
+
+static void test_on_command_subscribes_persistently_to_the_command_filter(void)
+{
+	hq_integration_status_t status;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_FALSE(status_snapshot().command_handler_set);
+	TEST_ASSERT_EQUAL_INT(0, mock_subscribe_count);
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribe_count);
+	TEST_ASSERT_EQUAL_STRING(NODERED_COMMAND_FILTER,
+				 mock_subscribes[0].topic);
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribes[0].qos);
+
+	status = status_snapshot();
+	TEST_ASSERT_TRUE(status.command_handler_set);
+
+	/* Unregistering drops the handler and its subscription. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(NULL, NULL));
+	TEST_ASSERT_FALSE(status_snapshot().command_handler_set);
+	deliver_command("out1.set", command_envelope("c1", "r1", "{}"));
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+}
+
+static void test_command_is_delivered_and_answered(void)
+{
+	cJSON *document;
+	cJSON *member;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = "{\"on\":true,\"brightness\":42}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-1", "corr-1",
+					 "{\"on\":true,\"level\":0}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_STRING("out1.set", s_command.name);
+	TEST_ASSERT_EQUAL_STRING("{\"on\":true,\"level\":0}",
+				 s_command.payload);
+
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-1", true, "ok");
+
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "on"));
+	member = cJSON_GetObjectItemCaseSensitive(document, "response");
+	TEST_ASSERT_TRUE(cJSON_IsObject(member));
+	TEST_ASSERT_TRUE(cJSON_IsTrue(
+		cJSON_GetObjectItemCaseSensitive(member, "on")));
+	TEST_ASSERT_EQUAL_INT(
+		42,
+		cJSON_GetObjectItemCaseSensitive(member, "brightness")->valueint);
+	cJSON_Delete(document);
+
+	TEST_ASSERT_EQUAL_INT(1, status_snapshot().received_commands);
+}
+
+static void test_command_without_params_delivers_an_empty_object(void)
+{
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			"{\"v\":1,\"ts\":1,\"command_id\":\"c1\","
+			"\"corr_id\":\"r1\",\"expires_at\":2}");
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_STRING("{}", s_command.payload);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "r1", true, "ok");
+}
+
+static void test_rejected_command_carries_the_reason_and_response(void)
+{
+	cJSON *document;
+	cJSON *member;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_REJECTED;
+	s_command.response =
+		"{\"error\":\"out of range\",\"min\":0,\"max\":100}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set", command_envelope("cmd-2", "corr-2",
+						     "{\"level\":101}"));
+
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-2", false,
+			      "rejected");
+
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	member = cJSON_GetObjectItemCaseSensitive(document, "error");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING("out of range", member->valuestring);
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "min"));
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "max"));
+	member = cJSON_GetObjectItemCaseSensitive(document, "response");
+	TEST_ASSERT_TRUE(cJSON_IsObject(member));
+	TEST_ASSERT_TRUE(cJSON_IsString(
+		cJSON_GetObjectItemCaseSensitive(member, "error")));
+	TEST_ASSERT_EQUAL_INT(
+		0, cJSON_GetObjectItemCaseSensitive(member, "min")->valueint);
+	TEST_ASSERT_EQUAL_INT(
+		100,
+		cJSON_GetObjectItemCaseSensitive(member, "max")->valueint);
+	cJSON_Delete(document);
+}
+
+static void test_unhandled_command_gets_no_result(void)
+{
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_UNHANDLED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("unknown", command_envelope("cmd-3", "corr-3", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+}
+
+static void test_malformed_command_envelopes_are_rejected(void)
+{
+	static const struct {
+		const char *payload;
+		const char *corr_id;
+	} cases[] = {
+		{ "not json", "" },
+		{ "[]", "" },
+		{ "{\"v\":2,\"ts\":1,\"command_id\":\"c1\","
+		  "\"corr_id\":\"r1\",\"expires_at\":2}",
+		  "r1" },
+		{ "{\"v\":1,\"ts\":1,\"corr_id\":\"r2\","
+		  "\"expires_at\":2}",
+		  "r2" },
+		{ "{\"v\":1,\"ts\":1,\"command_id\":\"c3\","
+		  "\"expires_at\":2}",
+		  "" },
+		{ "{\"v\":1,\"ts\":1,\"command_id\":\"c4\","
+		  "\"corr_id\":\"r4\",\"expires_at\":2,\"params\":[]}",
+		  "r4" },
+		{ "{\"v\":1,\"ts\":1,\"command_id\":\"c5\","
+		  "\"corr_id\":\"r5\",\"expires_at\":2,\"extra\":true}",
+		  "r5" },
+		{ "{\"v\":1,\"command_id\":\"c6\",\"corr_id\":\"r6\","
+		  "\"expires_at\":2}",
+		  "r6" },
+		{ "{\"v\":1,\"ts\":1,\"command_id\":\"c7\","
+		  "\"corr_id\":\"r7\"}",
+		  "r7" },
+		{ "{\"v\":1.5,\"ts\":1,\"command_id\":\"c8\","
+		  "\"corr_id\":\"r8\",\"expires_at\":2}",
+		  "r8" },
+		{ "{\"v\":1,\"ts\":1.5,\"command_id\":\"c9\","
+		  "\"corr_id\":\"r9\",\"expires_at\":2}",
+		  "r9" },
+		{ "{\"v\":1,\"ts\":1,\"command_id\":\"c10\","
+		  "\"corr_id\":\"r10\",\"expires_at\":2.5}",
+		  "r10" },
+	};
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		base = mock_publish_count;
+		deliver_command("out1.set", cases[index].payload);
+
+		TEST_ASSERT_EQUAL_INT_MESSAGE(0, s_command.calls,
+					      cases[index].payload);
+		TEST_ASSERT_EQUAL_INT_MESSAGE(base + 1, mock_publish_count,
+					      cases[index].payload);
+		assert_command_result(&mock_publishes[base],
+				      cases[index].corr_id, false, "malformed");
+	}
+
+	TEST_ASSERT_EQUAL_INT(0, status_snapshot().received_commands);
+}
+
+static void test_command_echoes_a_long_corr_id_completely(void)
+{
+	char corr_id[401];
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	memset(corr_id, 'x', sizeof(corr_id) - 1u);
+	corr_id[sizeof(corr_id) - 1u] = '\0';
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-long", corr_id, "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], corr_id, true, "ok");
+}
+
+/* A command that is larger than the historical 512-byte reception limit but
+ * still one message of the transport is a valid command: the complete corr_id
+ * is preserved and echoed. */
+static void test_a_command_larger_than_512_bytes_is_accepted(void)
+{
+	char corr_id[600];
+	const char *envelope;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = "{\"on\":true}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	memset(corr_id, 'r', sizeof(corr_id) - 1u);
+	corr_id[sizeof(corr_id) - 1u] = '\0';
+
+	envelope = command_envelope("cmd-big", corr_id, "{}");
+	TEST_ASSERT_GREATER_THAN(512, (int)strlen(envelope));
+	TEST_ASSERT_LESS_THAN((int)CONFIG_MQTT_APP_MESSAGE_MAX_LEN,
+			      (int)strlen(envelope));
+
+	base = mock_publish_count;
+	deliver_command("out1.set", envelope);
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], corr_id, true, "ok");
+}
+
+/* No local limit below the transport bound rejects a command: a corr_id
+ * longer than half of one message (768 bytes by default) is still a valid
+ * identity when the complete envelope fits one message. The handler runs and
+ * the complete identifier is echoed. */
+static void test_command_corr_id_longer_than_half_a_message_is_accepted(void)
+{
+	char corr_id[800];
+	const char *envelope;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	memset(corr_id, 'c', sizeof(corr_id) - 1u);
+	corr_id[sizeof(corr_id) - 1u] = '\0';
+	TEST_ASSERT_GREATER_THAN((int)(CONFIG_MQTT_APP_MESSAGE_MAX_LEN / 2u),
+				 (int)strlen(corr_id));
+
+	envelope = command_envelope("cmd-half", corr_id, "{}");
+	TEST_ASSERT_LESS_THAN((int)CONFIG_MQTT_APP_MESSAGE_MAX_LEN,
+			      (int)strlen(envelope));
+
+	base = mock_publish_count;
+	deliver_command("out1.set", envelope);
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], corr_id, true, "ok");
+}
+
+/* The nested `response` member preserves the handler's answer whatever JSON
+ * value it is, not only an object. */
+static void test_command_result_preserves_every_json_response_value(void)
+{
+	static const char *const responses[] = {
+		"[\"done\",\"ok\"]",
+		"\"done\"",
+		"42",
+		"true",
+		"null",
+	};
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	for (size_t index = 0;
+	     index < sizeof(responses) / sizeof(responses[0]); index++) {
+		cJSON *expected;
+		cJSON *document;
+		cJSON *member;
+		int base = mock_publish_count;
+
+		s_command.calls = 0;
+		s_command.response = responses[index];
+		deliver_command("out1.set", command_envelope("cmd-any", "r-any",
+							    "{}"));
+
+		TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+		TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+		assert_command_result(&mock_publishes[base], "r-any", true,
+				      "ok");
+
+		document = cJSON_Parse(mock_publishes[base].message);
+		TEST_ASSERT_NOT_NULL(document);
+		member = cJSON_GetObjectItemCaseSensitive(document, "response");
+		expected = cJSON_Parse(responses[index]);
+		TEST_ASSERT_NOT_NULL(expected);
+		TEST_ASSERT_TRUE(cJSON_Compare(member, expected, true));
+		cJSON_Delete(expected);
+		cJSON_Delete(document);
+	}
+}
+
+/* A handler answer that is not JSON never becomes a silent success without the
+ * response: it is answered with a negative result. */
+static void test_a_handler_response_that_is_not_json_reports_an_error(void)
+{
+	cJSON *document;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = "{\"broken";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-bad", "corr-bad", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-bad", false,
+			      "error");
+
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_string_member(document, "error", "invalid handler response");
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "response"));
+	cJSON_Delete(document);
+
+	/* A rejected command with a broken response is reported the same way. */
+	s_command.result = HQ_INTEGRATION_COMMAND_REJECTED;
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-bad2", "corr-bad2", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(2, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-bad2", false,
+			      "error");
+
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_string_member(document, "error", "invalid handler response");
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "response"));
+	cJSON_Delete(document);
+}
+
+static void test_maximum_length_ids_and_command_name_get_a_result(void)
+{
+	char site_id[HQ_INTEGRATION_SITE_MAX_LEN + 1u];
+	char device_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1u];
+	char topic[256];
+	char result_topic[256];
+	hq_integration_config_t config = k_config;
+	cJSON *document;
+	const cJSON *member;
+	int base;
+
+	memset(site_id, 's', sizeof(site_id) - 1u);
+	site_id[sizeof(site_id) - 1u] = '\0';
+	memset(device_id, 'd', sizeof(device_id) - 1u);
+	device_id[sizeof(device_id) - 1u] = '\0';
+	memset(name, 'c', sizeof(name) - 1u);
+	name[sizeof(name) - 1u] = '\0';
+
+	config.site_id = site_id;
+	config.integration_id = device_id;
+	config.device_name = device_id;
+
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	(void)snprintf(topic, sizeof(topic), "hq/v1/%s/%s/cmd/%s",
+		       site_id, device_id, name);
+	(void)snprintf(result_topic, sizeof(result_topic),
+		       "hq/v1/%s/%s/cmd/%s/res", site_id, device_id, name);
+
+	base = mock_publish_count;
+	{
+		const char *payload =
+			command_envelope("cmd-max", "corr-max", "{}");
+
+		mqtt_app_mock_deliver_message(topic, payload,
+					      strlen(payload));
+	}
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_STRING(name, s_command.name);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(result_topic, mock_publishes[base].topic);
+	TEST_ASSERT_EQUAL_INT(1, mock_publishes[base].qos);
+	TEST_ASSERT_FALSE(mock_publishes[base].retain);
+
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	member = cJSON_GetObjectItemCaseSensitive(document, "corr_id");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING("corr-max", member->valuestring);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ok");
+	TEST_ASSERT_TRUE(cJSON_IsTrue(member));
+	cJSON_Delete(document);
+}
+
+/* ------------------------------------------------------------------------- */
 /* calls of the following work packages                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -912,18 +1483,6 @@ static void record_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
 	(void)ts_ms;
 	(void)seq;
 	(void)user_data;
-}
-
-static hq_integration_command_result_t
-ignore_command(const hq_integration_command_t *command, char *response_json,
-	       size_t response_size, void *user_data)
-{
-	(void)command;
-	(void)response_json;
-	(void)response_size;
-	(void)user_data;
-
-	return HQ_INTEGRATION_COMMAND_UNHANDLED;
 }
 
 static hq_integration_command_result_t
@@ -958,8 +1517,6 @@ static void test_calls_of_the_later_packages_report_unsupported(void)
 	TEST_ASSERT_TRUE(init_integration());
 
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
-			      hq_integration_on_command(ignore_command, NULL));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
 			      hq_integration_publish_event("out1", "activated",
 							   "{}"));
 	TEST_ASSERT_EQUAL_INT(
@@ -991,6 +1548,7 @@ static void test_calls_of_the_later_packages_report_unsupported(void)
 void setUp(void)
 {
 	mqtt_app_mock_reset();
+	memset(&s_command, 0, sizeof(s_command));
 }
 
 void tearDown(void)
@@ -1030,6 +1588,20 @@ int main(void)
 	RUN_TEST(test_deinit_publishes_offline_and_releases_the_transport);
 	RUN_TEST(test_deinit_is_idempotent);
 	RUN_TEST(test_reinit_after_deinit_starts_a_new_session);
+	RUN_TEST(test_on_command_requires_initialization);
+	RUN_TEST(
+		test_on_command_subscribes_persistently_to_the_command_filter);
+	RUN_TEST(test_command_is_delivered_and_answered);
+	RUN_TEST(test_command_without_params_delivers_an_empty_object);
+	RUN_TEST(test_rejected_command_carries_the_reason_and_response);
+	RUN_TEST(test_unhandled_command_gets_no_result);
+	RUN_TEST(test_malformed_command_envelopes_are_rejected);
+	RUN_TEST(test_command_echoes_a_long_corr_id_completely);
+	RUN_TEST(test_a_command_larger_than_512_bytes_is_accepted);
+	RUN_TEST(test_command_corr_id_longer_than_half_a_message_is_accepted);
+	RUN_TEST(test_command_result_preserves_every_json_response_value);
+	RUN_TEST(test_a_handler_response_that_is_not_json_reports_an_error);
+	RUN_TEST(test_maximum_length_ids_and_command_name_get_a_result);
 	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
 	return UNITY_END();
 }

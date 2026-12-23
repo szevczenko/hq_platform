@@ -16,6 +16,12 @@
  *                      on every (re)connect,
  *   - publish_state -> the caller's document wrapped into the `state_payload`
  *                      envelope of contracts/mqtt.asyncapi.yaml, retained,
+ *   - on_command    -> the persistent subscription of
+ *                      `hq/v1/<site_id>/<device_id>/cmd/+`; every command is
+ *                      checked against the `command_payload` envelope, handed
+ *                      to the registered handler with its `params` object and
+ *                      answered on `.../cmd/<name>/res` with a
+ *                      `command_result_payload`,
  *   - deinit        -> `offline` (retained) and the MQTT DISCONNECT,
  *   - status        -> READY once `meta` has been published for the session.
  *
@@ -40,9 +46,9 @@
  * (milliseconds since the Unix epoch, taken from the game-controller heartbeat
  * once it is consumed) is added on top of it when that clock exists.
  *
- * Commands, events, the game-controller heartbeat and child devices belong to
- * the following work packages of this component: the calls that need them
- * answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
+ * Events, the game-controller heartbeat and child devices belong to the
+ * following work packages of this component: the calls that need them answer
+ * #HQ_INTEGRATION_ERR_UNSUPPORTED.
  *
  * The transport is plaintext `mqtt://`: TLS and per-device certificates are
  * outside the POC (docs/ESCAPE_ROOM_POC.md §1.3), so a TLS endpoint is rejected
@@ -70,6 +76,31 @@
 /** QoS of the retained meta, availability and state publications. */
 #define NODERED_PUBLISH_QOS 1
 
+/** QoS of the command subscription and of the command result publications. */
+#define NODERED_COMMAND_QOS 1
+
+#ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+#define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
+#endif
+
+/**
+ * Longest command payload accepted from the broker: one MQTT message
+ * (#CONFIG_MQTT_APP_MESSAGE_MAX_LEN includes the NUL), the bound the transport
+ * itself enforces on what it delivers, so no valid command is refused because
+ * of a smaller local limit.
+ */
+#define NODERED_COMMAND_PAYLOAD_MAX_BYTES ((size_t)CONFIG_MQTT_APP_MESSAGE_MAX_LEN)
+
+/**
+ * Bound of the correlation identifier echoed in a command result: the complete
+ * incoming transport message. A `corr_id` that arrives in a valid envelope is
+ * decoded by cJSON from that message, and JSON decoding never expands a string
+ * (escapes and `\u` escapes only shrink), so no valid identifier is refused by
+ * a smaller local limit. A result that then no longer fits one message is a
+ * publication-size problem of the transport, not of the command.
+ */
+#define NODERED_CORR_ID_MAX_LEN (NODERED_COMMAND_PAYLOAD_MAX_BYTES - 1u)
+
 /** Default keepalive when the configuration does not name one. */
 #define NODERED_DEFAULT_KEEPALIVE_SEC 60u
 
@@ -96,15 +127,15 @@
  */
 #define NODERED_OFFLINE_FLUSH_MS 100u
 
-/** Length of one topic of the device namespace (`hq/v1/<site>/<id>/...`). */
-#define NODERED_TOPIC_MAX_LEN 160u
+/**
+ * Length of one topic of the device namespace (`hq/v1/<site>/<id>/...`),
+ * including the command result topic with maximum-length ids and command name.
+ * Matches the topic bound of the MQTT transport.
+ */
+#define NODERED_TOPIC_MAX_LEN 256u
 
 /** Room the envelope members around the caller's document take at most. */
 #define NODERED_ENVELOPE_OVERHEAD_BYTES 128u
-
-#ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
-#define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
-#endif
 
 /**
  * Bound (including the NUL) of one state_payload document: the caller's
@@ -156,6 +187,12 @@ typedef struct nodered_integration_state {
 	char meta_topic[NODERED_TOPIC_MAX_LEN];
 	char availability_topic[NODERED_TOPIC_MAX_LEN];
 	char state_topic[NODERED_TOPIC_MAX_LEN];
+	/** Filter of the device command subscription. */
+	char command_filter[NODERED_TOPIC_MAX_LEN];
+	/** Was the persistent command subscription registered? */
+	bool command_subscribed;
+	hq_integration_command_fn_t command_handler;
+	void *command_user_data;
 	/**
 	 * The state document of the last publish_state(), published again on
 	 * every connect so a consumer that missed it rebuilds its view.
@@ -164,6 +201,15 @@ typedef struct nodered_integration_state {
 } nodered_integration_state_t;
 
 static nodered_integration_state_t s_integration;
+
+/**
+ * Scratch of the command being dispatched. The buffers are static because they
+ * are transport-sized: the transport delivers one message at a time from its
+ * poll context, so a single buffer is enough and the poll task stack does not
+ * carry a message-sized frame.
+ */
+static char s_command_payload[NODERED_COMMAND_PAYLOAD_MAX_BYTES];
+static char s_command_corr_id[NODERED_CORR_ID_MAX_LEN + 1u];
 
 /* ------------------------------------------------------------------------- */
 /* Helpers                                                                   */
@@ -294,6 +340,15 @@ static bool build_topics(void)
 			   "hq/v1/%s/%s/state", s_integration.site_id,
 			   s_integration.integration_id);
 	if (written < 0 || (size_t)written >= sizeof(s_integration.state_topic)) {
+		return false;
+	}
+
+	written = snprintf(s_integration.command_filter,
+			   sizeof(s_integration.command_filter),
+			   "hq/v1/%s/%s/cmd/+", s_integration.site_id,
+			   s_integration.integration_id);
+	if (written < 0 ||
+	    (size_t)written >= sizeof(s_integration.command_filter)) {
 		return false;
 	}
 
@@ -553,6 +608,430 @@ done:
 }
 
 /* ------------------------------------------------------------------------- */
+/* Commands                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Match @p topic against the device command filter
+ * (`hq/v1/<site>/<id>/cmd/+`) and return the command name.
+ *
+ * The filter matches one topic level, so the name may not contain a `/` and
+ * may not be empty.
+ */
+static bool match_command_topic(const char *topic, const char **name)
+{
+	const char *filter = s_integration.command_filter;
+	size_t prefix_length;
+	const char *rest;
+
+	if (topic == NULL || name == NULL || filter[0] == '\0') {
+		return false;
+	}
+
+	prefix_length = strlen(filter);
+	if (prefix_length < 2u || filter[prefix_length - 1u] != '+') {
+		return false;
+	}
+	/* The part before the wildcard is the literal topic prefix (".../cmd/"). */
+	prefix_length -= 1u;
+	if (strncmp(topic, filter, prefix_length) != 0) {
+		return false;
+	}
+
+	rest = topic + prefix_length;
+	if (rest[0] == '\0' || strchr(rest, '/') != NULL) {
+		return false;
+	}
+
+	*name = rest;
+	return true;
+}
+
+static bool copy_command_payload(const char *message, size_t message_len,
+				 char *buffer, size_t buffer_size)
+{
+	if (buffer_size == 0u) {
+		return false;
+	}
+	if (message == NULL) {
+		buffer[0] = '\0';
+		return true;
+	}
+	if (message_len >= buffer_size) {
+		return false;
+	}
+	memcpy(buffer, message, message_len);
+	buffer[message_len] = '\0';
+	return true;
+}
+
+static bool extract_corr_id(const cJSON *root, char *out, size_t out_size)
+{
+	const cJSON *member;
+	size_t length;
+
+	if (out_size == 0u) {
+		return false;
+	}
+	out[0] = '\0';
+	member = cJSON_GetObjectItemCaseSensitive(root, "corr_id");
+	if (!cJSON_IsString(member) || member->valuestring == NULL) {
+		return true;
+	}
+	length = strlen(member->valuestring);
+	if (length >= out_size) {
+		/* Unreachable for a message the transport delivers (the output is
+		 * sized from the complete message), but keep the longest prefix
+		 * so a defensive rejection is still correlatable. */
+		memcpy(out, member->valuestring, out_size - 1u);
+		out[out_size - 1u] = '\0';
+		return false;
+	}
+	memcpy(out, member->valuestring, length);
+	out[length] = '\0';
+	return true;
+}
+
+static bool number_is_integer(const cJSON *member)
+{
+	double value;
+	long long whole;
+
+	if (member == NULL || !cJSON_IsNumber(member)) {
+		return false;
+	}
+	value = member->valuedouble;
+	if (!(value >= -9007199254740992.0 && value <= 9007199254740992.0)) {
+		return false;
+	}
+	whole = (long long)value;
+	return (double)whole == value;
+}
+
+static bool command_member_is_known(const char *name)
+{
+	return strcmp(name, "v") == 0 || strcmp(name, "ts") == 0 ||
+	       strcmp(name, "command_id") == 0 ||
+	       strcmp(name, "corr_id") == 0 ||
+	       strcmp(name, "expires_at") == 0 ||
+	       strcmp(name, "params") == 0;
+}
+
+/**
+ * Validate the command_payload envelope of contracts/mqtt.asyncapi.yaml.
+ *
+ * The command_id and corr_id members are the identity of a command and its
+ * result; `v` is the schema version. An unknown version or a missing identity
+ * must be answered with a negative result instead of reaching the handler.
+ *
+ * @param[in]  root       Parsed payload document.
+ * @param[out] params_out The optional `params` object, or NULL when absent. It
+ *                        stays owned by @p root.
+ *
+ * @return NULL when the document is valid, otherwise a short description of
+ *         the envelope error.
+ */
+static const char *validate_command_envelope(const cJSON *root,
+					     const cJSON **params_out)
+{
+	const cJSON *v;
+	const cJSON *command_id;
+	const cJSON *corr_id;
+	const cJSON *ts;
+	const cJSON *expires_at;
+	const cJSON *params;
+	const cJSON *member;
+
+	if (!cJSON_IsObject(root)) {
+		return "command payload is not a JSON object";
+	}
+
+	v = cJSON_GetObjectItemCaseSensitive(root, "v");
+	if (!number_is_integer(v) || v->valuedouble != 1.0) {
+		return "unsupported command payload version";
+	}
+
+	command_id = cJSON_GetObjectItemCaseSensitive(root, "command_id");
+	if (!cJSON_IsString(command_id) || command_id->valuestring == NULL ||
+	    command_id->valuestring[0] == '\0') {
+		return "missing command_id";
+	}
+
+	corr_id = cJSON_GetObjectItemCaseSensitive(root, "corr_id");
+	if (!cJSON_IsString(corr_id) || corr_id->valuestring == NULL ||
+	    corr_id->valuestring[0] == '\0') {
+		return "missing corr_id";
+	}
+
+	ts = cJSON_GetObjectItemCaseSensitive(root, "ts");
+	if (ts == NULL) {
+		return "missing ts";
+	}
+	if (!number_is_integer(ts)) {
+		return "malformed ts";
+	}
+
+	expires_at = cJSON_GetObjectItemCaseSensitive(root, "expires_at");
+	if (expires_at == NULL) {
+		return "missing expires_at";
+	}
+	if (!number_is_integer(expires_at)) {
+		return "malformed expires_at";
+	}
+
+	params = cJSON_GetObjectItemCaseSensitive(root, "params");
+	if (params != NULL && !cJSON_IsObject(params)) {
+		return "malformed params";
+	}
+
+	for (member = root->child; member != NULL; member = member->next) {
+		if (member->string == NULL ||
+		    !command_member_is_known(member->string)) {
+			return "unknown command payload member";
+		}
+	}
+
+	if (params_out != NULL) {
+		*params_out = params;
+	}
+	return NULL;
+}
+
+/**
+ * Publish a command_result_payload on `.../cmd/<name>/res`.
+ *
+ * The result carries the envelope members of the contract (`v`, `ts`,
+ * `corr_id`, `ok`, `code`, optional `error`) and the handler's answer as the
+ * nested `response` member: any JSON value, owned by this function from the
+ * call on. A string `code` in an object response takes precedence over the
+ * default @p code and a string `error` over @p error.
+ */
+static void publish_command_result(const char *name, const char *corr_id,
+				   bool ok, const char *code, const char *error,
+				   cJSON *response)
+{
+	char topic[NODERED_TOPIC_MAX_LEN];
+	cJSON *result;
+	const char *effective_code = code;
+	const char *effective_error = error;
+	char *printed;
+	int written;
+
+	written = snprintf(topic, sizeof(topic), "hq/v1/%s/%s/cmd/%s/res",
+			   s_integration.site_id,
+			   s_integration.integration_id, name);
+	if (written < 0 || (size_t)written >= sizeof(topic)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		cJSON_Delete(response);
+		osal_log_warning("[nodered] command result topic too long");
+		return;
+	}
+
+	if (cJSON_IsObject(response)) {
+		const cJSON *code_member =
+			cJSON_GetObjectItemCaseSensitive(response, "code");
+		const cJSON *error_member =
+			cJSON_GetObjectItemCaseSensitive(response, "error");
+
+		if (cJSON_IsString(code_member) &&
+		    code_member->valuestring != NULL &&
+		    code_member->valuestring[0] != '\0') {
+			effective_code = code_member->valuestring;
+		}
+		if (cJSON_IsString(error_member) &&
+		    error_member->valuestring != NULL &&
+		    error_member->valuestring[0] != '\0') {
+			effective_error = error_member->valuestring;
+		}
+	}
+
+	result = cJSON_CreateObject();
+	if (result == NULL) {
+		cJSON_Delete(response);
+		return;
+	}
+
+	(void)cJSON_AddNumberToObject(result, "v", 1);
+	(void)cJSON_AddNumberToObject(result, "ts",
+				      (double)osal_task_get_time_ms());
+	(void)cJSON_AddStringToObject(result, "corr_id", corr_id);
+	(void)cJSON_AddBoolToObject(result, "ok", ok);
+	(void)cJSON_AddStringToObject(result, "code",
+				      effective_code != NULL ? effective_code :
+							       "");
+	if (effective_error != NULL) {
+		(void)cJSON_AddStringToObject(result, "error",
+					      effective_error);
+	}
+	if (response != NULL) {
+		(void)cJSON_AddItemToObject(result, "response", response);
+	}
+
+	printed = cJSON_PrintUnformatted(result);
+	cJSON_Delete(result);
+	if (printed == NULL) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		return;
+	}
+
+	if (!mqtt_app_publish(topic, printed, NODERED_COMMAND_QOS, false)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		osal_log_warning(
+			"[nodered] command result publication failed (len=%u)",
+			(unsigned)strlen(printed));
+	}
+	cJSON_free(printed);
+}
+
+static void nodered_integration_on_message(const char *topic,
+					   const char *message,
+					   size_t message_len)
+{
+	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
+	hq_integration_command_t command;
+	hq_integration_command_result_t result;
+	const cJSON *params = NULL;
+	const char *params_json = "{}";
+	const char *name = NULL;
+	const char *error;
+	cJSON *root = NULL;
+	cJSON *response_json = NULL;
+	char *params_printed = NULL;
+	size_t name_length;
+
+	if (!match_command_topic(topic, &name)) {
+		return;
+	}
+	name_length = strlen(name);
+	if (name_length == 0u ||
+	    name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) {
+		osal_log_warning("[nodered] command name rejected (len=%u)",
+				 (unsigned)name_length);
+		return;
+	}
+
+	s_command_corr_id[0] = '\0';
+	if (!copy_command_payload(message, message_len, s_command_payload,
+				  sizeof(s_command_payload))) {
+		publish_command_result(name, s_command_corr_id, false,
+				       "malformed", "command payload too large",
+				       NULL);
+		return;
+	}
+
+	root = cJSON_ParseWithOpts(s_command_payload, NULL, true);
+	if (root == NULL || !cJSON_IsObject(root)) {
+		cJSON_Delete(root);
+		publish_command_result(name, s_command_corr_id, false,
+				       "malformed", "malformed command envelope",
+				       NULL);
+		return;
+	}
+	if (!extract_corr_id(root, s_command_corr_id,
+			    sizeof(s_command_corr_id))) {
+		cJSON_Delete(root);
+		publish_command_result(name, s_command_corr_id, false,
+				       "malformed", "corr_id too long", NULL);
+		return;
+	}
+
+	error = validate_command_envelope(root, &params);
+	if (error != NULL) {
+		cJSON_Delete(root);
+		publish_command_result(name, s_command_corr_id, false,
+				       "malformed", error, NULL);
+		return;
+	}
+
+	if (params != NULL) {
+		params_printed = cJSON_PrintUnformatted(params);
+		if (params_printed == NULL) {
+			cJSON_Delete(root);
+			publish_command_result(name, s_command_corr_id, false,
+					       "malformed",
+					       "command params unavailable",
+					       NULL);
+			return;
+		}
+		params_json = params_printed;
+	}
+
+	if (s_integration.command_handler == NULL) {
+		cJSON_free(params_printed);
+		cJSON_Delete(root);
+		return;
+	}
+
+	memset(&command, 0, sizeof(command));
+	command.name = name;
+	command.payload_json = params_json;
+	command.request_id = 0;
+	memset(response, 0, sizeof(response));
+
+	s_integration.received_commands++;
+	result = s_integration.command_handler(
+		&command, response, sizeof(response),
+		s_integration.command_user_data);
+
+	if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
+	    result == HQ_INTEGRATION_COMMAND_REJECTED) {
+		if (response[0] != '\0') {
+			response_json = cJSON_ParseWithOpts(response, NULL,
+							    true);
+		}
+		if (response[0] != '\0' && response_json == NULL) {
+			/* The handler answered with a document that is not
+			 * JSON: publishing a result without it would report an
+			 * outcome the handler never expressed, so the answer
+			 * becomes a negative result instead. */
+			osal_log_warning(
+				"[nodered] handler response is not JSON");
+			publish_command_result(name, s_command_corr_id, false,
+					       "error",
+					       "invalid handler response", NULL);
+		} else if (result == HQ_INTEGRATION_COMMAND_ACCEPTED) {
+			publish_command_result(name, s_command_corr_id, true,
+					       "ok", NULL, response_json);
+		} else {
+			publish_command_result(name, s_command_corr_id, false,
+					       "rejected", "rejected",
+					       response_json);
+		}
+	}
+
+	cJSON_free(params_printed);
+	cJSON_Delete(root);
+}
+
+static bool ensure_command_subscription(void)
+{
+	if (s_integration.command_subscribed) {
+		return true;
+	}
+	if (s_integration.command_filter[0] == '\0') {
+		return false;
+	}
+	if (!mqtt_app_subscribe_persistent(s_integration.command_filter,
+					   NODERED_COMMAND_QOS,
+					   nodered_integration_on_message)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		osal_log_warning("[nodered] command subscription failed");
+		return false;
+	}
+	s_integration.command_subscribed = true;
+	return true;
+}
+
+static void drop_command_subscription(void)
+{
+	if (!s_integration.command_subscribed) {
+		return;
+	}
+	(void)mqtt_app_unsubscribe_persistent(s_integration.command_filter);
+	s_integration.command_subscribed = false;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Transport callbacks                                                       */
 /* ------------------------------------------------------------------------- */
 
@@ -587,6 +1066,14 @@ static void nodered_integration_on_connect(void)
 	if (s_integration.last_state[0] != '\0') {
 		(void)publish_retained(s_integration.state_topic,
 				       s_integration.last_state);
+	}
+
+	/* A persistent subscription is replayed by the transport on every
+	 * connect; this retries a registration that failed while the handler was
+	 * already registered. */
+	if (s_integration.command_handler != NULL &&
+	    !s_integration.command_subscribed) {
+		(void)ensure_command_subscription();
 	}
 }
 
@@ -773,6 +1260,10 @@ void hq_integration_deinit(void)
 		if (s_integration.connected) {
 			(void)osal_task_delay_ms(NODERED_OFFLINE_FLUSH_MS);
 		}
+		/* The persistent subscription is consumer-owned state that survives
+		 * mqtt_app_deinit() as well: it is removed before the session ends
+		 * so a later session never inherits the command filter. */
+		drop_command_subscription();
 		/* The will is consumer-owned state that survives mqtt_app_deinit(),
 		 * so it is cleared here: a later session must not inherit this
 		 * availability topic, which would report a foreign device offline. */
@@ -821,10 +1312,28 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json)
 hq_integration_result_t
 hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 {
-	(void)handler;
-	(void)user_data;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (handler == NULL) {
+		s_integration.command_handler = NULL;
+		s_integration.command_user_data = NULL;
+		drop_command_subscription();
+		s_integration.last_error = 0;
+		return HQ_INTEGRATION_OK;
+	}
+
+	s_integration.command_handler = handler;
+	s_integration.command_user_data = user_data;
+	if (!ensure_command_subscription()) {
+		/* The handler stays registered; the next connection event retries
+		 * the subscription. */
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t hq_integration_publish_event(const char *entity,
@@ -929,6 +1438,8 @@ hq_integration_status(hq_integration_status_t *out_status)
 					 HQ_INTEGRATION_CONNECTION_READY :
 					 HQ_INTEGRATION_CONNECTION_CONNECTING;
 	out_status->initialized = true;
+	out_status->command_handler_set =
+		s_integration.command_handler != NULL;
 	out_status->last_error = s_integration.last_error;
 	out_status->published_states = s_integration.published_states;
 	out_status->received_commands = s_integration.received_commands;

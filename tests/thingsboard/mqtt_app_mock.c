@@ -48,7 +48,9 @@ static bool s_verified_config_current;
 static struct {
     char topic[MOCK_MAX_TOPIC_LEN];
     mqtt_message_callback_t callback;
+    int qos;
     bool active;
+    bool persistent;
 } s_subscriptions[MOCK_MAX_SUBS];
 
 typedef enum {
@@ -121,7 +123,8 @@ static void replay_subscriptions_if_enabled(void)
                     s_subscriptions[i].topic, MOCK_MAX_TOPIC_LEN - 1);
             mock_subscribes[mock_subscribe_count]
             .topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
-            mock_subscribes[mock_subscribe_count].qos = 0;
+            mock_subscribes[mock_subscribe_count].qos =
+                s_subscriptions[i].qos;
             mock_subscribe_count++;
             mock_subscription_replay_count++;
         }
@@ -280,6 +283,8 @@ bool mqtt_app_subscribe(const char *topic, int qos,
             strncpy(s_subscriptions[i].topic, topic, MOCK_MAX_TOPIC_LEN - 1);
             s_subscriptions[i].topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
             s_subscriptions[i].callback = callback;
+            s_subscriptions[i].qos = qos;
+            s_subscriptions[i].persistent = false;
             s_subscriptions[i].active = true;
 
             if (mock_subscribe_count < MOCK_MAX_PUBLISHES) {
@@ -301,6 +306,53 @@ bool mqtt_app_subscribe(const char *topic, int qos,
     return false;
 }
 
+bool mqtt_app_subscribe_persistent(const char *topic, int qos,
+                                   mqtt_message_callback_t callback)
+{
+    int slot = -1;
+
+    if (topic == NULL || topic[0] == '\0' || callback == NULL ||
+        strlen(topic) >= MOCK_MAX_TOPIC_LEN) {
+        return false;
+    }
+
+    for (int i = 0; i < MOCK_MAX_SUBS; i++) {
+        if (s_subscriptions[i].active &&
+            strcmp(s_subscriptions[i].topic, topic) == 0) {
+            slot = i;
+            break;
+        }
+        if (!s_subscriptions[i].active && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        return false;
+    }
+
+    strncpy(s_subscriptions[slot].topic, topic, MOCK_MAX_TOPIC_LEN - 1);
+    s_subscriptions[slot].topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
+    s_subscriptions[slot].callback = callback;
+    s_subscriptions[slot].qos = qos;
+    s_subscriptions[slot].persistent = true;
+    s_subscriptions[slot].active = true;
+
+    if (mock_subscribe_count < MOCK_MAX_PUBLISHES) {
+        strncpy(mock_subscribes[mock_subscribe_count].topic, topic,
+                MOCK_MAX_TOPIC_LEN - 1);
+        mock_subscribes[mock_subscribe_count].topic[MOCK_MAX_TOPIC_LEN - 1] =
+            '\0';
+        mock_subscribes[mock_subscribe_count].qos = qos;
+        mock_subscribe_count++;
+    }
+
+    if (s_auto_suback_enabled) {
+        schedule_event(MOCK_EVENT_SUBACK, NULL, NULL, 0,
+                       s_auto_suback_delay_ms);
+    }
+    return true;
+}
+
 bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 {
     (void)timeout_ms;
@@ -308,6 +360,22 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
         if (s_subscriptions[i].active &&
             strcmp(s_subscriptions[i].topic, topic) == 0) {
             s_subscriptions[i].active = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mqtt_app_unsubscribe_persistent(const char *topic)
+{
+    if (topic == NULL || topic[0] == '\0') {
+        return false;
+    }
+    for (int i = 0; i < MOCK_MAX_SUBS; i++) {
+        if (s_subscriptions[i].active && s_subscriptions[i].persistent &&
+            strcmp(s_subscriptions[i].topic, topic) == 0) {
+            s_subscriptions[i].active = false;
+            s_subscriptions[i].persistent = false;
             return true;
         }
     }

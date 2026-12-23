@@ -111,10 +111,11 @@ Consequences visible in the current tree:
   heartbeat of `hq/v1/<site_id>/<room_id>/gm/heartbeat`). The session half of
   the contract is implemented — the availability last will, the retained
   `meta`, `availability` and `state` documents on every connect (the state
-  document wrapped into the `state_payload` envelope) and `READY` once `meta`
-  is published; commands, events, the heartbeat and child devices answer
-  `HQ_INTEGRATION_ERR_UNSUPPORTED` until their work packages land (see
-  `src/integrations/hq_nodered/README.md`).
+  document wrapped into the `state_payload` envelope), the persistent command
+  subscription with the `command_payload` envelope and its result on
+  `.../cmd/<name>/res`, and `READY` once `meta` is published; events, the
+  heartbeat and child devices answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until
+  their work packages land (see `src/integrations/hq_nodered/README.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph

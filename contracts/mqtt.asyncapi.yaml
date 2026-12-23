@@ -696,6 +696,11 @@ components:
           type: string
         error:
           type: string
+        response:
+          description: |
+            Response of the command handler: any JSON value it returned,
+            not only an object. Absent when the command was rejected before
+            reaching a handler or the handler returned no response.
 
     health_payload:
       type: object

@@ -21,17 +21,17 @@ the topic layout is the platform MQTT contract
 
 The component implements the session half of the contract — the broker session,
 the availability last will, the retained `meta`, `availability` and `state`
-documents and the readiness reported by `hq_integration_status()`. The calls
-that belong to the following work packages answer
-`HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
+documents, commands and their results, and the readiness reported by
+`hq_integration_status()`. The calls that belong to the following work packages
+answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
 
 | Operation (`hq_integration.h`) | Result |
 | --- | --- |
 | `hq_integration_init()` | validates the configuration, registers the availability will, connects |
 | `hq_integration_publish_state()` | `state_payload` envelope on the state topic, retained |
-| `hq_integration_deinit()` | publishes `offline` (retained) and sends the MQTT DISCONNECT |
+| `hq_integration_deinit()` | publishes `offline` (retained), drops the command subscription and sends the MQTT DISCONNECT |
 | `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
-| `hq_integration_on_command()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
+| `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope and answers on `.../cmd/<name>/res` |
 | `hq_integration_publish_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_on_controller_heartbeat()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_add_child()` / `remove_child()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
@@ -98,6 +98,37 @@ contract state document fits one publication.
 `ts` is the millisecond clock of the device; the wall clock of the contract
 (milliseconds since the Unix epoch, taken from the game-controller heartbeat) is
 added once the heartbeat is consumed.
+
+### Commands
+
+`hq_integration_on_command()` registers one persistent subscription on
+`hq/v1/<site_id>/<device_id>/cmd/+` (removed again by a `NULL` handler or by
+`hq_integration_deinit()`). Every command is a `command_payload` document of
+the contract:
+
+```json
+{ "v": 1, "ts": 1766000000000, "command_id": "c-1", "corr_id": "r-1",
+  "expires_at": 1766000060000, "params": { "on": true } }
+```
+
+The envelope is validated before it reaches the handler: an unknown or
+non-integer `v`, a missing `command_id`, `corr_id`, `ts` or `expires_at`, a
+malformed member or an unknown member is answered on `.../cmd/<name>/res` with
+`ok: false` and `code: "malformed"`, and the handler is not called. A valid
+command delivers its wire name and its `params` object (an empty object when
+absent) to the handler of `hq_integration_on_command()`; reception is bounded by
+one MQTT message (`CONFIG_MQTT_APP_MESSAGE_MAX_LEN`), the same bound the
+transport enforces. An `ACCEPTED` or `REJECTED` answer is published on
+`.../cmd/<name>/res` (QoS 1, not retained) as a `command_result_payload` with
+`v`, `ts`, `corr_id` (the complete identifier of the request, bounded so the
+result still fits one MQTT message), `ok`, `code`, optional `error` and the
+handler's response as the nested `response` member - any JSON value it
+returned, not only an object; `UNHANDLED` publishes no result. The default
+codes are `ok` for an accepted command, `rejected` for a rejected one and
+`malformed` for an invalid envelope; a string `code` in the handler's response
+takes precedence, as does a string `error`. A non-empty handler response that
+is not valid JSON is never silently dropped: it is answered with `ok: false`,
+`code: "error"` and `error: "invalid handler response"`.
 
 ## Target mapping
 

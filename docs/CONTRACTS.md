@@ -448,6 +448,7 @@ Every payload is JSON and carries:
 | `seq`, `event_id` | Event payloads: monotonic sequence number and event identity for de-duplication |
 | `command_id`, `corr_id`, `expires_at` | Command payloads: idempotency key, correlation identifier, expiry |
 | `corr_id`, `ok`, `code`, `error` | Command results: the correlation identifier of the request and the outcome |
+| `response` | Command results: the response document of the command handler |
 
 Commands are idempotent (QoS1 may deliver a duplicate), never retained, and a
 command that arrives after `expires_at` is rejected. State, meta, availability
