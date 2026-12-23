@@ -120,6 +120,68 @@ def test_integration_choice_is_exclusive(config):
             assert "HQ_MQTT" in expression_names(symbol.direct_dep), symbol.name
 
 
+def test_nodered_symbol_follows_the_integration_choice(config):
+    """The Node-RED bridge is a derived symbol of its own choice option."""
+
+    symbol = config.syms["HQ_NODERED"]
+    assert is_documented(symbol), "HQ_NODERED"
+    # Not prompted: the profile selects the integration, the component
+    # symbol follows it, exactly as for the other two implementations.
+    assert not is_prompted(symbol), "HQ_NODERED"
+    assert symbol.str_value == "n"
+    assert {"HQ_MQTT", "HQ_OSAL"} <= expression_names(symbol.direct_dep)
+
+
+def test_nodered_symbol_is_enabled_by_its_option(tmp_path):
+    """Selecting the Node-RED integration enables the component and nothing else."""
+
+    tree = loaded(
+        tmp_path,
+        "CONFIG_HQ_PLATFORM_POSIX=y\nCONFIG_HQ_INTEGRATION_NODERED=y\n",
+    )
+
+    assert values(
+        tree,
+        (
+            "HQ_INTEGRATION_NODERED",
+            "HQ_NODERED",
+            "HQ_THINGSBOARD",
+            "HQ_HOMEASSISTANT",
+        ),
+    ) == {
+        "HQ_INTEGRATION_NODERED": "y",
+        "HQ_NODERED": "y",
+        "HQ_THINGSBOARD": "n",
+        "HQ_HOMEASSISTANT": "n",
+    }
+
+
+def test_nodered_profile_selects_the_bridge():
+    """defconfig/posix_nodered.defconfig builds the Node-RED integration only."""
+
+    tree = kconfiglib.Kconfig(str(KCONFIG))
+    tree.load_config(str(REPO_ROOT / "defconfig" / "posix_nodered.defconfig"))
+
+    assert values(
+        tree,
+        (
+            "HQ_INTEGRATION_NODERED",
+            "HQ_NODERED",
+            "HQ_THINGSBOARD",
+            "HQ_HOMEASSISTANT",
+            "HQ_MQTT",
+            "HQ_APP_GATE_SYNC",
+        ),
+    ) == {
+        "HQ_INTEGRATION_NODERED": "y",
+        "HQ_NODERED": "y",
+        "HQ_THINGSBOARD": "n",
+        "HQ_HOMEASSISTANT": "n",
+        "HQ_MQTT": "y",
+        "HQ_APP_GATE_SYNC": "n",
+    }
+
+
 def test_network_service_and_backends_are_visible(config):
     """HQ_NET and its backends are documented, prompted symbols."""
 
@@ -392,6 +454,13 @@ def test_negative_defconfigs_exist():
     # The symbols added for the network model and the lifecycle gates are
     # covered by their own negative cases.
     assert {"network_without_wifi.defconfig", "gate_tls_without_mqtt.defconfig"} <= names
+    # Every option of the integration choice is rejected without the transport
+    # it publishes on.
+    assert {
+        "integration_without_mqtt.defconfig",
+        "homeassistant_without_mqtt.defconfig",
+        "nodered_without_mqtt.defconfig",
+    } <= names
 
 
 @pytest.mark.parametrize("defconfig", NEGATIVE_DEFCONFIGS, ids=lambda path: path.stem)

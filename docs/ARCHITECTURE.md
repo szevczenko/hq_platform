@@ -24,7 +24,7 @@ hq_platform/
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard,
-│                   hq_homeassistant
+│                   hq_homeassistant, hq_nodered
 └─ tools/           hq_cmd
 ```
 
@@ -38,7 +38,7 @@ The paths below `src/` are the ones that exist in this tree:
 | io | `src/io/hq_input` |
 | domain | `src/domain/hq_liveness`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
-| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant` |
+| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered` |
 | tools | `src/tools/hq_cmd` |
 
 **What the platform claims about safety.** `hq_liveness` is a heartbeat
@@ -94,10 +94,11 @@ Consequences visible in the current tree:
 * `hq_mqtt` depends on the network service (`hq_net`) and on its selected
   transport backend (`hq_mongoose` today); the integration depends on the
   MQTT client, never the other way round.
-* `hq_thingsboard` and `hq_homeassistant` are the two integration
-  implementations of the same contract (`hq_integration`, header-only and
-  dependency-free). The `HQ_INTEGRATION` choice makes them mutually exclusive,
-  so an image contains exactly one implementation. Both sit above
+* `hq_thingsboard`, `hq_homeassistant` and `hq_nodered` are the three
+  integration implementations of the same contract (`hq_integration`,
+  header-only and dependency-free). The `HQ_INTEGRATION` choice makes them
+  mutually exclusive, so an image contains exactly one implementation. All
+  three sit above
   `hq_mqtt`, which owns the two transport capabilities they compose: the
   verified-TLS apply (`mqtt_config_apply_verified()`) and the broker last will
   (`mqtt_app_set_will()`). The Home Assistant adapter is the single owner of
@@ -105,6 +106,13 @@ Consequences visible in the current tree:
   registers the availability will — so an application publishes only its state
   document and answers commands (see the platform README, "Home Assistant
   integration contract", and `docs/archive/0002-ha-product-enablement.md`).
+* `hq_nodered` is the Node-RED bridge: it speaks the `hq/v1` topic contract
+  (`meta`, `availability`, `state`, `event`, `cmd/+` and the game-controller
+  heartbeat of `hq/v1/<site_id>/<room_id>/gm/heartbeat`). The component is a
+  skeleton today: `hq_integration_status()` reports an uninitialized,
+  `OFFLINE` integration and every other operation of the contract answers
+  `HQ_INTEGRATION_ERR_UNSUPPORTED` (see
+  `src/integrations/hq_nodered/README.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph
@@ -142,6 +150,8 @@ builds exactly that closure.
 every profile. The full profiles select the ThingsBoard implementation through
 `HQ_INTEGRATION_THINGSBOARD`; the `smart_home_ha` profiles select the Home
 Assistant implementation through `HQ_INTEGRATION_HOMEASSISTANT`; the
+`posix_nodered` profile selects the Node-RED bridge through
+`HQ_INTEGRATION_NODERED`; the
 no-network/core-only profiles select `HQ_INTEGRATION_NONE`, so no integration
 component and none of its integration-specific headers are built.
 
@@ -154,6 +164,7 @@ component and none of its integration-specific headers are built.
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
 | `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
 | `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway: CAN nodes to MQTT (`examples/escape_room`) |
+| `posix_nodered` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Smallest host image with a broker integration: the Node-RED bridge (`hq/v1` topic contract) |
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
 | `esp_core_only` | ESP32 | `hq_cmd` | ESP32 counterpart of `posix_core_only` |

@@ -1,0 +1,24 @@
+menu "Node-RED bridge"
+
+# Derived symbol: not selectable on its own, it follows the integration choice
+# (menu "Integrations" in the root Kconfig). HQ_INTEGRATION_NODERED already
+# depends on HQ_MQTT, so the dependency below only states the remaining
+# requirement of the component.
+#
+# The component implements the integration contract hq_integration.h, so it is
+# never built together with another integration: the HQ_INTEGRATION choice
+# makes the options mutually exclusive and a defconfig that requests two of
+# them is rejected by scripts/validate_config.py before anything is compiled.
+config HQ_NODERED
+  bool
+  default y if HQ_INTEGRATION_NODERED
+  depends on HQ_OSAL
+  depends on HQ_MQTT
+  help
+    Build the Node-RED bridge: the integration that speaks the hq/v1 topic
+    contract (meta, availability, state, event and command topics under
+    hq/v1/<site_id>/<device_id>/) and delivers the game-controller heartbeat.
+    Enabled by selecting the Node-RED integration; the component requires the
+    MQTT client and implements hq_integration.h through nodered_integration.c.
+
+endmenu

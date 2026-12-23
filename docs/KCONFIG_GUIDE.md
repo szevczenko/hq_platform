@@ -223,6 +223,7 @@ the dependencies expressed in Kconfig (matching the CMake build graph).
 | `src/integrations/hq_integration` | `HQ_INTEGRATION_API` | — (header-only contract, non-prompt) | `y` |
 | `src/integrations/hq_thingsboard` | `HQ_THINGSBOARD` | `HQ_OSAL`, `HQ_MQTT`, `HQ_APP_SERVICES`; derived from `HQ_INTEGRATION_THINGSBOARD` | `y` |
 | `src/integrations/hq_homeassistant` | `HQ_HOMEASSISTANT` | `HQ_OSAL`, `HQ_MQTT`; derived from `HQ_INTEGRATION_HOMEASSISTANT` | `n` |
+| `src/integrations/hq_nodered` | `HQ_NODERED` | `HQ_OSAL`, `HQ_MQTT`; derived from `HQ_INTEGRATION_NODERED` | `n` |
 | `src/tools/hq_cmd` | `HQ_CMD` | `HQ_OSAL` (a module command is added only when the module is enabled) | `n` |
 | `src/connectivity/hq_wifi_provisioning` | `HQ_WIFI_PROVISIONING` | `HQ_OSAL`, `HQ_MONGOOSE`, `HQ_WIFI`, `HQ_NET`, `HQ_NET_WIFI` | `n` |
 
@@ -253,11 +254,12 @@ every option requires the MQTT client:
 | `HQ_INTEGRATION_NONE` | No integration | `n` |
 | `HQ_INTEGRATION_THINGSBOARD` | ThingsBoard (`HQ_THINGSBOARD`) | `y` |
 | `HQ_INTEGRATION_HOMEASSISTANT` | Home Assistant MQTT discovery (`HQ_HOMEASSISTANT`) | `n` |
-| `HQ_INTEGRATION_NODERED` | Node-RED bridge (reserved slot, no component yet) | `n` |
+| `HQ_INTEGRATION_NODERED` | Node-RED bridge (`HQ_NODERED`, `hq/v1` topic contract) | `n` |
 
-`HQ_THINGSBOARD` and `HQ_HOMEASSISTANT` have no prompt: each follows its
-`HQ_INTEGRATION_*` option, so the integration and the component it builds can
-never disagree, and the choice keeps the two implementations mutually exclusive.
+`HQ_THINGSBOARD`, `HQ_HOMEASSISTANT` and `HQ_NODERED` have no prompt: each
+follows its `HQ_INTEGRATION_*` option, so the integration and the component it
+builds can never disagree, and the choice keeps the three implementations
+mutually exclusive.
 
 Network selection is expressed by the network service and its backends. There
 is no "none" backend symbol: with no backend the service itself is not

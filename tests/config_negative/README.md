@@ -26,6 +26,7 @@ test below requires the configure step to fail with its expected message.
 | `mqtt_without_net.defconfig` | `HQ_MQTT` without `HQ_NET` |
 | `integration_without_mqtt.defconfig` | `HQ_INTEGRATION_THINGSBOARD` without `HQ_MQTT` |
 | `homeassistant_without_mqtt.defconfig` | `HQ_INTEGRATION_HOMEASSISTANT` without `HQ_MQTT` |
+| `nodered_without_mqtt.defconfig` | `HQ_INTEGRATION_NODERED` without `HQ_MQTT` |
 | `provisioning_without_net_wifi.defconfig` | `HQ_WIFI_PROVISIONING` without `HQ_NET_WIFI` |
 | `network_without_wifi.defconfig` | `HQ_NET` without any network backend |
 | `eth_backend_without_wifi.defconfig` | the ESP-only Ethernet backend requested on a POSIX profile |

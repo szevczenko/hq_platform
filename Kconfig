@@ -65,8 +65,13 @@ config HQ_INTEGRATION_NODERED
   bool "Node-RED bridge"
   depends on HQ_MQTT
   help
-    Reserved integration slot: there is no component behind it yet. It is
-    kept because the escape-room game controller (Node-RED) will use it.
+    Node-RED bridge skeleton (component src/integrations/hq_nodered, symbol
+    HQ_NODERED). Its target is the platform MQTT contract under
+    hq/v1/<site_id>/<device_id>/ and the game-controller heartbeat on
+    hq/v1/<site_id>/<room_id>/gm/heartbeat. Currently only status is
+    implemented; every other operation returns HQ_INTEGRATION_ERR_UNSUPPORTED.
+    A profile that selects it contains hq_nodered and no other implementation
+    of hq_integration.h.
 
 endchoice
 
@@ -163,6 +168,7 @@ source "src/connectivity/hq_net/Kconfig"
 source "src/integrations/hq_integration/Kconfig"
 source "src/integrations/hq_thingsboard/Kconfig"
 source "src/integrations/hq_homeassistant/Kconfig"
+source "src/integrations/hq_nodered/Kconfig"
 source "src/tools/hq_cmd/Kconfig"
 source "src/connectivity/hq_wifi_provisioning/Kconfig"
 

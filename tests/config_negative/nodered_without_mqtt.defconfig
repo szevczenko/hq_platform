@@ -1,0 +1,15 @@
+# The Node-RED bridge publishes and subscribes on the platform MQTT contract
+# (hq/v1/<site_id>/<device_id>/...): without the MQTT client there is no session
+# to publish meta, availability, state and event on and no command
+# subscription, so HQ_INTEGRATION_NODERED depends on HQ_MQTT
+# (src/integrations/hq_nodered/Kconfig, HQ_NODERED). The other negative cases
+# cover the ThingsBoard and Home Assistant options of the same choice; this one
+# covers the Node-RED option, so all three implementations of
+# hq_integration.h are proven to be rejected without their transport.
+#
+# expect: CONFIG_HQ_INTEGRATION_NODERED=y
+# expect: CONFIG_HQ_MQTT=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_MQTT is not set
+CONFIG_HQ_INTEGRATION_NODERED=y

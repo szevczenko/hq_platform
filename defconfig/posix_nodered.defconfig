@@ -1,0 +1,57 @@
+# Node-RED (hq/v1 topic contract) profile — posix_nodered
+#
+# Host profile that selects the Node-RED bridge as the integration of the image:
+# POSIX platform, the MQTT stack and CONFIG_HQ_INTEGRATION_NODERED=y, which
+# enables the component src/integrations/hq_nodered (symbol HQ_NODERED).
+#
+#   CONFIG_HQ_INTEGRATION_NODERED=y   selects hq_nodered
+#   (HQ_INTEGRATION is a choice: ThingsBoard, Home Assistant and Node-RED can
+#   never be enabled together; tests/config_negative/two_integrations*.defconfig
+#   prove that such a defconfig fails at configuration time, and
+#   tests/config_negative/nodered_without_mqtt.defconfig proves that the option
+#   cannot be enabled without the MQTT client it publishes on.)
+#
+# Everything else follows the platform defaults, exactly as in
+# defconfig/posix_minimal.defconfig: the core components, the Wi-Fi stack
+# (hq_wifi, hq_mongoose), the network service with its Wi-Fi backend (hq_net),
+# the MQTT client (hq_mqtt) and the header-only integration contract
+# (hq_integration). Wi-Fi provisioning, the CAN stack and the domain components
+# stay disabled, so the profile is the smallest host image that carries a
+# broker integration. HQ_APP_GATE_SYNC follows HQ_THINGSBOARD and is therefore
+# disabled: the Node-RED bridge has no desired-state synchronization phase.
+#
+# Built by scripts/check_profiles.sh with the host toolchain.
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_PLATFORM_ESP=n
+
+# --- platform core ---------------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+
+# --- Wi-Fi, network service and MQTT ---------------------------------------
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_MONGOOSE_LOG_LEVEL=2
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+
+# --- Node-RED bridge as the integration of the image -----------------------
+CONFIG_HQ_INTEGRATION_NODERED=y
+# CONFIG_HQ_INTEGRATION_THINGSBOARD is not set
+# CONFIG_HQ_INTEGRATION_HOMEASSISTANT is not set
+CONFIG_HQ_NODERED=y
+
+# --- application lifecycle gates -------------------------------------------
+CONFIG_HQ_APP_GATE_NETWORK=y
+# CONFIG_HQ_APP_GATE_PROVISIONING is not set
+CONFIG_HQ_APP_GATE_TLS=y
+# CONFIG_HQ_APP_GATE_SYNC is not set
+CONFIG_HQ_APP_GATE_HEARTBEAT=y
+
+# --- logging and storage backend -------------------------------------------
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
