@@ -13,10 +13,17 @@
  *     of the hq/v1 contract and publishes it retained on
  *     hq/v1/<site>/<id>/state,
  *   - deinit publishes `offline`, releases the transport and clears the will,
- *   - status reports READY once the meta document of the session is published.
+ *   - status reports READY once the meta document of the session is published,
+ *   - a command is validated, rejected when it expired, answered from the
+ *     idempotency window when it is a duplicate, and otherwise delivered to
+ *     the handler and answered on `.../cmd/<name>/res`.
  *
- * The calls of the work packages that follow (commands, events, the controller
- * heartbeat and child devices) report ERR_UNSUPPORTED.
+ * The calls of the work packages that follow (events, the controller heartbeat
+ * and child devices) report ERR_UNSUPPORTED.
+ *
+ * The wall clock and the uptime are injected (nodered_integration_set_uptime_source(),
+ * nodered_integration_note_controller_heartbeat()), so the expiry of a command
+ * is asserted against a time the test chose.
  *
  * The wire behaviour of the whole flow against a real broker is covered by
  * nodered_broker_test.c.
@@ -1344,11 +1351,18 @@ static void test_command_result_preserves_every_json_response_value(void)
 		cJSON *document;
 		cJSON *member;
 		int base = mock_publish_count;
+		char command_id[32];
+
+		/* A distinct id per answer: the idempotency window answers a
+		 * duplicate from the first result and never calls the handler
+		 * again. */
+		(void)snprintf(command_id, sizeof(command_id), "cmd-any-%u",
+			       (unsigned)index);
 
 		s_command.calls = 0;
 		s_command.response = responses[index];
-		deliver_command("out1.set", command_envelope("cmd-any", "r-any",
-							    "{}"));
+		deliver_command("out1.set",
+				command_envelope(command_id, "r-any", "{}"));
 
 		TEST_ASSERT_EQUAL_INT(1, s_command.calls);
 		TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
@@ -1475,6 +1489,394 @@ static void test_maximum_length_ids_and_command_name_get_a_result(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Idempotency window and expiry                                             */
+/* ------------------------------------------------------------------------- */
+
+/* Size of the window the profile configures. The test declares it the same
+ * way the component does, so a profile that lowers
+ * HQ_NODERED_COMMAND_WINDOW still exercises the same window. */
+#ifndef CONFIG_HQ_NODERED_COMMAND_WINDOW
+#define CONFIG_HQ_NODERED_COMMAND_WINDOW 16
+#endif
+#define TEST_COMMAND_WINDOW ((unsigned)CONFIG_HQ_NODERED_COMMAND_WINDOW)
+
+/* Test injection of the two inputs the wall clock is built from: the
+ * monotonic clock (uptime) and the `ts` of the controller heartbeat. The
+ * component exports no header of its own, so the declarations live here. */
+void nodered_integration_set_uptime_source(uint32_t (*source)(void));
+void nodered_integration_note_controller_heartbeat(uint64_t ts_ms);
+
+static uint32_t s_uptime_ms;
+
+static uint32_t fake_uptime_ms(void)
+{
+	return s_uptime_ms;
+}
+
+/** Feed the component uptime @p uptime_ms from now on. */
+static void use_uptime(uint32_t uptime_ms)
+{
+	s_uptime_ms = uptime_ms;
+	nodered_integration_set_uptime_source(fake_uptime_ms);
+}
+
+/** A command_payload envelope whose `expires_at` is @p expires_at. */
+static const char *command_envelope_expiring(const char *command_id,
+					     const char *corr_id,
+					     uint64_t expires_at)
+{
+	static char buffer[512];
+
+	(void)snprintf(buffer, sizeof(buffer),
+		       "{\"v\":1,\"ts\":123,\"command_id\":\"%s\","
+		       "\"corr_id\":\"%s\",\"expires_at\":%llu,"
+		       "\"params\":{}}",
+		       command_id, corr_id, (unsigned long long)expires_at);
+	return buffer;
+}
+
+static void test_duplicate_command_is_answered_from_the_window(void)
+{
+	cJSON *document;
+	cJSON *response;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = "{\"on\":true}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-dup", "corr-1", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+
+	/* QoS 1 delivers the command twice: the handler must not see it again
+	 * and the window answers with the result of the first delivery. */
+	s_command.response = "{\"on\":false}";
+	deliver_command("out1.set",
+			command_envelope("cmd-dup", "corr-2", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(1, status_snapshot().received_commands);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	/* The result answers the corr_id of the delivery it answers. */
+	assert_command_result(&mock_publishes[base + 1], "corr-2", true, "ok");
+
+	document = cJSON_Parse(mock_publishes[base + 1].message);
+	TEST_ASSERT_NOT_NULL(document);
+	response = cJSON_GetObjectItemCaseSensitive(document, "response");
+	TEST_ASSERT_TRUE(cJSON_IsObject(response));
+	TEST_ASSERT_TRUE(cJSON_IsTrue(
+		cJSON_GetObjectItemCaseSensitive(response, "on")));
+	cJSON_Delete(document);
+}
+
+static void test_duplicate_of_a_rejected_command_repeats_the_rejection(void)
+{
+	cJSON *document;
+	const cJSON *member;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_REJECTED;
+	s_command.response = "{\"error\":\"busy\",\"retry_ms\":500}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-busy", "corr-busy", "{}"));
+	deliver_command("out1.set",
+			command_envelope("cmd-busy", "corr-busy", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	for (int delivery = 0; delivery < 2; delivery++) {
+		assert_command_result(&mock_publishes[base + delivery],
+				      "corr-busy", false, "rejected");
+
+		document = cJSON_Parse(mock_publishes[base + delivery].message);
+		TEST_ASSERT_NOT_NULL(document);
+		member = cJSON_GetObjectItemCaseSensitive(document, "error");
+		TEST_ASSERT_TRUE(cJSON_IsString(member));
+		TEST_ASSERT_EQUAL_STRING("busy", member->valuestring);
+		member = cJSON_GetObjectItemCaseSensitive(document, "response");
+		TEST_ASSERT_TRUE(cJSON_IsObject(member));
+		TEST_ASSERT_EQUAL_INT(
+			500, cJSON_GetObjectItemCaseSensitive(member,
+							      "retry_ms")
+				     ->valueint);
+		cJSON_Delete(document);
+	}
+}
+
+/* An answer the handler gave is not JSON, so the result is an error: a
+ * duplicate repeats that error and never runs the handler again. */
+static void test_duplicate_of_an_invalid_response_repeats_the_error(void)
+{
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = "{\"broken";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-broken", "corr-broken", "{}"));
+	deliver_command("out1.set",
+			command_envelope("cmd-broken", "corr-broken", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	assert_command_result(&mock_publishes[base + 1], "corr-broken", false,
+			      "error");
+}
+
+/* A command the handler does not handle publishes no result; the duplicate
+ * of it is not delivered to the handler either. */
+static void test_duplicate_of_an_unhandled_command_is_not_delivered(void)
+{
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_UNHANDLED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-unhandled", "corr-u", "{}"));
+	deliver_command("out1.set",
+			command_envelope("cmd-unhandled", "corr-u", "{}"));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+}
+
+static void test_command_window_keeps_only_the_last_commands(void)
+{
+	char command_id[32];
+	unsigned window = TEST_COMMAND_WINDOW;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	/* One command more than the window holds: the oldest leaves it. */
+	for (unsigned index = 0; index <= window; index++) {
+		(void)snprintf(command_id, sizeof(command_id), "cmd-%u",
+			       index);
+		s_command.calls = 0;
+		deliver_command("out1.set",
+				command_envelope(command_id, "corr-w", "{}"));
+		TEST_ASSERT_EQUAL_INT_MESSAGE(1, s_command.calls,
+					      command_id);
+	}
+	TEST_ASSERT_EQUAL_INT((int)(window + 1u),
+			      status_snapshot().received_commands);
+
+	/* The newest command is still answered from the window ... */
+	s_command.calls = 0;
+	(void)snprintf(command_id, sizeof(command_id), "cmd-%u", window);
+	deliver_command("out1.set", command_envelope(command_id, "corr-w", "{}"));
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+
+	/* ... and so is the second oldest, which the window still holds. */
+	deliver_command("out1.set", command_envelope("cmd-1", "corr-w", "{}"));
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+
+	/* The oldest one left the window: a redelivery reaches the handler. */
+	deliver_command("out1.set", command_envelope("cmd-0", "corr-w", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+}
+
+/* The window belongs to the session: a new session must not answer a
+ * command of the previous one from a result that is gone. */
+static void test_a_new_session_starts_with_an_empty_window(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	deliver_command("out1.set",
+			command_envelope("cmd-1", "corr-1", "{}"));
+	deliver_command("out1.set",
+			command_envelope("cmd-1", "corr-1", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+
+	hq_integration_deinit();
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	s_command.calls = 0;
+	deliver_command("out1.set",
+			command_envelope("cmd-1", "corr-1", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+}
+
+static void test_command_after_its_expiry_is_rejected(void)
+{
+	cJSON *document;
+	const cJSON *member;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+
+	/* The heartbeat said 1766000000000 at uptime 1000, so at uptime 1500
+	 * the wall clock of the device is 1766000000500: the heartbeat plus
+	 * the uptime elapsed since it arrived. */
+	use_uptime(1000u);
+	nodered_integration_note_controller_heartbeat(1766000000000ull);
+	use_uptime(1500u);
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope_expiring("cmd-late", "corr-late",
+						  1766000000499ull));
+
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(0, status_snapshot().received_commands);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-late", false,
+			      "expired");
+
+	/* The result is stamped with the wall clock, not with the uptime. */
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ts");
+	TEST_ASSERT_TRUE(cJSON_IsNumber(member));
+	TEST_ASSERT_EQUAL_INT64(1766000000500LL, (int64_t)member->valuedouble);
+	cJSON_Delete(document);
+
+	/* A command that expires now is not in the past. */
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope_expiring("cmd-in-time",
+						  "corr-in-time",
+						  1766000000500ull));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-in-time", true,
+			      "ok");
+}
+
+/* A redelivery of an expired command is answered with the stored expiry
+ * instead of being judged against the clock it has moved past. */
+static void test_duplicate_of_an_expired_command_is_answered_from_the_window(
+	void)
+{
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	use_uptime(1000u);
+	nodered_integration_note_controller_heartbeat(1766000000000ull);
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope_expiring("cmd-late", "corr-1",
+						  1765999999000ull));
+	deliver_command("out1.set",
+			command_envelope_expiring("cmd-late", "corr-2",
+						  1765999999000ull));
+
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-1", false,
+			      "expired");
+	assert_command_result(&mock_publishes[base + 1], "corr-2", false,
+			      "expired");
+}
+
+/* Before the first controller heartbeat the device has no wall clock: an
+ * `expires_at` in the past cannot be judged and is not checked. */
+static void test_expiry_is_not_checked_before_the_first_heartbeat(void)
+{
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_command.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	use_uptime(5000u);
+
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope_expiring("cmd-ancient", "corr-ancient",
+						  1ull));
+
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-ancient", true,
+			      "ok");
+}
+
+/* Without a heartbeat the documents carry the uptime of the device; the wall
+ * clock starts with the first heartbeat and not before it. */
+static void test_documents_carry_the_uptime_until_a_heartbeat_arrives(void)
+{
+	cJSON *document;
+	const cJSON *member;
+
+	TEST_ASSERT_TRUE(init_integration());
+	use_uptime(4242u);
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+
+	document = published_document(NODERED_STATE_TOPIC);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ts");
+	TEST_ASSERT_TRUE(cJSON_IsNumber(member));
+	TEST_ASSERT_EQUAL_INT64(4242LL, (int64_t)member->valuedouble);
+	cJSON_Delete(document);
+
+	/* From the first heartbeat on, the same document carries the wall
+	 * clock: the heartbeat `ts` plus the uptime elapsed since. */
+	nodered_integration_note_controller_heartbeat(1766000000000ull);
+	use_uptime(4442u);
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+
+	document = published_document(NODERED_STATE_TOPIC);
+	member = cJSON_GetObjectItemCaseSensitive(document, "ts");
+	TEST_ASSERT_TRUE(cJSON_IsNumber(member));
+	TEST_ASSERT_EQUAL_INT64(1766000000200LL, (int64_t)member->valuedouble);
+	cJSON_Delete(document);
+}
+
+/* ------------------------------------------------------------------------- */
 /* calls of the following work packages                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -1549,6 +1951,8 @@ void setUp(void)
 {
 	mqtt_app_mock_reset();
 	memset(&s_command, 0, sizeof(s_command));
+	s_uptime_ms = 0u;
+	nodered_integration_set_uptime_source(NULL);
 }
 
 void tearDown(void)
@@ -1602,6 +2006,17 @@ int main(void)
 	RUN_TEST(test_command_result_preserves_every_json_response_value);
 	RUN_TEST(test_a_handler_response_that_is_not_json_reports_an_error);
 	RUN_TEST(test_maximum_length_ids_and_command_name_get_a_result);
+	RUN_TEST(test_duplicate_command_is_answered_from_the_window);
+	RUN_TEST(test_duplicate_of_a_rejected_command_repeats_the_rejection);
+	RUN_TEST(test_duplicate_of_an_invalid_response_repeats_the_error);
+	RUN_TEST(test_duplicate_of_an_unhandled_command_is_not_delivered);
+	RUN_TEST(test_command_window_keeps_only_the_last_commands);
+	RUN_TEST(test_a_new_session_starts_with_an_empty_window);
+	RUN_TEST(test_command_after_its_expiry_is_rejected);
+	RUN_TEST(
+		test_duplicate_of_an_expired_command_is_answered_from_the_window);
+	RUN_TEST(test_expiry_is_not_checked_before_the_first_heartbeat);
+	RUN_TEST(test_documents_carry_the_uptime_until_a_heartbeat_arrives);
 	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
 	return UNITY_END();
 }

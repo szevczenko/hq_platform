@@ -156,6 +156,41 @@ def test_nodered_symbol_is_enabled_by_its_option(tmp_path):
     }
 
 
+def test_nodered_command_window_is_visible_and_bounded(tmp_path):
+    """The command idempotency window is a documented, served symbol of the bridge."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_COMMAND_WINDOW"]
+    assert is_prompted(symbol), "HQ_NODERED_COMMAND_WINDOW"
+    assert is_documented(symbol), "HQ_NODERED_COMMAND_WINDOW"
+    assert symbol.str_value == "16"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    assert (low.str_value, high.str_value) == ("1", "64")
+    assert "HQ_NODERED" in expression_names(condition)
+
+
+@pytest.mark.parametrize("value", ("1", "32", "64"))
+def test_nodered_command_window_accepts_configured_values(tmp_path, value):
+    """A defconfig can raise or lower the window within its documented range."""
+
+    tree = loaded(
+        tmp_path,
+        f"CONFIG_HQ_INTEGRATION_NODERED=y\nCONFIG_HQ_NODERED_COMMAND_WINDOW={value}\n",
+    )
+    assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == value
+
+
+def test_nodered_command_window_needs_the_bridge(tmp_path):
+    """Without the Node-RED bridge the window is not a symbol of the image."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_NODERED is not set\n")
+    assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == ""
+
+
 def test_nodered_profile_selects_the_bridge():
     """defconfig/posix_nodered.defconfig builds the Node-RED integration only."""
 

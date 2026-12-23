@@ -21,4 +21,17 @@ config HQ_NODERED
     Enabled by selecting the Node-RED integration; the component requires the
     MQTT client and implements hq_integration.h through nodered_integration.c.
 
+config HQ_NODERED_COMMAND_WINDOW
+  int "Commands kept for idempotency"
+  range 1 64
+  default 16
+  depends on HQ_NODERED
+  help
+    Number of the most recent command_id values the bridge keeps together
+    with the result it answered. A command whose command_id is still in the
+    window is answered from that result instead of being delivered to the
+    application again, because QoS 1 delivers a command twice; the oldest
+    command leaves the window when it is full. Each entry costs one command
+    id and the response of the handler (256 bytes).
+
 endmenu

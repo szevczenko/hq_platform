@@ -42,9 +42,23 @@
  * `failsafe` and an object `params` (both reserved names). Every other member
  * of the document is the `entities` object of the envelope.
  *
- * `ts` is the device clock in milliseconds. The wall clock of the contract
- * (milliseconds since the Unix epoch, taken from the game-controller heartbeat
- * once it is consumed) is added on top of it when that clock exists.
+ * `ts` is the device clock in milliseconds: the wall clock of the contract
+ * (milliseconds since the Unix epoch) once a controller heartbeat has been
+ * consumed, the uptime of the device before it.
+ *
+ * The wall clock
+ * --------------
+ * The device has no RTC and the local network has no NTP server, so the wall
+ * clock is the `ts` of the last game-controller heartbeat plus the uptime
+ * elapsed since it arrived. Before the first heartbeat the clock is unknown
+ * and `expires_at` of a command is not checked; afterwards a command whose
+ * `expires_at` lies in the past is rejected with code `expired`.
+ *
+ * Idempotency
+ * -----------
+ * The last CONFIG_HQ_NODERED_COMMAND_WINDOW command_id values are kept with
+ * the result the device answered. QoS 1 delivers a command twice; a duplicate
+ * is answered from the window and never reaches the handler again.
  *
  * Events, the game-controller heartbeat and child devices belong to the
  * following work packages of this component: the calls that need them answer
@@ -158,6 +172,26 @@
 /** Bound of the contract revision (`HQ_CONTRACT_<ID>_REV`: 8 hex digits). */
 #define NODERED_CONTRACT_REV_MAX_LEN 16u
 
+/**
+ * Command idempotency window: how many of the most recent command_id values
+ * the bridge keeps together with their results (Kconfig
+ * HQ_NODERED_COMMAND_WINDOW, default 16).
+ */
+#ifndef CONFIG_HQ_NODERED_COMMAND_WINDOW
+#define CONFIG_HQ_NODERED_COMMAND_WINDOW 16
+#endif
+#define NODERED_COMMAND_WINDOW ((size_t)CONFIG_HQ_NODERED_COMMAND_WINDOW)
+
+/** Bound (without the NUL) of the command_id kept in the window. */
+#define NODERED_COMMAND_ID_MAX_LEN 64u
+
+/**
+ * Bound (including the NUL) of the handler answer kept in the window: the
+ * handler writes into one #HQ_INTEGRATION_RESPONSE_MAX_BYTES buffer, so every
+ * answer it can give fits.
+ */
+#define NODERED_COMMAND_RESPONSE_MAX_BYTES HQ_INTEGRATION_RESPONSE_MAX_BYTES
+
 /** Bound of the `entities` array of the meta payload. */
 #define NODERED_META_ENTITIES_MAX_BYTES 1024u
 
@@ -198,9 +232,55 @@ typedef struct nodered_integration_state {
 	 * every connect so a consumer that missed it rebuilds its view.
 	 */
 	char last_state[NODERED_STATE_PAYLOAD_MAX_BYTES];
+	/** Was a controller heartbeat consumed in this session? Defines whether
+	 *  the wall clock exists and `expires_at` can be checked. */
+	bool clock_valid;
+	/** `ts` of the last controller heartbeat, milliseconds since the epoch. */
+	uint64_t clock_ts_ms;
+	/** Uptime at which that heartbeat arrived. */
+	uint32_t clock_uptime_ms;
 } nodered_integration_state_t;
 
 static nodered_integration_state_t s_integration;
+
+/**
+ * Result the device answered for one command of the idempotency window (see
+ * publish_command_outcome()). A duplicate delivery is answered from here.
+ */
+typedef enum nodered_command_outcome {
+	/** The handler answered UNHANDLED: no result was published. */
+	NODERED_COMMAND_OUTCOME_SILENT = 0,
+	NODERED_COMMAND_OUTCOME_OK,
+	NODERED_COMMAND_OUTCOME_REJECTED,
+	/** The answer of the handler is not a JSON document. */
+	NODERED_COMMAND_OUTCOME_ERROR,
+	/** The command arrived after its `expires_at`. */
+	NODERED_COMMAND_OUTCOME_EXPIRED
+} nodered_command_outcome_t;
+
+typedef struct nodered_command_record {
+	bool used;
+	nodered_command_outcome_t outcome;
+	char command_id[NODERED_COMMAND_ID_MAX_LEN + 1u];
+	/** Answer of the handler as it wrote it, "" when it gave none. */
+	char response[NODERED_COMMAND_RESPONSE_MAX_BYTES];
+} nodered_command_record_t;
+
+/**
+ * The last #NODERED_COMMAND_WINDOW commands of the session, as a ring: the
+ * window survives a reconnect (a redelivery can follow one) and is cleared by
+ * a new session.
+ */
+static nodered_command_record_t s_command_window[NODERED_COMMAND_WINDOW];
+/** Slot of the oldest command: the next one stored overwrites it. */
+static size_t s_command_window_next;
+
+/**
+ * Monotonic clock behind the uptime of the device and its wall clock. A test
+ * replaces it with nodered_integration_set_uptime_source(); it lives outside
+ * s_integration so it is not cleared with the state of a session.
+ */
+static uint32_t (*s_uptime_source)(void) = osal_task_get_time_ms;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -240,6 +320,69 @@ static bool is_blank(const char *value)
 static void reset_state(void)
 {
 	memset(&s_integration, 0, sizeof(s_integration));
+	memset(s_command_window, 0, sizeof(s_command_window));
+	s_command_window_next = 0u;
+}
+
+/**
+ * Uptime of the device in milliseconds, from the injected clock
+ * (nodered_integration_set_uptime_source()).
+ */
+static uint32_t uptime_ms(void)
+{
+	return s_uptime_source();
+}
+
+/**
+ * Wall clock of the contract: the `ts` of the last controller heartbeat plus
+ * the uptime elapsed since it arrived. The difference of two uptimes is the
+ * arithmetic osal_task_get_time_ms() is defined for, so the 32-bit wrap of the
+ * monotonic clock neither loses nor invents time.
+ *
+ * Only meaningful once a heartbeat has been consumed (s_integration.clock_valid).
+ */
+static uint64_t wall_clock_ms(void)
+{
+	uint32_t elapsed = uptime_ms() - s_integration.clock_uptime_ms;
+
+	return s_integration.clock_ts_ms + (uint64_t)elapsed;
+}
+
+/**
+ * Clock of the documents the device publishes: the wall clock once a
+ * controller heartbeat has been seen, the uptime of the device before it.
+ */
+static uint64_t device_clock_ms(void)
+{
+	return s_integration.clock_valid ? wall_clock_ms() :
+					   (uint64_t)uptime_ms();
+}
+
+/**
+ * Note the `ts` of a game-controller heartbeat: from here on the device has a
+ * wall clock and checks the `expires_at` of a command (see the file header).
+ *
+ * The component exports no header of its own, so the function is declared
+ * where it is used: the heartbeat subscription of this component, and the unit
+ * tests, which have no broker to receive a heartbeat from.
+ */
+void nodered_integration_note_controller_heartbeat(uint64_t ts_ms)
+{
+	s_integration.clock_ts_ms = ts_ms;
+	s_integration.clock_uptime_ms = uptime_ms();
+	s_integration.clock_valid = true;
+}
+
+/**
+ * Replace the monotonic clock the uptime and the wall clock are read from
+ * (NULL restores osal_task_get_time_ms()).
+ *
+ * Only tests use it: they need the elapsed uptime of a command's expiry to be
+ * a value they chose, not the time the test took to run.
+ */
+void nodered_integration_set_uptime_source(uint32_t (*source)(void))
+{
+	s_uptime_source = source != NULL ? source : osal_task_get_time_ms;
 }
 
 /**
@@ -569,7 +712,7 @@ static hq_integration_result_t build_state_payload(const char *state_json,
 
 	(void)cJSON_AddNumberToObject(envelope, "v", 1);
 	(void)cJSON_AddNumberToObject(envelope, "ts",
-				      (double)osal_task_get_time_ms());
+				      (double)device_clock_ms());
 	(void)cJSON_AddBoolToObject(envelope, "failsafe", failsafe_value);
 	if (cJSON_AddItemToObject(envelope, "entities", entities) == 0) {
 		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
@@ -724,15 +867,21 @@ static bool command_member_is_known(const char *name)
  * result; `v` is the schema version. An unknown version or a missing identity
  * must be answered with a negative result instead of reaching the handler.
  *
- * @param[in]  root       Parsed payload document.
- * @param[out] params_out The optional `params` object, or NULL when absent. It
- *                        stays owned by @p root.
+ * @param[in]  root            Parsed payload document.
+ * @param[out] params_out      The optional `params` object, or NULL when
+ *                             absent. It stays owned by @p root.
+ * @param[out] command_id_out  The idempotency key of the command. It stays
+ *                             owned by @p root.
+ * @param[out] expires_at_out  The expiry of the command. It stays owned by
+ *                             @p root.
  *
  * @return NULL when the document is valid, otherwise a short description of
  *         the envelope error.
  */
 static const char *validate_command_envelope(const cJSON *root,
-					     const cJSON **params_out)
+					     const cJSON **params_out,
+					     const char **command_id_out,
+					     const cJSON **expires_at_out)
 {
 	const cJSON *v;
 	const cJSON *command_id;
@@ -794,6 +943,12 @@ static const char *validate_command_envelope(const cJSON *root,
 	if (params_out != NULL) {
 		*params_out = params;
 	}
+	if (command_id_out != NULL) {
+		*command_id_out = command_id->valuestring;
+	}
+	if (expires_at_out != NULL) {
+		*expires_at_out = expires_at;
+	}
 	return NULL;
 }
 
@@ -853,7 +1008,7 @@ static void publish_command_result(const char *name, const char *corr_id,
 
 	(void)cJSON_AddNumberToObject(result, "v", 1);
 	(void)cJSON_AddNumberToObject(result, "ts",
-				      (double)osal_task_get_time_ms());
+				      (double)device_clock_ms());
 	(void)cJSON_AddStringToObject(result, "corr_id", corr_id);
 	(void)cJSON_AddBoolToObject(result, "ok", ok);
 	(void)cJSON_AddStringToObject(result, "code",
@@ -883,6 +1038,175 @@ static void publish_command_result(const char *name, const char *corr_id,
 	cJSON_free(printed);
 }
 
+/** Is @p outcome answered with a result the window keeps? */
+static bool outcome_keeps_response(nodered_command_outcome_t outcome)
+{
+	return outcome == NODERED_COMMAND_OUTCOME_OK ||
+	       outcome == NODERED_COMMAND_OUTCOME_REJECTED;
+}
+
+/** `ok`, `code` and `error` of the result of an outcome (see
+ *  publish_command_outcome()). */
+static void outcome_result(nodered_command_outcome_t outcome, bool *ok_out,
+			   const char **code_out, const char **error_out)
+{
+	switch (outcome) {
+	case NODERED_COMMAND_OUTCOME_OK:
+		*ok_out = true;
+		*code_out = "ok";
+		*error_out = NULL;
+		break;
+	case NODERED_COMMAND_OUTCOME_REJECTED:
+		*ok_out = false;
+		*code_out = "rejected";
+		*error_out = "rejected";
+		break;
+	case NODERED_COMMAND_OUTCOME_ERROR:
+		*ok_out = false;
+		*code_out = "error";
+		*error_out = "invalid handler response";
+		break;
+	case NODERED_COMMAND_OUTCOME_EXPIRED:
+		*ok_out = false;
+		*code_out = "expired";
+		*error_out = "expired";
+		break;
+	case NODERED_COMMAND_OUTCOME_SILENT:
+	default:
+		*ok_out = false;
+		*code_out = "";
+		*error_out = NULL;
+		break;
+	}
+}
+
+/**
+ * Publish the result of @p outcome on `.../cmd/<name>/res`, with the answer
+ * @p response_text the handler gave (as it wrote it, NULL or "" when it gave
+ * none).
+ *
+ * The live command and a duplicate answered from the window go through this
+ * one function, so a duplicate publishes the document the command published:
+ * the `corr_id` is the one of the request being answered and `ts` is the
+ * current device clock, everything else comes from the outcome and the stored
+ * answer.
+ *
+ * @return The outcome actually published: a handler answer that is not a JSON
+ *         document turns an accepted or rejected command into
+ *         #NODERED_COMMAND_OUTCOME_ERROR, so the window keeps what was
+ *         answered. #NODERED_COMMAND_OUTCOME_SILENT publishes nothing.
+ */
+static nodered_command_outcome_t
+publish_command_outcome(const char *name, const char *corr_id,
+			nodered_command_outcome_t outcome,
+			const char *response_text)
+{
+	cJSON *response = NULL;
+	bool ok;
+	const char *code;
+	const char *error;
+
+	if (outcome == NODERED_COMMAND_OUTCOME_SILENT) {
+		return outcome;
+	}
+
+	if (outcome_keeps_response(outcome) && response_text != NULL &&
+	    response_text[0] != '\0') {
+		response = cJSON_ParseWithOpts(response_text, NULL, true);
+		if (response == NULL) {
+			/* A document the handler answered that is not JSON would
+			 * report an outcome it never expressed, so the answer
+			 * becomes a negative result instead. */
+			osal_log_warning(
+				"[nodered] handler response is not JSON");
+			outcome = NODERED_COMMAND_OUTCOME_ERROR;
+		}
+	}
+
+	outcome_result(outcome, &ok, &code, &error);
+	publish_command_result(name, corr_id, ok, code, error, response);
+
+	return outcome;
+}
+
+/**
+ * Find @p command_id in the window of the most recent commands.
+ *
+ * @return The record of the command, or NULL when the id is not in the window.
+ */
+static const nodered_command_record_t *
+command_window_find(const char *command_id)
+{
+	for (size_t index = 0; index < NODERED_COMMAND_WINDOW; index++) {
+		const nodered_command_record_t *record =
+			&s_command_window[index];
+
+		if (record->used &&
+		    strcmp(record->command_id, command_id) == 0) {
+			return record;
+		}
+	}
+
+	return NULL;
+}
+
+/**
+ * Keep the result of @p command_id in the window, overwriting the oldest
+ * command of it.
+ *
+ * A command_id longer than #NODERED_COMMAND_ID_MAX_LEN cannot be kept: the
+ * command is still delivered and answered, but a redelivery of it is not
+ * recognised as a duplicate, so the limit is logged instead of silently
+ * refusing a command whose envelope is valid.
+ */
+static void command_window_store(const char *command_id,
+				 nodered_command_outcome_t outcome,
+				 const char *response_text)
+{
+	nodered_command_record_t *record;
+	size_t length = strlen(command_id);
+
+	if (length > NODERED_COMMAND_ID_MAX_LEN) {
+		osal_log_warning(
+			"[nodered] command_id longer than %u is not kept in the "
+			"idempotency window (len=%u)",
+			(unsigned)NODERED_COMMAND_ID_MAX_LEN,
+			(unsigned)length);
+		return;
+	}
+
+	record = &s_command_window[s_command_window_next];
+	memset(record, 0, sizeof(*record));
+	record->used = true;
+	record->outcome = outcome;
+	memcpy(record->command_id, command_id, length + 1u);
+	if (outcome_keeps_response(outcome) && response_text != NULL) {
+		/* The handler answers into one HQ_INTEGRATION_RESPONSE_MAX_BYTES
+		 * buffer, which is the size of the record field: a longer answer
+		 * cannot exist and would otherwise be a lie about the result. */
+		(void)copy_string(record->response, sizeof(record->response),
+				  response_text);
+	}
+	s_command_window_next =
+		(s_command_window_next + 1u) % NODERED_COMMAND_WINDOW;
+}
+
+/**
+ * Is the command of @p expires_at past its expiry?
+ *
+ * Before the first controller heartbeat the device has no wall clock, so the
+ * expiry of a command cannot be decided and is not checked
+ * (docs/ESCAPE_ROOM_POC.md §5.3).
+ */
+static bool command_is_expired(const cJSON *expires_at)
+{
+	if (!s_integration.clock_valid) {
+		return false;
+	}
+
+	return expires_at->valuedouble < (double)wall_clock_ms();
+}
+
 static void nodered_integration_on_message(const char *topic,
 					   const char *message,
 					   size_t message_len)
@@ -890,12 +1214,16 @@ static void nodered_integration_on_message(const char *topic,
 	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
 	hq_integration_command_t command;
 	hq_integration_command_result_t result;
+	nodered_command_outcome_t outcome;
 	const cJSON *params = NULL;
+	const cJSON *expires_at = NULL;
 	const char *params_json = "{}";
+	const char *command_id = NULL;
+	const char *response_text = NULL;
 	const char *name = NULL;
 	const char *error;
+	const nodered_command_record_t *record;
 	cJSON *root = NULL;
-	cJSON *response_json = NULL;
 	char *params_printed = NULL;
 	size_t name_length;
 
@@ -935,11 +1263,37 @@ static void nodered_integration_on_message(const char *topic,
 		return;
 	}
 
-	error = validate_command_envelope(root, &params);
+	error = validate_command_envelope(root, &params, &command_id,
+					  &expires_at);
 	if (error != NULL) {
 		cJSON_Delete(root);
 		publish_command_result(name, s_command_corr_id, false,
 				       "malformed", error, NULL);
+		return;
+	}
+
+	/* A command the window still holds is answered from the stored result
+	 * and never reaches the handler again: QoS 1 delivers a command twice.
+	 * The duplicate is checked before the expiry, so a redelivery of a
+	 * command that has run is answered with what the device did. */
+	record = command_window_find(command_id);
+	if (record != NULL) {
+		(void)publish_command_outcome(name, s_command_corr_id,
+					      record->outcome,
+					      record->response);
+		cJSON_Delete(root);
+		return;
+	}
+
+	if (command_is_expired(expires_at)) {
+		osal_log_warning("[nodered] command %s arrived after its "
+				 "expires_at",
+				 command_id);
+		outcome = publish_command_outcome(
+			name, s_command_corr_id,
+			NODERED_COMMAND_OUTCOME_EXPIRED, NULL);
+		command_window_store(command_id, outcome, NULL);
+		cJSON_Delete(root);
 		return;
 	}
 
@@ -973,31 +1327,18 @@ static void nodered_integration_on_message(const char *topic,
 		&command, response, sizeof(response),
 		s_integration.command_user_data);
 
+	outcome = NODERED_COMMAND_OUTCOME_SILENT;
 	if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
 	    result == HQ_INTEGRATION_COMMAND_REJECTED) {
-		if (response[0] != '\0') {
-			response_json = cJSON_ParseWithOpts(response, NULL,
-							    true);
-		}
-		if (response[0] != '\0' && response_json == NULL) {
-			/* The handler answered with a document that is not
-			 * JSON: publishing a result without it would report an
-			 * outcome the handler never expressed, so the answer
-			 * becomes a negative result instead. */
-			osal_log_warning(
-				"[nodered] handler response is not JSON");
-			publish_command_result(name, s_command_corr_id, false,
-					       "error",
-					       "invalid handler response", NULL);
-		} else if (result == HQ_INTEGRATION_COMMAND_ACCEPTED) {
-			publish_command_result(name, s_command_corr_id, true,
-					       "ok", NULL, response_json);
-		} else {
-			publish_command_result(name, s_command_corr_id, false,
-					       "rejected", "rejected",
-					       response_json);
-		}
+		outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
+				  NODERED_COMMAND_OUTCOME_OK :
+				  NODERED_COMMAND_OUTCOME_REJECTED;
+		response_text = response;
 	}
+
+	outcome = publish_command_outcome(name, s_command_corr_id, outcome,
+					  response_text);
+	command_window_store(command_id, outcome, response_text);
 
 	cJSON_free(params_printed);
 	cJSON_Delete(root);

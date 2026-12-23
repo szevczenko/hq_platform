@@ -10,7 +10,7 @@ this one — never two and never none by accident.
 | File | Purpose |
 | --- | --- |
 | `nodered_integration.c` | `hq_integration.h` implementation |
-| `Kconfig` | component symbol `HQ_NODERED`, derived from the integration choice |
+| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice) and `HQ_NODERED_COMMAND_WINDOW` |
 
 The component exports no header of its own: the contract is `hq_integration.h`,
 the topic layout is the platform MQTT contract
@@ -31,7 +31,7 @@ answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
 | `hq_integration_publish_state()` | `state_payload` envelope on the state topic, retained |
 | `hq_integration_deinit()` | publishes `offline` (retained), drops the command subscription and sends the MQTT DISCONNECT |
 | `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
-| `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope and answers on `.../cmd/<name>/res` |
+| `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope, rejects an expired command, answers a duplicate from the idempotency window and otherwise publishes the result on `.../cmd/<name>/res` |
 | `hq_integration_publish_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_on_controller_heartbeat()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_add_child()` / `remove_child()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
@@ -95,9 +95,17 @@ default). The adapter never caches a document the transport would always reject;
 `defconfig/posix_nodered.defconfig` raises the message bound to 4224 so the full
 contract state document fits one publication.
 
-`ts` is the millisecond clock of the device; the wall clock of the contract
-(milliseconds since the Unix epoch, taken from the game-controller heartbeat) is
-added once the heartbeat is consumed.
+`ts` is the millisecond clock of the device: the uptime of the device until the
+first game-controller heartbeat, the wall clock of the contract (milliseconds
+since the Unix epoch) from then on.
+
+### The wall clock
+
+The device has no RTC and the local network has no NTP server, so the wall
+clock is taken from the game controller: the `ts` of the last
+`hq/v1/<site_id>/<room_id>/gm/heartbeat` plus the uptime elapsed since it
+arrived. Before the first heartbeat the clock is unknown — the documents of the
+device carry its uptime and `expires_at` of a command is not checked.
 
 ### Commands
 
@@ -129,6 +137,27 @@ codes are `ok` for an accepted command, `rejected` for a rejected one and
 takes precedence, as does a string `error`. A non-empty handler response that
 is not valid JSON is never silently dropped: it is answered with `ok: false`,
 `code: "error"` and `error: "invalid handler response"`.
+
+### Idempotency window and expiry
+
+QoS 1 delivers a command twice, so the bridge keeps the last
+`CONFIG_HQ_NODERED_COMMAND_WINDOW` (`HQ_NODERED_COMMAND_WINDOW`, default 16,
+range 1..64) `command_id` values with the result it answered. A command whose
+`command_id` is still in the window is answered from that result — the
+`corr_id` of the delivery being answered, the `ok`, `code`, `error` and
+`response` of the outcome the device gave — and never reaches the handler
+again; the oldest command leaves the window when it is full. The window belongs
+to the session: `hq_integration_deinit()` clears it, a reconnect keeps it. A
+`command_id` longer than 64 characters is not kept in the window (the command
+is still delivered and answered); the limit is logged instead of refusing an
+envelope the contract allows.
+
+Once a controller heartbeat has given the device a wall clock, a command whose
+`expires_at` lies in the past is answered with `ok: false` and
+`code: "expired"` and is not delivered to the handler. The duplicate check runs
+first, so a redelivery of a command that has already been answered — including
+one that arrived after its expiry — repeats that answer. Before the first
+heartbeat `expires_at` is not checked at all.
 
 ## Target mapping
 
