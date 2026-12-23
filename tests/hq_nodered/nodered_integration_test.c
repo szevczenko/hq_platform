@@ -3904,6 +3904,102 @@ test_removal_cleanup_retries_a_refused_offline_publication(void)
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
 }
 
+/* A child event the bounded transport queue refuses is not lost: the child
+ * keeps the document whole - with the `seq` and `event_id` it was numbered
+ * with - and the pending pump hands it over once the queue accepts
+ * publications again, with no API call at all. The sequence number is spent
+ * only by the accepted publication, and the events keep their order. */
+static void test_a_refused_child_event_is_retried_by_the_pending_pump(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	mock_publish_record_t record;
+	cJSON *document;
+	uint32_t waited_ms = 0u;
+	int first;
+	int second;
+
+	/* The health publication is the other deferred publisher; switching it
+	 * off leaves the retry timer as the one that hands the event over. */
+	nodered_integration_set_health_period_s(0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	mock_publish_count = 0;
+
+	/* The transport refuses every publication: neither event can be queued,
+	 * and neither spends its sequence number. */
+	mqtt_app_mock_set_publish_budget(0);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_TRANSPORT,
+		hq_integration_publish_child_event(NODERED_CHILD_ID, "out1",
+						   "activated",
+						   "{\"level\":42}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_TRANSPORT,
+		hq_integration_publish_child_event(NODERED_CHILD_ID, "out1",
+						   "released", NULL));
+	TEST_ASSERT_EQUAL_INT(0, mqtt_app_mock_publish_count());
+
+	/* Once the queue drains, the retry timer publishes both - in the order
+	 * they were numbered in - with no API call. */
+	mqtt_app_mock_set_publish_budget(-1);
+	while (count_publishes_on(NODERED_CHILD_EVENT_TOPIC(NODERED_CHILD_ID)) <
+		       2 &&
+	       waited_ms < NODERED_RETRY_WAIT_MS) {
+		(void)osal_task_delay_ms(25u);
+		waited_ms += 25u;
+	}
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		2,
+		count_publishes_on(NODERED_CHILD_EVENT_TOPIC(NODERED_CHILD_ID)),
+		"the pending child events were never published");
+
+	first = find_publish(NODERED_CHILD_EVENT_TOPIC(NODERED_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, first,
+					     "the refused event was lost");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(first, &record));
+	TEST_ASSERT_EQUAL_INT(1, record.qos);
+	TEST_ASSERT_FALSE(record.retain);
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "seq", 1);
+	assert_string_member(document, "event_id", "000003e8-1");
+	assert_string_member(document, "entity", "out1");
+	assert_string_member(document, "name", "activated");
+	TEST_ASSERT_TRUE(cJSON_IsObject(
+		cJSON_GetObjectItemCaseSensitive(document, "data")));
+	cJSON_Delete(document);
+
+	second = find_publish(NODERED_CHILD_EVENT_TOPIC(NODERED_CHILD_ID),
+			      first + 1);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, second, "the second refused event was lost");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(second, &record));
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "seq", 2);
+	assert_string_member(document, "event_id", "000003e8-2");
+	assert_string_member(document, "name", "released");
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "data"));
+	cJSON_Delete(document);
+
+	/* The next event continues from the sequence the accepted ones took. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_event(NODERED_CHILD_ID, "out1",
+						   "activated", NULL));
+	second = find_publish(NODERED_CHILD_EVENT_TOPIC(NODERED_CHILD_ID),
+			      second + 1);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, second);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(second, &record));
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "seq", 3);
+	assert_string_member(document, "event_id", "000003e8-3");
+	cJSON_Delete(document);
+}
+
 static void test_child_commands_are_routed_by_device(void)
 {
 	hq_integration_child_t first =
@@ -4185,6 +4281,470 @@ static void test_a_child_update_waits_for_the_flush_of_the_retry_timer(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Child concurrency regressions                                             */
+/* ------------------------------------------------------------------------- */
+
+#define NODERED_REPLACEMENT_CHILD_ID "node_c"
+
+typedef struct {
+	volatile bool started;
+	volatile bool done;
+} child_task_state_t;
+
+static child_task_state_t s_remove_add_task;
+static child_task_state_t s_old_command_task;
+static volatile hq_integration_result_t s_remove_add_remove_result;
+static volatile hq_integration_result_t s_remove_add_add_result;
+
+/* Park the command path between its child lookup and its handler invocation,
+ * so the interleaving below is deterministic instead of scheduler-dependent. */
+static volatile bool s_race_park_armed;
+static volatile bool s_race_parked;
+static volatile bool s_race_release;
+
+static uint32_t command_park_uptime_ms(void)
+{
+	if (s_race_park_armed && !s_race_parked) {
+		s_race_parked = true;
+		while (!s_race_release) {
+			(void)osal_task_delay_ms(5u);
+		}
+	}
+	return s_uptime_ms;
+}
+
+static void remove_and_reuse_child_task(void *arg)
+{
+	hq_integration_child_t replacement;
+
+	(void)arg;
+	s_remove_add_task.started = true;
+	s_remove_add_remove_result =
+		hq_integration_remove_child(NODERED_CHILD_ID);
+	replacement = make_child(NODERED_REPLACEMENT_CHILD_ID, "Node C");
+	s_remove_add_add_result = hq_integration_add_child(&replacement);
+	s_remove_add_task.done = true;
+}
+
+static void deliver_old_child_command_task(void *arg)
+{
+	(void)arg;
+	s_old_command_task.started = true;
+	deliver_child_command(
+		NODERED_CHILD_ID, "out1.set",
+		command_envelope("cmd-race", "corr-race", "{\"on\":true}"));
+	s_old_command_task.done = true;
+}
+
+/* Command versus removal and slot reuse.
+ *
+ * The command path is one pump transaction: the child lookup, the snapshot of
+ * the device id, the handler check and the handler invocation cannot be
+ * overtaken by a removal (tombstone, ordered cleanup, slot reuse). The
+ * interleaving below is pinned by handshakes, not by sleeps: the command parks
+ * itself inside its transaction after the lookup, the removal and the
+ * replacement in the freed slot start while the transaction owns the child
+ * table, and the removal parks on the wire inside the publication of its own
+ * `offline` marker, so the slot cannot be reused before the command was
+ * dispatched either. */
+static void test_command_survives_removal_and_slot_reuse(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	osal_task_id_t remove_task;
+	osal_task_id_t command_task;
+	uint32_t waited_ms;
+
+	/* The health publication is the other deferred publisher; switching it
+	 * off leaves the retry timer as the only one. */
+	nodered_integration_set_health_period_s(0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	memset(&s_child_command, 0, sizeof(s_child_command));
+	s_child_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_child_command.response = "{\"done\":true}";
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command,
+						&s_child_command));
+
+	/* The command-path park holds the command inside its transaction: after
+	 * the child lookup and the snapshot of the device id, before the handler
+	 * check and the handler invocation. */
+	s_race_park_armed = true;
+	s_race_parked = false;
+	s_race_release = false;
+	nodered_integration_set_uptime_source(command_park_uptime_ms);
+
+	s_old_command_task.started = false;
+	s_old_command_task.done = false;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&command_task, "child_cmd_race",
+				 deliver_old_child_command_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+
+	/* The handshake of the phase: the command reached the park, so it owns
+	 * the child table and holds the id it looked up. The wait only guards
+	 * against a command that never arrives. */
+	for (waited_ms = 0; !s_race_parked && waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_race_parked,
+				 "the command never parked after its lookup");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		0, s_child_command.calls,
+		"the command reached its handler before the removal started");
+
+	/* The removal and the replacement in the freed slot start while the
+	 * command transaction owns the child table. The park on the availability
+	 * topic then holds the removal inside the publication of its `offline`
+	 * marker: the slot is still the tombstone's when the phase below
+	 * observes the command's dispatch. */
+	mqtt_app_mock_arm_publish_park(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID));
+	s_remove_add_task.started = false;
+	s_remove_add_task.done = false;
+	s_remove_add_remove_result = HQ_INTEGRATION_ERR_TRANSPORT;
+	s_remove_add_add_result = HQ_INTEGRATION_ERR_TRANSPORT;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&remove_task, "child_remove_add",
+				 remove_and_reuse_child_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	for (waited_ms = 0; !s_remove_add_task.started &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_remove_add_task.started,
+				 "the removal task never started");
+
+	/* Release the command: it dispatches to the child it looked up, with
+	 * that child's id, and the removal follows it - its lookup finds the
+	 * child only after the transaction ended, so the two never overlap. */
+	s_race_release = true;
+	for (waited_ms = 0; !mqtt_app_mock_publish_parked() &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(
+		mqtt_app_mock_publish_parked(),
+		"the removal never published its offline marker");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		1, s_child_command.calls,
+		"the command transaction never reached its handler");
+	TEST_ASSERT_EQUAL_STRING_MESSAGE(
+		NODERED_CHILD_ID, s_child_command.device_id,
+		"the command was dispatched with the id of the child it looked "
+		"up, not with an empty or a reused one");
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0,
+		find_publish(
+			NODERED_CHILD_COMMAND_RESULT_TOPIC(NODERED_CHILD_ID,
+							   "out1.set"),
+			0));
+	TEST_ASSERT_FALSE_MESSAGE(
+		s_remove_add_task.done,
+		"the replacement reused the slot while the cleanup was still on "
+		"the wire");
+
+	/* Release the cleanup: it completes and only then the replacement takes
+	 * the freed slot. */
+	mqtt_app_mock_release_publish_park();
+	for (waited_ms = 0; !(s_remove_add_task.done &&
+			       s_old_command_task.done) &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_remove_add_task.done,
+				 "the removal/reuse never finished");
+	TEST_ASSERT_TRUE_MESSAGE(s_old_command_task.done,
+				 "the command never finished");
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, s_remove_add_remove_result);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, s_remove_add_add_result);
+
+	/* A command for the id of the removed child is not dispatched at all:
+	 * the child that reused the slot is another device. */
+	memset(&s_child_command, 0, sizeof(s_child_command));
+	s_child_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_child_command.response = "{\"done\":true}";
+	deliver_child_command(NODERED_CHILD_ID, "out1.set",
+			      command_envelope("cmd-old", "corr-old", "{}"));
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		0, s_child_command.calls,
+		"a command for the removed child reached the replacement");
+
+	/* The replacement owns the reused slot and is addressed by its own id. */
+	deliver_child_command(NODERED_REPLACEMENT_CHILD_ID, "out1.set",
+			      command_envelope("cmd-new", "corr-new", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_child_command.calls);
+	TEST_ASSERT_EQUAL_STRING(NODERED_REPLACEMENT_CHILD_ID,
+				 s_child_command.device_id);
+
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(remove_task));
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(command_task));
+	s_race_park_armed = false;
+	s_race_release = true;
+	nodered_integration_set_uptime_source(NULL);
+	use_uptime(1000u);
+}
+
+/* A child command delivered while a child publication is parked on the wire
+ * waits for the pump: the flush that owns the child table finishes before the
+ * command transaction looks a child up. The handshake is the command's own
+ * park inside that transaction: when it is reached, the pending announcement
+ * of the child is already out, and the command still carries the child's id. */
+static void test_child_command_waits_for_a_parked_announcement_flush(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	osal_task_id_t command_task;
+	uint32_t waited_ms;
+
+	/* The health publication is the other deferred publisher; switching it
+	 * off leaves the retry timer as the one that parks mid-flush. */
+	nodered_integration_set_health_period_s(0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+
+	memset(&s_child_command, 0, sizeof(s_child_command));
+	s_child_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_child_command.response = "{\"done\":true}";
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command,
+						&s_child_command));
+
+	/* Leave the child announcements pending, then park the flush of the
+	 * retry timer inside the child meta publication: the pump lock is held
+	 * while that publication is on the wire. */
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_set_publish_budget(0);
+	mqtt_app_mock_simulate_connect();
+	mock_publish_count = 0;
+	mqtt_app_mock_arm_publish_park(
+		NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID));
+	mqtt_app_mock_set_publish_budget(-1);
+	for (waited_ms = 0; !mqtt_app_mock_publish_parked() &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_mock_publish_parked(),
+				 "the retry timer never parked mid-flush");
+
+	/* The command is delivered while the flush owns the child table, and it
+	 * parks inside its own transaction once the table is free. */
+	s_race_park_armed = true;
+	s_race_parked = false;
+	s_race_release = false;
+	nodered_integration_set_uptime_source(command_park_uptime_ms);
+
+	s_old_command_task.started = false;
+	s_old_command_task.done = false;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&command_task, "child_cmd_flush",
+				 deliver_old_child_command_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	for (waited_ms = 0; !s_old_command_task.started &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_old_command_task.started,
+				 "the command task never started");
+
+	mqtt_app_mock_release_publish_park();
+	for (waited_ms = 0; !s_race_parked && waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(
+		s_race_parked,
+		"the command never reached its transaction after the flush");
+
+	/* The parked command looked its child up after the flush finished: the
+	 * pending announcement of the child was on the wire before that, and
+	 * nothing reached the handler while the command holds the table. */
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		find_publish_payload(
+			NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			"online", 0),
+		"the command looked a child up before the pending flush ended");
+	TEST_ASSERT_EQUAL_INT(0, s_child_command.calls);
+
+	s_race_release = true;
+	for (waited_ms = 0; !s_old_command_task.done &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_old_command_task.done,
+				 "the command never finished");
+	TEST_ASSERT_EQUAL_INT(1, s_child_command.calls);
+	TEST_ASSERT_EQUAL_STRING(NODERED_CHILD_ID, s_child_command.device_id);
+
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(command_task));
+	s_race_park_armed = false;
+	s_race_release = true;
+	nodered_integration_set_uptime_source(NULL);
+	use_uptime(1000u);
+}
+
+static volatile bool s_block_child_entered;
+static volatile bool s_block_child_release;
+static volatile unsigned s_block_child_calls;
+static char s_block_child_device[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+static child_task_state_t s_unreg_command_task;
+static child_task_state_t s_unregister_task;
+static volatile hq_integration_result_t s_unregister_result;
+
+static hq_integration_command_result_t
+blocking_child_command(const char *device_id,
+		       const hq_integration_command_t *command,
+		       char *response_json, size_t response_size,
+		       void *user_data)
+{
+	(void)command;
+	(void)user_data;
+
+	s_block_child_calls++;
+	(void)snprintf(s_block_child_device, sizeof(s_block_child_device), "%s",
+		       device_id);
+	s_block_child_entered = true;
+	while (!s_block_child_release) {
+		(void)osal_task_delay_ms(5u);
+	}
+	(void)snprintf(response_json, response_size, "{\"done\":true}");
+	return HQ_INTEGRATION_COMMAND_ACCEPTED;
+}
+
+static void deliver_blocked_child_command_task(void *arg)
+{
+	(void)arg;
+	s_unreg_command_task.started = true;
+	deliver_child_command(
+		NODERED_CHILD_ID, "out1.set",
+		command_envelope("cmd-unreg", "corr-unreg", "{}"));
+	s_unreg_command_task.done = true;
+}
+
+static void unregister_child_handler_task(void *arg)
+{
+	(void)arg;
+	s_unregister_task.started = true;
+	s_unregister_result = hq_integration_on_child_command(NULL, NULL);
+	s_unregister_task.done = true;
+}
+
+/* Command versus unregistration: the command handler is unregistered while a
+ * child command is in the handler. The unregistration waits for the dispatch
+ * to finish, the in-flight command ends with its result, and no further
+ * command calls the cleared handler. */
+static void test_unregistering_the_child_handler_waits_for_dispatch(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	osal_task_id_t command_task;
+	osal_task_id_t unregister_task;
+	uint32_t waited_ms;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+
+	s_block_child_entered = false;
+	s_block_child_release = false;
+	s_block_child_calls = 0;
+	memset(s_block_child_device, 0, sizeof(s_block_child_device));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(blocking_child_command, NULL));
+	mock_publish_count = 0;
+
+	s_unreg_command_task.started = false;
+	s_unreg_command_task.done = false;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&command_task, "child_cmd_unreg",
+				 deliver_blocked_child_command_task, NULL,
+				 NULL, OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	for (waited_ms = 0; !s_block_child_entered &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_block_child_entered,
+				 "the child command never reached the handler");
+
+	s_unregister_task.started = false;
+	s_unregister_task.done = false;
+	s_unregister_result = HQ_INTEGRATION_ERR_TRANSPORT;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&unregister_task, "child_unregister",
+				 unregister_child_handler_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	for (waited_ms = 0; !s_unregister_task.started &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	(void)osal_task_delay_ms(150u);
+	TEST_ASSERT_FALSE_MESSAGE(
+		s_unregister_task.done,
+		"the child handler was unregistered while a command was in "
+		"flight");
+
+	s_block_child_release = true;
+	for (waited_ms = 0;
+	     !(s_unregister_task.done && s_unreg_command_task.done) &&
+	     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_unregister_task.done,
+				 "the unregistration never finished");
+	TEST_ASSERT_TRUE_MESSAGE(s_unreg_command_task.done,
+				 "the in-flight command never finished");
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, s_unregister_result);
+	TEST_ASSERT_EQUAL_INT(1, s_block_child_calls);
+	TEST_ASSERT_EQUAL_STRING(NODERED_CHILD_ID, s_block_child_device);
+
+	/* The in-flight command ended consistently: its result was published. */
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0,
+		find_publish(
+			NODERED_CHILD_COMMAND_RESULT_TOPIC(NODERED_CHILD_ID,
+							   "out1.set"),
+			0));
+
+	/* No command reaches the cleared handler after the unregistration. */
+	deliver_child_command(NODERED_CHILD_ID, "out1.set",
+			      command_envelope("cmd-after-unreg",
+					       "corr-after-unreg", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_block_child_calls);
+
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(command_task));
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(unregister_task));
+}
+
+/* ------------------------------------------------------------------------- */
 /* Fixture and runner                                                        */
 /* ------------------------------------------------------------------------- */
 
@@ -4213,6 +4773,24 @@ void setUp(void)
 	s_child_call_result = HQ_INTEGRATION_OK;
 	s_callback_deinit_armed = false;
 	s_callback_deinit_called = false;
+	s_race_park_armed = false;
+	s_race_parked = false;
+	s_race_release = true;
+	s_remove_add_task.started = false;
+	s_remove_add_task.done = false;
+	s_old_command_task.started = false;
+	s_old_command_task.done = false;
+	s_remove_add_remove_result = HQ_INTEGRATION_OK;
+	s_remove_add_add_result = HQ_INTEGRATION_OK;
+	s_block_child_entered = false;
+	s_block_child_release = true;
+	s_block_child_calls = 0;
+	memset(s_block_child_device, 0, sizeof(s_block_child_device));
+	s_unreg_command_task.started = false;
+	s_unreg_command_task.done = false;
+	s_unregister_task.started = false;
+	s_unregister_task.done = false;
+	s_unregister_result = HQ_INTEGRATION_OK;
 	nodered_integration_set_health_timer_start_source(NULL);
 	nodered_integration_set_health_timer_delete_source(NULL);
 }
@@ -4453,6 +5031,10 @@ int main(int argc, char **argv)
 	RUN_TEST(test_child_commands_are_routed_by_device);
 	RUN_TEST(test_removing_a_child_publishes_offline_and_clears_retained);
 	RUN_TEST(test_deinit_marks_children_offline);
+	RUN_TEST(test_a_refused_child_event_is_retried_by_the_pending_pump);
 	RUN_TEST(test_a_child_update_waits_for_the_flush_of_the_retry_timer);
+	RUN_TEST(test_command_survives_removal_and_slot_reuse);
+	RUN_TEST(test_child_command_waits_for_a_parked_announcement_flush);
+	RUN_TEST(test_unregistering_the_child_handler_waits_for_dispatch);
 	return UNITY_END();
 }
