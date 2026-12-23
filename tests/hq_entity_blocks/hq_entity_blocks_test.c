@@ -10,7 +10,7 @@
 #define TEST_INPUT_PIN 10u
 #define TEST_OUTPUT_PIN 20u
 #define TEST_PIN_COUNT 64u
-#define TEST_STORAGE_CAPACITY 7u
+#define TEST_STORAGE_CAPACITY 9u
 
 static const hq_entity_field_desc_t input_state[] = {
 	{
@@ -105,6 +105,13 @@ static const hq_entity_field_desc_t output_parameters[] = {
 	},
 };
 
+static const hq_entity_field_desc_t rfid_state[] = {
+	{ .id = "present", .type = HQ_ENTITY_VALUE_BOOL },
+	{ .id = "uid", .type = HQ_ENTITY_VALUE_STRING },
+};
+
+static const char *const rfid_events[] = { "tag_detected", "tag_removed" };
+
 static const hq_entity_desc_t entities[] = {
 	{
 		.id = "in1",
@@ -128,13 +135,22 @@ static const hq_entity_desc_t entities[] = {
 		.parameters = output_parameters,
 		.parameter_count = 2u,
 	},
+	{
+		.id = "rfid1",
+		.name = "RFID 1",
+		.type = "rfid_reader",
+		.state = rfid_state,
+		.state_count = 2u,
+		.events = rfid_events,
+		.event_count = 2u,
+	},
 };
 
 static const hq_entity_device_desc_t device_desc = {
 	.id = "blocks_test",
 	.name = "Entity blocks test",
 	.entities = entities,
-	.entity_count = 2u,
+	.entity_count = 3u,
 };
 
 typedef struct fake_gpio_pin {
@@ -144,14 +160,28 @@ typedef struct fake_gpio_pin {
 	unsigned int writes;
 } fake_gpio_pin_t;
 
+typedef struct fake_rfid {
+	bool present;
+	uint8_t uid[HQ_RFID_UID_MAX_LEN];
+	size_t len;
+	unsigned int polls;
+} fake_rfid_t;
+
 static fake_gpio_pin_t s_pins[TEST_PIN_COUNT];
 static hq_entity_t s_dev;
 static hq_entity_value_t s_storage[TEST_STORAGE_CAPACITY];
 static hq_level_input_t s_input;
 static hq_output_t s_output;
+static fake_rfid_t s_rfid;
 static unsigned int s_event_count;
 static const char *s_last_event;
 static bool s_event_state;
+static unsigned int s_rfid_event_count;
+static const char *s_rfid_last_event;
+static const char *s_rfid_event_uid;
+static const char *s_rfid_event_state_uid;
+static size_t s_rfid_event_data_count;
+static bool s_rfid_event_present;
 
 /* The POSIX GPIO backend cannot inject input edges.  This HAL double supplies
  * those edges while the real entity, block, debounce and output code runs. */
@@ -262,6 +292,53 @@ static void record_event(hq_entity_t *dev, const char *entity,
 	s_event_state = active;
 }
 
+static bool fake_rfid_poll(void *ctx, uint8_t *uid, size_t *len)
+{
+	fake_rfid_t *fake = ctx;
+
+	fake->polls++;
+	if (!fake->present) {
+		return false;
+	}
+	if (fake->len > *len) {
+		*len = fake->len;
+		return true;
+	}
+	memcpy(uid, fake->uid, fake->len);
+	*len = fake->len;
+	return true;
+}
+
+static const hq_rfid_driver_t s_rfid_driver = { .poll = fake_rfid_poll };
+
+static void record_rfid_event(hq_entity_t *dev, const char *entity,
+			      const char *event, const hq_entity_value_t *data,
+			      size_t count, void *user)
+{
+	bool present = false;
+	const char *uid = NULL;
+
+	(void)user;
+	s_rfid_event_count++;
+	s_rfid_last_event = event;
+	s_rfid_event_data_count = count;
+	s_rfid_event_uid = NULL;
+	TEST_ASSERT_EQUAL_STRING("rfid1", entity);
+	if (count > 0u) {
+		TEST_ASSERT_EQUAL_UINT(1u, count);
+		TEST_ASSERT_EQUAL_STRING("uid", data[0].id);
+		TEST_ASSERT_EQUAL_INT(HQ_ENTITY_VALUE_STRING, data[0].type);
+		s_rfid_event_uid = data[0].as.string;
+	}
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_bool(dev, entity, "present",
+						 &present));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_string(dev, entity, "uid", &uid));
+	s_rfid_event_present = present;
+	s_rfid_event_state_uid = uid;
+}
+
 static void init_device(void)
 {
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
@@ -301,6 +378,32 @@ static void init_input(void)
 			      hq_block_input_attach(&s_dev, "in1", &s_input));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_on_event(&s_dev, record_event, NULL));
+}
+
+static void init_rfid(void)
+{
+	init_device();
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_block_rfid_attach(&s_dev, "rfid1",
+						   &s_rfid_driver, &s_rfid));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_event(&s_dev, record_rfid_event,
+						 NULL));
+}
+
+static void assert_rfid_state(bool present, const char *uid)
+{
+	bool actual_present = !present;
+	const char *actual_uid = NULL;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_bool(&s_dev, "rfid1", "present",
+						 &actual_present));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_string(&s_dev, "rfid1", "uid",
+						   &actual_uid));
+	TEST_ASSERT_EQUAL_INT(present, actual_present);
+	TEST_ASSERT_EQUAL_STRING(uid, actual_uid);
 }
 
 static void dispatch_set(bool on, bool include_level, uint32_t level)
@@ -479,6 +582,97 @@ static void test_input_emits_events_only_after_debounced_edges(void)
 	TEST_ASSERT_FALSE(s_event_state);
 }
 
+static void test_rfid_emits_once_per_presentation_and_on_removal(void)
+{
+	static const uint8_t first_uid[] = { 0x04u, 0xa1u, 0xb2u, 0xc3u };
+	static const uint8_t second_uid[] = { 0x01u, 0x23u, 0x45u, 0x67u,
+					      0x89u, 0xabu, 0xcdu };
+
+	init_rfid();
+	assert_rfid_state(false, "");
+	hq_blocks_poll(&s_dev, 0u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_rfid_event_count);
+
+	memcpy(s_rfid.uid, first_uid, sizeof(first_uid));
+	s_rfid.len = sizeof(first_uid);
+	s_rfid.present = true;
+	hq_blocks_poll(&s_dev, 1u);
+	assert_rfid_state(true, "04a1b2c3");
+	TEST_ASSERT_EQUAL_UINT(1u, s_rfid_event_count);
+	TEST_ASSERT_EQUAL_STRING("tag_detected", s_rfid_last_event);
+	TEST_ASSERT_EQUAL_UINT(1u, s_rfid_event_data_count);
+	TEST_ASSERT_EQUAL_STRING("04a1b2c3", s_rfid_event_uid);
+	TEST_ASSERT_TRUE(s_rfid_event_present);
+	TEST_ASSERT_EQUAL_STRING("04a1b2c3", s_rfid_event_state_uid);
+
+	hq_blocks_poll(&s_dev, 2u);
+	hq_blocks_poll(&s_dev, 3u);
+	TEST_ASSERT_EQUAL_UINT(1u, s_rfid_event_count);
+	TEST_ASSERT_EQUAL_UINT(4u, s_rfid.polls);
+
+	s_rfid.present = false;
+	hq_blocks_poll(&s_dev, 4u);
+	assert_rfid_state(false, "");
+	TEST_ASSERT_EQUAL_UINT(2u, s_rfid_event_count);
+	TEST_ASSERT_EQUAL_STRING("tag_removed", s_rfid_last_event);
+	TEST_ASSERT_EQUAL_UINT(0u, s_rfid_event_data_count);
+	TEST_ASSERT_NULL(s_rfid_event_uid);
+	TEST_ASSERT_FALSE(s_rfid_event_present);
+	TEST_ASSERT_EQUAL_STRING("", s_rfid_event_state_uid);
+
+	hq_blocks_poll(&s_dev, 5u);
+	TEST_ASSERT_EQUAL_UINT(2u, s_rfid_event_count);
+	memcpy(s_rfid.uid, second_uid, sizeof(second_uid));
+	s_rfid.len = sizeof(second_uid);
+	s_rfid.present = true;
+	hq_blocks_poll(&s_dev, 6u);
+	assert_rfid_state(true, "0123456789abcd");
+	TEST_ASSERT_EQUAL_UINT(3u, s_rfid_event_count);
+	TEST_ASSERT_EQUAL_STRING("tag_detected", s_rfid_last_event);
+	TEST_ASSERT_EQUAL_STRING("0123456789abcd", s_rfid_event_uid);
+}
+
+static void test_rfid_ignores_invalid_uid_lengths(void)
+{
+	init_rfid();
+	s_rfid.present = true;
+	s_rfid.len = HQ_RFID_UID_MAX_LEN + 1u;
+	hq_blocks_poll(&s_dev, 0u);
+	assert_rfid_state(false, "");
+	TEST_ASSERT_EQUAL_UINT(0u, s_rfid_event_count);
+
+	s_rfid.len = 0u;
+	hq_blocks_poll(&s_dev, 1u);
+	assert_rfid_state(false, "");
+	TEST_ASSERT_EQUAL_UINT(0u, s_rfid_event_count);
+
+	s_rfid.uid[0] = 0xafu;
+	s_rfid.len = 1u;
+	hq_blocks_poll(&s_dev, 2u);
+	assert_rfid_state(true, "af");
+	TEST_ASSERT_EQUAL_UINT(1u, s_rfid_event_count);
+	TEST_ASSERT_EQUAL_STRING("af", s_rfid_event_uid);
+}
+
+static void test_rfid_attach_validates_driver_and_entity(void)
+{
+	static const hq_rfid_driver_t no_poll = { .poll = NULL };
+
+	init_device();
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_ARGUMENT,
+			      hq_block_rfid_attach(&s_dev, "rfid1", NULL,
+						   &s_rfid));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_ARGUMENT,
+			      hq_block_rfid_attach(&s_dev, "rfid1", &no_poll,
+						   &s_rfid));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_NOT_FOUND,
+			      hq_block_rfid_attach(&s_dev, "missing",
+						   &s_rfid_driver, &s_rfid));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_block_rfid_attach(&s_dev, "rfid1",
+						   &s_rfid_driver, &s_rfid));
+}
+
 void setUp(void)
 {
 	memset(s_pins, 0, sizeof(s_pins));
@@ -486,9 +680,16 @@ void setUp(void)
 	memset(s_storage, 0, sizeof(s_storage));
 	memset(&s_input, 0, sizeof(s_input));
 	memset(&s_output, 0, sizeof(s_output));
+	memset(&s_rfid, 0, sizeof(s_rfid));
 	s_event_count = 0u;
 	s_last_event = NULL;
 	s_event_state = false;
+	s_rfid_event_count = 0u;
+	s_rfid_last_event = NULL;
+	s_rfid_event_uid = NULL;
+	s_rfid_event_state_uid = NULL;
+	s_rfid_event_data_count = 0u;
+	s_rfid_event_present = false;
 }
 
 void tearDown(void)
@@ -505,5 +706,8 @@ int main(void)
 	RUN_TEST(test_failsafe_on_turns_output_on);
 	RUN_TEST(test_failsafe_hold_preserves_either_state);
 	RUN_TEST(test_input_emits_events_only_after_debounced_edges);
+	RUN_TEST(test_rfid_emits_once_per_presentation_and_on_removal);
+	RUN_TEST(test_rfid_ignores_invalid_uid_lengths);
+	RUN_TEST(test_rfid_attach_validates_driver_and_entity);
 	return UNITY_END();
 }

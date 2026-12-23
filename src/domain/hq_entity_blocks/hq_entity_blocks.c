@@ -6,7 +6,8 @@
 typedef enum hq_block_kind {
 	HQ_BLOCK_EMPTY = 0,
 	HQ_BLOCK_INPUT,
-	HQ_BLOCK_OUTPUT
+	HQ_BLOCK_OUTPUT,
+	HQ_BLOCK_RFID
 } hq_block_kind_t;
 
 typedef struct hq_block_attachment {
@@ -16,8 +17,14 @@ typedef struct hq_block_attachment {
 	union {
 		hq_level_input_t *level_input;
 		hq_output_t *output;
+		struct {
+			const hq_rfid_driver_t *driver;
+			void *ctx;
+		} rfid;
 	} io;
 	uint32_t now_ms;
+	char rfid_uid[HQ_RFID_UID_HEX_CAPACITY];
+	bool rfid_present;
 } hq_block_attachment_t;
 
 typedef enum hq_block_failsafe {
@@ -137,6 +144,80 @@ static const hq_entity_value_t *find_value(const hq_entity_value_t *values,
 		}
 	}
 	return NULL;
+}
+
+static hq_entity_status_t
+rfid_command(hq_entity_t *dev, const hq_entity_desc_t *entity,
+	     const hq_entity_command_desc_t *command,
+	     const hq_entity_value_t *params, size_t count,
+	     hq_entity_command_result_t *result, void *user)
+{
+	(void)dev;
+	(void)entity;
+	(void)command;
+	(void)params;
+	(void)count;
+	(void)result;
+	(void)user;
+	return HQ_ENTITY_ERR_UNKNOWN_COMMAND;
+}
+
+static void rfid_format_uid(char *hex, const uint8_t *uid, size_t len)
+{
+	static const char digits[] = "0123456789abcdef";
+	size_t index;
+
+	for (index = 0; index < len; index++) {
+		hex[index * 2u] = digits[uid[index] >> 4];
+		hex[index * 2u + 1u] = digits[uid[index] & 0x0fu];
+	}
+	hex[len * 2u] = '\0';
+}
+
+static void rfid_poll_attachment(hq_block_attachment_t *attachment)
+{
+	uint8_t uid[HQ_RFID_UID_MAX_LEN];
+	size_t len = sizeof(uid);
+	bool present = attachment->io.rfid.driver->poll(attachment->io.rfid.ctx,
+							uid, &len);
+
+	if (present && (len == 0u || len > sizeof(uid))) {
+		return;
+	}
+	if (present == attachment->rfid_present) {
+		return;
+	}
+	if (present) {
+		hq_entity_value_t data = {
+			.id = "uid",
+			.type = HQ_ENTITY_VALUE_STRING,
+			.as.string = attachment->rfid_uid,
+		};
+
+		rfid_format_uid(attachment->rfid_uid, uid, len);
+		if (hq_entity_set_string(
+			    attachment->dev, attachment->entity->id, "uid",
+			    attachment->rfid_uid) != HQ_ENTITY_OK ||
+		    hq_entity_set_bool(attachment->dev, attachment->entity->id,
+				       "present", true) != HQ_ENTITY_OK) {
+			return;
+		}
+		attachment->rfid_present = true;
+		(void)hq_entity_emit(attachment->dev, attachment->entity->id,
+				     "tag_detected", &data, 1u);
+	} else {
+		if (hq_entity_set_bool(attachment->dev, attachment->entity->id,
+				       "present", false) != HQ_ENTITY_OK ||
+		    hq_entity_set_string(attachment->dev,
+					 attachment->entity->id, "uid",
+					 "") != HQ_ENTITY_OK) {
+			return;
+		}
+		attachment->rfid_present = false;
+		attachment->rfid_uid[0] = '\0';
+		(void)hq_entity_emit(attachment->dev, attachment->entity->id,
+				     "tag_removed", NULL, 0u);
+	}
 }
 
 static hq_entity_status_t
@@ -462,6 +543,51 @@ hq_entity_status_t hq_block_output_attach(hq_entity_t *dev,
 	return status;
 }
 
+hq_entity_status_t hq_block_rfid_attach(hq_entity_t *dev, const char *entity_id,
+					const hq_rfid_driver_t *drv, void *ctx)
+{
+	const hq_entity_desc_t *entity;
+	hq_block_attachment_t *attachment;
+	hq_entity_status_t status;
+
+	if (drv == NULL || drv->poll == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = find_entity(dev, entity_id, &entity);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	status = acquire_attachment(dev, entity, HQ_BLOCK_RFID, &attachment);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	attachment->io.rfid.driver = drv;
+	attachment->io.rfid.ctx = ctx;
+	attachment->rfid_present = false;
+	if (!handler_slot_available(dev, entity, attachment)) {
+		memset(attachment, 0, sizeof(*attachment));
+		return HQ_ENTITY_ERR_REJECTED;
+	}
+	/* The command slot tracks attachment ownership even though RFID has no
+	 * commands. */
+	status = hq_entity_register_handler(dev, entity_id, rfid_command,
+					    attachment);
+	if (status == HQ_ENTITY_OK) {
+		status = hq_entity_set_bool(dev, entity_id, "present", false);
+	}
+	if (status == HQ_ENTITY_OK) {
+		status = hq_entity_set_string(dev, entity_id, "uid", "");
+	}
+	if (status == HQ_ENTITY_OK) {
+		attachment->rfid_uid[0] = '\0';
+	}
+	if (status != HQ_ENTITY_OK) {
+		(void)hq_entity_register_handler(dev, entity_id, NULL, NULL);
+		memset(attachment, 0, sizeof(*attachment));
+	}
+	return status;
+}
+
 static bool attachment_is_current(const hq_block_attachment_t *attachment)
 {
 	const hq_entity_handler_slot_t *slot =
@@ -480,6 +606,9 @@ static bool attachment_is_current(const hq_block_attachment_t *attachment)
 		       slot->on_param_changed_user == attachment &&
 		       slot->on_failsafe == output_failsafe &&
 		       slot->on_failsafe_user == attachment;
+	}
+	if (attachment->kind == HQ_BLOCK_RFID) {
+		return slot->fn == rfid_command && slot->user == attachment;
 	}
 	return false;
 }
@@ -519,6 +648,8 @@ void hq_blocks_poll(hq_entity_t *dev, uint32_t now_ms)
 		} else if (attachment->kind == HQ_BLOCK_OUTPUT) {
 			hq_output_poll(attachment->io.output, now_ms);
 			(void)output_sync_state(attachment);
+		} else if (attachment->kind == HQ_BLOCK_RFID) {
+			rfid_poll_attachment(attachment);
 		}
 	}
 }

@@ -510,11 +510,12 @@ for its dedicated hardware.
 What the product never does: edit a file under `hq_platform/`, copy code from
 `examples/`, define a topic.
 
-The RFID reader is the one POC function without a platform block: the RC522
-(Iduino ME138 module) is an SPI device and the HAL has no SPI. In the POC the
-driver is a product component that calls the ESP-IDF SPI master directly and
-has a host mock; the `rfid_reader` entity type itself is a platform contract. A HAL bus interface is a later platform package,
-decided when a second product needs it.
+The RC522 (Iduino ME138 module) is an SPI device and the HAL has no SPI. The
+platform provides an `rfid_reader` block over an injected polling driver; the
+product component implements that driver with the ESP-IDF SPI master directly
+and supplies a host fake. The platform contains no chip-specific RFID driver.
+A HAL bus interface is a later platform package, decided when a second product
+needs it.
 
 ### 9.3 What the submodule model needs from the platform
 

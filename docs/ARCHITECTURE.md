@@ -55,11 +55,11 @@ needs one must provide it outside the platform. (`hq_app_state` has its own
 
 The domain layer is populated by `hq_liveness` (heartbeat watchdog, manual mode,
 timeout policy), `hq_entity` (contract-generated entity descriptors and typed,
-allocation-free state access), `hq_entity_blocks` (input events, output commands
-and fail-safe behavior over the I/O interfaces) and `hq_puzzle` (escape-room
-puzzle API: C vtable, state machine, static puzzle list and startup
-configuration loading). A domain component may use only the core and io
-interfaces; channels, storage, clock and transport are injected by the profile.
+allocation-free state access), `hq_entity_blocks` (input events, output commands,
+fail-safe behavior and RFID presentation events over injected I/O drivers) and
+`hq_puzzle` (escape-room puzzle API: C vtable, state machine, static puzzle list
+and startup configuration loading). A domain component may use only the core and
+io interfaces; channels, storage, clock and transport are injected by the profile.
 
 The fieldbus layer is populated by `hq_can` (the CAN service: controller
 ownership, dispatch to consumers by identifier and mask, serialised transmit,

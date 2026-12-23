@@ -1,14 +1,15 @@
 menu "Entity function blocks"
 
 config HQ_ENTITY_BLOCKS
-  bool "Entity input and output blocks"
+  bool "Entity input, output and RFID blocks"
   default n
   depends on HQ_ENTITY
   depends on HQ_INPUT
   depends on HQ_OUTPUT
   help
-    Build allocation-free adapters between entity descriptors and the debounced
-    input and output services. The blocks synchronize entity state, emit input
-    events, dispatch output commands and apply output fail-safe parameters.
+    Build allocation-free adapters between entity descriptors and injected I/O
+    drivers. The blocks synchronize entity state, emit input and RFID events,
+    dispatch output commands and apply output fail-safe parameters. RFID chip
+    drivers are supplied by the product, not by this component.
 
 endmenu
