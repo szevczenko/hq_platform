@@ -1,12 +1,13 @@
-menu "Entity descriptors"
+menu "Entity runtime and descriptors"
 
 config HQ_ENTITY
-  bool "Entity descriptor types"
+  bool "Entity runtime and descriptor types"
   default n
   help
-    Build the header-only hq_entity component. Its descriptor types describe
-    entity instances, state fields, events, commands and configuration
-    parameters in tables generated from device contracts. The component has
-    no dependencies and adds no code until a consumer uses the descriptors.
+    Build the hq_entity component. Its descriptor types describe entity
+    instances, state fields, events, commands and configuration parameters in
+    tables generated from device contracts. The runtime provides allocation-free
+    typed state access using caller-supplied storage. The component has no
+    dependencies.
 
 endmenu

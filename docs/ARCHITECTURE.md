@@ -50,11 +50,11 @@ needs one must provide it outside the platform. (`hq_app_state` has its own
 "safe-off" state; that is a lifecycle state, not a safety claim.)
 
 The domain layer is populated by `hq_liveness` (heartbeat watchdog, manual mode,
-timeout policy), `hq_entity` (header-only descriptor types for contract-generated
-entity tables) and `hq_puzzle` (escape-room puzzle API: C vtable, state machine,
-static puzzle list and startup configuration loading). A domain component may
-use only the core and io interfaces; channels, storage, clock and transport are
-injected by the profile.
+timeout policy), `hq_entity` (contract-generated entity descriptors and typed,
+allocation-free state access) and `hq_puzzle` (escape-room puzzle API: C vtable,
+state machine, static puzzle list and startup configuration loading). A domain
+component may use only the core and io interfaces; channels, storage, clock and
+transport are injected by the profile.
 
 The fieldbus layer is populated by `hq_can` (the CAN service: controller
 ownership, dispatch to consumers by identifier and mask, serialised transmit,
@@ -174,9 +174,9 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
 | `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
 | `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
@@ -191,12 +191,11 @@ component and none of its integration-specific headers are built.
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
 `hq_app_services`, `hq_hal` and `hq_input`. The domain components are opt-in and
-default to `n`. `hq_liveness` and `hq_puzzle` are pure logic (no I/O or
-connectivity), while `hq_entity` currently provides descriptor types only. Only
-`posix` and `posix_core_only` enable the former two explicitly; no shipped
-profile enables `hq_entity` yet. They keep the domain unit tests
-(`ctest -L domain`) in the gate, which runs `ctest -L unit` on
-`posix_core_only`. The profile table lists the components each profile enables. `hq_cmd` remains optional: the core-only profile ships
+default to `n`. `hq_liveness`, `hq_entity` and `hq_puzzle` are pure logic (no
+I/O or connectivity). `posix` enables all three and `posix_core_only` enables
+`hq_liveness` and `hq_puzzle`, keeping the domain unit tests (`ctest -L domain`)
+in the gate; the latter profile runs `ctest -L unit`. The profile table lists
+the components each profile enables. `hq_cmd` remains optional: the core-only profile ships
 it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,
 and the ESP profiles enable it because the root ESP-IDF project builds the
 CLI demo.

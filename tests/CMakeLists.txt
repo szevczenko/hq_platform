@@ -24,6 +24,25 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building hq_liveness domain test application (hq_liveness_tests)")
   endif()
 
+  # ---- hq_entity domain logic tests ----
+  if(CONFIG_HQ_ENTITY)
+    add_executable(hq_entity_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity/hq_entity_test.c
+    )
+
+    target_compile_options(hq_entity_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_entity_tests
+      hq_entity
+      unity
+    )
+
+    add_test(NAME hq_entity_tests COMMAND hq_entity_tests)
+    set_tests_properties(hq_entity_tests PROPERTIES LABELS "unit;domain;entity")
+
+    message(STATUS "Tests: Building hq_entity domain test application (hq_entity_tests)")
+  endif()
+
   # ---- hq_puzzle domain logic tests ----
   # The component is pure logic as well: the tests drive the vtable with a
   # recording ops table, the persistent configuration with an in-memory store

@@ -101,7 +101,7 @@ def values(tree: "kconfiglib.Kconfig", names: Iterable[str]) -> dict:
 
 
 def test_entity_component_is_documented_and_opt_in(config):
-    """The descriptor-only entity component does not change existing profiles."""
+    """The entity runtime remains opt-in in the default configuration."""
 
     symbol = config.syms["HQ_ENTITY"]
     assert is_prompted(symbol), "HQ_ENTITY"
