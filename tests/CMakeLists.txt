@@ -343,13 +343,17 @@ if(NOT ESP_PLATFORM)
 
   # ---- ESP OSAL timer backend lifetime test ----
   # Compiles the real ESP-IDF timer backend (src/core/hq_osal/esp/osal_timer_impl.c)
-  # on the host against a FreeRTOS timer test double whose xTimerDelete() only
-  # queues deletion: a callback the service task still runs after
-  # osal_timer_delete() must find the metadata alive with the callback cleared.
+  # and the shared metadata lifetime protocol it sits on
+  # (src/core/hq_osal/common/osal_timer_meta.c) on the host against a FreeRTOS
+  # timer test double whose xTimerDelete() only queues deletion: a callback the
+  # service task still runs after osal_timer_delete() must not dispatch, and a
+  # slot the pool handed to a new timer must never be dispatched through a
+  # stale handle of the deleted timer.
   add_executable(osal_timer_esp_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/osal_timer_esp_test.c
     ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/freertos_timer_mock.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp/osal_timer_impl.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common/osal_timer_meta.c
   )
 
   target_include_directories(osal_timer_esp_tests
@@ -357,6 +361,7 @@ if(NOT ESP_PLATFORM)
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common
     PRIVATE ${HQ_CONFIG_DIR}
   )
 
@@ -370,6 +375,38 @@ if(NOT ESP_PLATFORM)
   set_tests_properties(osal_timer_esp_tests PROPERTIES LABELS "unit;osal")
 
   message(STATUS "Tests: Building ESP OSAL timer backend lifetime test (osal_timer_esp_tests)")
+
+  # ---- OSAL timer metadata lifetime test (delete versus expiry) ----
+  # Drives the metadata admission/retirement protocol on its own, with the
+  # timer service task of the ESP backend stood in for by test threads: one
+  # thread pauses callback admission, another deletes the timer while it is
+  # paused, and the admission is then let resume. Covers the interleaving the
+  # ESP backend cannot be preempted into on the host, plus the slot states a
+  # delete walks through (retired but not acknowledged, acknowledged with a
+  # callback still running, reused by the next timer).
+  add_executable(osal_timer_meta_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/osal/meta/osal_timer_meta_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common/osal_timer_meta.c
+  )
+
+  target_include_directories(osal_timer_meta_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_compile_options(osal_timer_meta_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+  target_link_libraries(osal_timer_meta_tests
+    unity
+    pthread
+  )
+
+  add_test(NAME osal_timer_meta_tests COMMAND osal_timer_meta_tests)
+  set_tests_properties(osal_timer_meta_tests PROPERTIES LABELS "unit;osal" TIMEOUT 60)
+
+  message(STATUS "Tests: Building OSAL timer metadata lifetime test (osal_timer_meta_tests)")
 
   # ---- HTTP OTA transport tests ----
   # Built only when the optional hq_ota_http component is enabled (it requires

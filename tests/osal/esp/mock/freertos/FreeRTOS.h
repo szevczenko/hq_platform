@@ -19,6 +19,10 @@ typedef uint8_t StackType_t;
 #define portMAX_DELAY 0xFFFFFFFFu
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 
+/* The timer service task can run a pended function, as ESP-IDF configures it
+ * whenever CONFIG_FREERTOS_USE_TIMERS is on. */
+#define INCLUDE_xTimerPendFunctionCall 1
+
 /* The single-threaded host test uses a plain integer as the spinlock; the
  * lock ordering itself is the same as on ESP-IDF. */
 typedef int portMUX_TYPE;

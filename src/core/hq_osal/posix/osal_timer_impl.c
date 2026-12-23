@@ -12,6 +12,24 @@
 #include "osal_assert.h"
 #include "osal_macro.h"
 
+/*
+ * The POSIX backend keeps the callback metadata in the timer itself and joins
+ * the timer thread in osal_timer_delete(), so it does not use the shared
+ * metadata protocol of common/osal_timer_meta.c. Its lock hooks still have to
+ * exist: that module is part of the POSIX library as well.
+ */
+static pthread_mutex_t s_meta_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void osal_timer_meta_lock(void)
+{
+	(void)pthread_mutex_lock(&s_meta_lock);
+}
+
+void osal_timer_meta_unlock(void)
+{
+	(void)pthread_mutex_unlock(&s_meta_lock);
+}
+
 static void osal_timespec_add_ms(struct timespec *ts, uint32_t ms)
 {
 	ts->tv_sec += (time_t)(ms / 1000U);
@@ -99,6 +117,7 @@ static void *osal_timer_thread(void *arg)
 	}
 
 	pthread_mutex_unlock(&timer->mutex);
+
 	return NULL;
 }
 
@@ -267,6 +286,14 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 
 	(void)timeout_ms;
 	OSAL_CHECK_POINTER(timer);
+
+	if (pthread_equal(pthread_self(), timer->thread) != 0) {
+		/* The timer's own callback is running: the deletion cannot be
+		 * completed before it returns, so the call cannot report it
+		 * completed. Nothing is committed - the timer stays alive and
+		 * usable; delete it from another task instead. */
+		return OSAL_TIMER_ERR_INTERNAL;
+	}
 
 	if (pthread_mutex_lock(&timer->mutex) != 0) {
 		return OSAL_ERROR;
