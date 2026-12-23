@@ -410,3 +410,35 @@ hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
 	(void)user_data;
 	return HQ_INTEGRATION_ERR_UNSUPPORTED;
 }
+
+/* Events, child events and the game-controller heartbeat belong to the hq/v1
+ * Node-RED integration; ThingsBoard has no channel for them. */
+hq_integration_result_t hq_integration_publish_event(const char *entity,
+						     const char *name,
+						     const char *data_json)
+{
+	(void)entity;
+	(void)name;
+	(void)data_json;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
+
+hq_integration_result_t
+hq_integration_publish_child_event(const char *device_id, const char *entity,
+				   const char *name, const char *data_json)
+{
+	(void)device_id;
+	(void)entity;
+	(void)name;
+	(void)data_json;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
+
+hq_integration_result_t
+hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+				       void *user_data)
+{
+	(void)handler;
+	(void)user_data;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}

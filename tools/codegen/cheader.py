@@ -21,6 +21,7 @@ unit.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Sequence
 
@@ -278,6 +279,23 @@ def integration_entities(device: DeviceContract) -> list[dict[str, str]]:
     return rows
 
 
+def meta_entities(device: DeviceContract) -> list[dict[str, str]]:
+    """Entity instances of the ``entities`` array of the ``meta`` payload."""
+
+    return [
+        {"id": entity.id, "type": entity.type, "name": entity.name}
+        for entity in device.entities
+    ]
+
+
+def meta_entities_json(device: DeviceContract) -> str:
+    """JSON array of the ``entities`` member of the ``meta`` payload."""
+
+    return json.dumps(
+        meta_entities(device), separators=(",", ":"), ensure_ascii=False
+    )
+
+
 def _render_integration_entities(device: DeviceContract, prefix: str) -> list[str]:
     # A contract the entity table cannot express must not break a build that
     # does not use the table: the problem surfaces as #error only when the
@@ -465,6 +483,10 @@ def _render_metadata(device: DeviceContract, prefix: str) -> list[str]:
     events = [(entity, name) for entity in device.entities for name in entity.events]
 
     out = ["/* ---- metadata skeleton ---- */"]
+    out.append(
+        f"#define {prefix}_META_ENTITIES_JSON "
+        f"{_c_string(meta_entities_json(device))}"
+    )
     out.append(f"typedef struct {lower}_entity_meta {{")
     out.append("\tconst char *id;")
     out.append("\tconst char *name;")

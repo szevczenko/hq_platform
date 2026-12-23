@@ -15,8 +15,10 @@ Every test writes into ``tmp_path``; nothing is generated into the repository.
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -381,6 +383,23 @@ def test_generate_writes_headers_with_the_contract_identifiers(tmp_path):
         in topics_text
     )
     assert "HQ_MQTT_TOPIC_COUNT 15u" in topics_text
+
+
+def test_generated_meta_entities_json_parses(tmp_path):
+    """The meta entities macro is a C string holding a valid JSON array."""
+
+    out_dir = tmp_path / "gen"
+    assert generate.main([str(DEVICES_DIR / "rgb_lamp.yaml"), "--out", str(out_dir)]) == 0
+    text = (out_dir / "hq_contract_rgb_lamp.h").read_text(encoding="utf-8")
+    match = re.search(
+        r'^#define HQ_CONTRACT_RGB_LAMP_META_ENTITIES_JSON (".*")$',
+        text,
+        re.MULTILINE,
+    )
+    assert match, "the generated header carries the meta entities JSON macro"
+
+    entities = json.loads(ast.literal_eval(match.group(1)))
+    assert entities == [{"id": "light", "type": "rgb_light", "name": "Light"}]
 
 
 def _reverse_keys(value):

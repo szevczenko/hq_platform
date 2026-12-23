@@ -27,8 +27,11 @@
  *                                 initial desired-state sync.
  *   - hq_integration_publish_state(): publish the complete current state
  *                                 document of the device.
+ *   - hq_integration_publish_event(): publish a discrete event of an entity.
  *   - hq_integration_on_command(): register the callback that receives
  *                                 commands from the integration.
+ *   - hq_integration_on_controller_heartbeat(): register the callback that
+ *                                 receives the game-controller heartbeat.
  *   - hq_integration_status():    query connection/readiness and counters.
  *   - hq_integration_deinit():    stop the integration and release its
  *                                 resources (symmetry for init; test and
@@ -291,6 +294,40 @@ typedef struct hq_integration_config {
 	const char *site_id;
 
 	/**
+	 * Room namespace of the game-controller heartbeat topic
+	 * (`hq/v1/<site_id>/<room_id>/gm/heartbeat`). Optional; the Node-RED
+	 * integration reads the controller heartbeat from its own room
+	 * subtree. Ignored by integrations without the heartbeat.
+	 */
+	const char *room_id;
+
+	/**
+	 * Device contract identifier (`device_type` of the `meta` payload).
+	 * Optional: the device contract the firmware was built from, for
+	 * example `er_multi_io`. Used by integrations that publish `meta`.
+	 */
+	const char *device_type;
+
+	/**
+	 * Revision of the device contract (`contract_rev` of the `meta`
+	 * payload), the 8 hex digits of `HQ_CONTRACT_<ID>_REV`. Optional.
+	 */
+	const char *contract_rev;
+
+	/**
+	 * Firmware version (`fw_version` of the `meta` payload). Optional.
+	 */
+	const char *fw_version;
+
+	/**
+	 * JSON array of the entity instances of the `meta` payload
+	 * (`[{"id":...,"type":...,"name":...}]`, the value of
+	 * `HQ_CONTRACT_<ID>_META_ENTITIES_JSON`). Optional; NULL describes the
+	 * same entity set as NULL `entities`.
+	 */
+	const char *meta_entities_json;
+
+	/**
 	 * MQTT keep-alive in seconds. Optional; 0 selects the integration
 	 * default (60 s), which is what every shipped adapter uses.
 	 */
@@ -484,6 +521,16 @@ typedef struct hq_integration_child {
 	const char *name;
 	const hq_integration_entity_t *entities;
 	size_t entity_count;
+	/** Device contract identifier (`device_type` of the child's `meta`).
+	 *  Optional. */
+	const char *device_type;
+	/** Contract revision (`contract_rev` of the child's `meta`). Optional. */
+	const char *contract_rev;
+	/** Firmware version (`fw_version` of the child's `meta`). Optional. */
+	const char *fw_version;
+	/** JSON array of the child's entity instances for the `meta` payload
+	 *  (see hq_integration_config_t::meta_entities_json). Optional. */
+	const char *meta_entities_json;
 } hq_integration_child_t;
 
 /**
@@ -655,6 +702,62 @@ hq_integration_result_t
 hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
 
 /**
+ * @brief Publish a discrete event of one entity.
+ *
+ * @p entity names the entity instance, @p name the event identifier from the
+ * entity contract, and @p data_json the optional JSON object of the event
+ * data (NULL or "" publishes no data). Events are never retained.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for a NULL/empty argument or
+ *         a malformed data document,
+ *         #HQ_INTEGRATION_ERR_NOT_CONNECTED while the transport is down,
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the selected integration has
+ *         no event channel,
+ *         #HQ_INTEGRATION_ERR_TRANSPORT when the publication failed.
+ */
+hq_integration_result_t hq_integration_publish_event(const char *entity,
+						     const char *name,
+						     const char *data_json);
+
+/**
+ * @brief Callback registered with hq_integration_on_controller_heartbeat().
+ *
+ * Runs in the integration/transport context: must not block and must not call
+ * back into this API.
+ *
+ * @param[in] ts_ms     Controller timestamp in milliseconds since the Unix
+ *                      epoch (`ts` of the heartbeat payload).
+ * @param[in] seq       Heartbeat sequence number (`seq` of the payload).
+ * @param[in] user_data Pointer supplied to
+ *                      hq_integration_on_controller_heartbeat().
+ */
+typedef void (*hq_integration_heartbeat_fn_t)(uint64_t ts_ms, uint32_t seq,
+					      void *user_data);
+
+/**
+ * @brief Register (or remove) the game-controller heartbeat handler.
+ *
+ * Only one handler exists at a time; a second call replaces the previous one.
+ * Passing a NULL @p handler removes it. The Node-RED integration subscribes
+ * to `hq/v1/<site_id>/<room_id>/gm/heartbeat` and delivers every heartbeat;
+ * integrations without the topic contract return
+ * #HQ_INTEGRATION_ERR_UNSUPPORTED.
+ *
+ * @param[in] handler   Heartbeat handler, or NULL to unregister.
+ * @param[in] user_data Opaque pointer passed back to @p handler.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the selected integration does
+ *         not consume the controller heartbeat.
+ */
+hq_integration_result_t
+hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+				       void *user_data);
+
+/**
  * @brief Add a child device behind the gateway.
  *
  * The child is announced (discovery) when the session is up and again on every
@@ -700,6 +803,16 @@ hq_integration_set_child_online(const char *device_id, bool online);
 hq_integration_result_t
 hq_integration_publish_child_state(const char *device_id,
 				   const char *state_json);
+
+/**
+ * @brief Publish a discrete event of one entity of a child device.
+ *
+ * Same contract as hq_integration_publish_event(), addressed to the child
+ * @p device_id (see hq_integration_add_child()).
+ */
+hq_integration_result_t
+hq_integration_publish_child_event(const char *device_id, const char *entity,
+				   const char *name, const char *data_json);
 
 /**
  * @brief Register the command handler of the children, or NULL to unregister.

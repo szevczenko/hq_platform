@@ -1889,6 +1889,30 @@ static void test_child_registration_is_validated_and_bounded(void)
 }
 
 
+static void record_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
+{
+	(void)ts_ms;
+	(void)seq;
+	(void)user_data;
+}
+
+static void test_events_and_controller_heartbeat_are_unsupported(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_publish_event("light", "state_changed",
+							   "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_publish_child_event("node_a", "lock", "unlocked",
+						   "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_on_controller_heartbeat(record_heartbeat, NULL));
+}
+
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1916,6 +1940,7 @@ int main(void)
 	RUN_TEST(test_child_commands_are_routed_by_device);
 	RUN_TEST(test_children_are_announced_again_after_a_reconnect);
 	RUN_TEST(test_child_registration_is_validated_and_bounded);
+	RUN_TEST(test_events_and_controller_heartbeat_are_unsupported);
 	RUN_TEST(test_invalid_entity_descriptors_are_rejected);
 	RUN_TEST(test_set_color_command_is_delivered_with_the_colour);
 	RUN_TEST(test_discovery_documents_fit_the_transport_limit);
