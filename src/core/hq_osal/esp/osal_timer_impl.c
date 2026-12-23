@@ -345,6 +345,24 @@ osal_status_t osal_timer_stop(osal_timer_id_t timer_id, uint32_t timeout_ms)
 	return OSAL_SUCCESS;
 }
 
+bool osal_timer_delete_can_complete(osal_timer_id_t timer_id)
+{
+	if (timer_id == NULL) {
+		return false;
+	}
+
+#if !INCLUDE_xTimerPendFunctionCall
+	/* Without a way to run code in the timer service task the deletion can
+	 * never be acknowledged. */
+	return false;
+#else
+	/* A deletion completed in this call needs the timer service task to
+	 * run and the caller not to be the service task itself: it is the
+	 * callback context of a timer, or the scheduler has not started. */
+	return osal_timer_scheduler_running() && !osal_timer_on_service_task();
+#endif
+}
+
 osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 {
 	TimerHandle_t handle = (TimerHandle_t)timer_id;
@@ -363,14 +381,11 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 	return OSAL_TIMER_ERR_INTERNAL;
 #endif
 
-	if (!osal_timer_scheduler_running() || osal_timer_on_service_task()) {
-		/* A deletion completed in this call needs the timer service task
-		 * to run, which this context cannot let happen: it is the
-		 * service task itself, or the scheduler has not started.
-		 * Nothing is queued, the timer stays alive and usable; delete
-		 * it from a task context with the scheduler running instead.
-		 * This is also what keeps the queued delete command from
-		 * outliving a caller's static-stack buffer. */
+	if (!osal_timer_delete_can_complete(timer_id)) {
+		/* Nothing is queued, the timer stays alive and usable; delete it
+		 * from a task context with the scheduler running instead. This
+		 * is also what keeps the queued delete command from outliving a
+		 * caller's static-stack buffer. */
 		return OSAL_TIMER_ERR_INTERNAL;
 	}
 

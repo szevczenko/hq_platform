@@ -56,6 +56,7 @@
 #include "mqtt_app_mock.h"
 #include "mqtt_config.h"
 #include "osal_task.h"
+#include "osal_timer.h"
 
 #include "unity.h"
 
@@ -1628,6 +1629,10 @@ void nodered_integration_note_controller_heartbeat(uint64_t ts_ms);
 hq_integration_result_t nodered_integration_publish_health(void);
 void nodered_integration_set_free_heap_source(bool (*source)(uint32_t *bytes));
 void nodered_integration_set_health_period_s(uint32_t period_s);
+void nodered_integration_set_health_timer_start_source(
+	osal_status_t (*source)(osal_timer_id_t, uint32_t));
+void nodered_integration_set_health_timer_delete_source(
+	osal_status_t (*source)(osal_timer_id_t, uint32_t));
 
 /* Period of the health document the configuration asks for: 30 s unless the
  * profile that builds the suite configured another one. */
@@ -2711,6 +2716,52 @@ static void use_free_heap(bool available, uint32_t bytes)
 	nodered_integration_set_free_heap_source(fake_free_heap_bytes);
 }
 
+/* Fault injection of the health timer calls. The host timer start always
+ * succeeds and its delete only fails from the timer's own callback, so a
+ * failing start or a failing delete while the fault is armed is injected
+ * through the component's test-only sources. */
+static volatile int s_timer_start_calls;
+static volatile bool s_timer_start_fault;
+static volatile int s_timer_delete_calls;
+static volatile int s_timer_delete_failures_left;
+static volatile bool s_timer_delete_fault;
+static volatile bool s_callback_deinit_armed;
+static volatile bool s_callback_deinit_called;
+
+static osal_status_t fake_timer_start(osal_timer_id_t timer_id,
+				      uint32_t timeout_ms)
+{
+	s_timer_start_calls++;
+	if (s_timer_start_fault) {
+		return OSAL_TIMER_ERR_INTERNAL;
+	}
+	return osal_timer_start(timer_id, timeout_ms);
+}
+
+static osal_status_t fake_timer_delete(osal_timer_id_t timer_id,
+				       uint32_t timeout_ms)
+{
+	s_timer_delete_calls++;
+	if (s_timer_delete_fault) {
+		return OSAL_TIMER_ERR_INTERNAL;
+	}
+	if (s_timer_delete_failures_left > 0) {
+		s_timer_delete_failures_left--;
+		return OSAL_TIMER_ERR_INTERNAL;
+	}
+	return osal_timer_delete(timer_id, timeout_ms);
+}
+
+static bool deinit_from_callback_free_heap(uint32_t *out_bytes)
+{
+	if (s_callback_deinit_armed && !s_callback_deinit_called) {
+
+		hq_integration_deinit();
+	}
+	*out_bytes = 4096u;
+	return true;
+}
+
 static void test_health_payload_reports_uptime_and_reconnects(void)
 {
 	cJSON *document;
@@ -3008,6 +3059,151 @@ test_health_snapshot_beside_a_heartbeat_in_flight_stays_one_point_in_time(void)
 	s_heartbeat_park_armed = false;
 }
 
+static void test_deinit_retries_a_failed_health_timer_delete_until_it_clears(
+	void)
+{
+	osal_task_id_t deinit_task;
+	cJSON *document;
+	uint32_t waited_ms;
+
+	nodered_integration_set_health_period_s(10u);
+	use_free_heap(false, 0u);
+	use_uptime(2000u);
+	s_timer_delete_calls = 0;
+	s_timer_delete_fault = true;
+	nodered_integration_set_health_timer_delete_source(fake_timer_delete);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&deinit_task, "health_deinit_fail",
+				 deinit_from_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+
+	/* The delete keeps failing: deinit must wait and must not tear the
+	 * session down (no availability change, no transport release). */
+	for (waited_ms = 0; s_timer_delete_calls < 2 && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_GREATER_OR_EQUAL_INT(2, s_timer_delete_calls);
+	TEST_ASSERT_EQUAL_INT(0, mock_deinit_count);
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(NODERED_AVAILABILITY_TOPIC));
+
+	/* Once the fault clears the same delete completes and so does the
+	 * teardown. */
+	s_timer_delete_fault = false;
+	for (waited_ms = 0; mock_deinit_count < 1 && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_EQUAL_INT(1, mock_deinit_count);
+	TEST_ASSERT_EQUAL_INT(1,
+			      count_publishes_on(NODERED_AVAILABILITY_TOPIC));
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(deinit_task));
+
+	/* The next session starts clean. */
+	nodered_integration_set_health_period_s(10u);
+	use_free_heap(true, 123456u);
+	use_uptime(6000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+	document = published_document(NODERED_HEALTH_TOPIC);
+	assert_number_member(document, "uptime_ms", 6000);
+	assert_number_member(document, "free_heap_bytes", 123456);
+	cJSON_Delete(document);
+}
+
+static void
+test_start_failure_followed_by_a_delete_failure_keeps_the_timer_for_deinit(
+	void)
+{
+	cJSON *document = NULL;
+	uint32_t waited_ms = 0;
+	int index = -1;
+
+	nodered_integration_set_health_period_s(10u);
+	use_free_heap(false, 0u);
+	use_uptime(2000u);
+	s_timer_start_calls = 0;
+	s_timer_delete_calls = 0;
+	s_timer_start_fault = true;
+	s_timer_delete_failures_left = 1;
+	nodered_integration_set_health_timer_start_source(fake_timer_start);
+	nodered_integration_set_health_timer_delete_source(fake_timer_delete);
+
+	/* The timer is allocated and started, start fails and the cleanup
+	 * delete fails too: the handle and the allocated flag are kept. */
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(1, s_timer_start_calls);
+	TEST_ASSERT_EQUAL_INT(1, s_timer_delete_calls);
+
+	/* A later deinit finishes the orphan instead of leaking it. */
+	mock_publish_count = 0;
+	hq_integration_deinit();
+	TEST_ASSERT_EQUAL_INT(2, s_timer_delete_calls);
+	TEST_ASSERT_EQUAL_INT(1, mock_deinit_count);
+
+	/* The next init still creates its own timer, and its deinit deletes it. */
+	s_timer_start_fault = false;
+	nodered_integration_set_health_period_s(1u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(2, s_timer_start_calls);
+	mock_publish_count = 0;
+	while (document == NULL && waited_ms < 5000u) {
+		index = find_publish(NODERED_HEALTH_TOPIC, 0);
+		if (index >= 0) {
+			document = cJSON_Parse(mock_publishes[index].message);
+		}
+		if (document == NULL) {
+			(void)osal_task_delay_ms(25u);
+			waited_ms += 25u;
+		}
+	}
+	TEST_ASSERT_NOT_NULL_MESSAGE(document,
+				     "the next session's health timer never fired");
+	cJSON_Delete(document);
+
+	hq_integration_deinit();
+	TEST_ASSERT_EQUAL_INT(3, s_timer_delete_calls);
+	TEST_ASSERT_EQUAL_INT(2, mock_deinit_count);
+}
+
+static void
+test_deinit_from_the_health_callback_is_refused_and_keeps_the_session(void)
+{
+	uint32_t waited_ms;
+
+	nodered_integration_set_health_period_s(1u);
+	s_callback_deinit_armed = true;
+	s_callback_deinit_called = false;
+	nodered_integration_set_free_heap_source(deinit_from_callback_free_heap);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	for (waited_ms = 0; !s_callback_deinit_called && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_callback_deinit_called,
+				 "the health callback never ran");
+
+	/* The refused delete kept the timer and tore nothing down. */
+	TEST_ASSERT_EQUAL_INT(0, mock_deinit_count);
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(NODERED_AVAILABILITY_TOPIC));
+	TEST_ASSERT_TRUE(status_snapshot().initialized);
+
+	/* From a task context the same timer is deleted and the session ends. */
+	s_callback_deinit_armed = false;
+	nodered_integration_set_free_heap_source(NULL);
+	hq_integration_deinit();
+	TEST_ASSERT_EQUAL_INT(1, mock_deinit_count);
+}
+
 /* ------------------------------------------------------------------------- */
 /* calls of the following work packages                                      */
 /* ------------------------------------------------------------------------- */
@@ -3082,6 +3278,15 @@ void setUp(void)
 	s_heap_park_armed = false;
 	s_heap_parked = false;
 	s_heap_release = false;
+	s_timer_start_calls = 0;
+	s_timer_start_fault = false;
+	s_timer_delete_calls = 0;
+	s_timer_delete_failures_left = 0;
+	s_timer_delete_fault = false;
+	s_callback_deinit_armed = false;
+	s_callback_deinit_called = false;
+	nodered_integration_set_health_timer_start_source(NULL);
+	nodered_integration_set_health_timer_delete_source(NULL);
 }
 
 void tearDown(void)
@@ -3302,6 +3507,12 @@ int main(int argc, char **argv)
 		test_deinit_waits_for_a_running_health_publication_and_reinit_is_consistent);
 	RUN_TEST(
 		test_health_snapshot_beside_a_heartbeat_in_flight_stays_one_point_in_time);
+	RUN_TEST(
+		test_deinit_retries_a_failed_health_timer_delete_until_it_clears);
+	RUN_TEST(
+		test_start_failure_followed_by_a_delete_failure_keeps_the_timer_for_deinit);
+	RUN_TEST(
+		test_deinit_from_the_health_callback_is_refused_and_keeps_the_session);
 	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
 	return UNITY_END();
 }

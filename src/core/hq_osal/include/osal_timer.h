@@ -128,6 +128,23 @@ osal_status_t osal_timer_stop(osal_timer_id_t timer_id, uint32_t timeout_ms);
 osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms);
 
 /**
+ * @brief Whether the calling context can complete a deletion of @p timer_id
+ * @param[in] timer_id  Timer ID
+ * @return true when osal_timer_delete() can run the completion wait for this
+ *         timer from the calling context, false when the call would be
+ *         refused with OSAL_TIMER_ERR_INTERNAL
+ *
+ * @note This reports the caller precondition of osal_timer_delete(): false
+ *       from a timer callback of @p timer_id itself, before the FreeRTOS
+ *       scheduler has started, or when the backend has no way to acknowledge
+ *       the deletion (INCLUDE_xTimerPendFunctionCall). Retrying a delete in
+ *       such a context cannot succeed; the timer stays alive and usable, so a
+ *       caller that gets false keeps its handle and deletes it later from a
+ *       task context.
+ */
+bool osal_timer_delete_can_complete(osal_timer_id_t timer_id);
+
+/**
  * @brief Change timer period (task context)
  * @param[in] timer_id      Timer ID
  * @param[in] new_period_ms New period in milliseconds

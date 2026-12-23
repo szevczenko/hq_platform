@@ -235,9 +235,19 @@ keeps the air time of a device for its functions leaves it at 0):
 
 The timer belongs to the session: `hq_integration_deinit()` stops and deletes
 it before the session ends, and returns only once no health publication is
-still running (the `osal_timer_delete()` guarantee of the OSAL). A platform that
-cannot give the bridge a timer logs it and keeps the session running: the
-health document is diagnostics, not part of the availability contract.
+still running (the `osal_timer_delete()` guarantee of the OSAL). Only a delete
+that returns `OSAL_SUCCESS` forgets the timer; while a delete keeps failing
+(for example a full timer command queue), deinit retries it with the
+`OSAL_MAX_DELAY` queue wait and reaches the `offline` publication, the
+transport teardown and the session reset only after the timer is gone. A
+context `osal_timer_delete()` refuses (the health timer callback itself, or a
+platform without a completion wait) is logged; deinit keeps the timer and the
+session and returns without tearing anything down. The same allocation record
+covers a timer whose start failed: its cleanup delete follows the same rule,
+so a failed delete leaves the handle for the next deinit instead of leaking
+one of the bounded timer slots. A platform that cannot give the bridge a timer
+logs it and keeps the session running: the health document is diagnostics, not
+part of the availability contract.
 
 The unit suite (`tests/hq_nodered`) compares the event and health documents
 with the member sets of the schemas; run as `hq_nodered_tests --dump-payloads

@@ -462,9 +462,24 @@ static bool (*s_free_heap_source)(uint32_t *out_bytes) =
  */
 static uint32_t s_health_period_s = CONFIG_HQ_NODERED_HEALTH_PERIOD_S;
 
-/** The OSAL timer of the health document, when one was created. */
+/** The OSAL timer of the health document, when one was allocated.
+ *
+ * Allocation and start are separate states: a timer whose start failed is
+ * still allocated (and holds a bounded ESP timer slot) until its deletion
+ * completes. Only a delete that returned OSAL_SUCCESS clears the handle and
+ * the flags; a failed delete keeps them so a later deinit names the same
+ * timer. */
 static osal_timer_id_t s_health_timer;
-static bool s_health_timer_created;
+static bool s_health_timer_allocated;
+static bool s_health_timer_started;
+
+/** Test-only sources of the health timer calls (default OSAL functions). */
+static osal_status_t (*s_health_timer_start_source)(osal_timer_id_t,
+						    uint32_t) =
+	osal_timer_start;
+static osal_status_t (*s_health_timer_delete_source)(osal_timer_id_t,
+						     uint32_t) =
+	osal_timer_delete;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -1237,15 +1252,72 @@ static void health_timer_callback(osal_timer_id_t timer_id)
 }
 
 /**
+ * Delete the allocated health timer.
+ *
+ * Only OSAL_SUCCESS forgets the timer: every failure keeps the handle and the
+ * allocated flag, so a retry names the same timer. The OSAL_MAX_DELAY
+ * timeout lets the OSAL wait for room in the timer command queue, so a
+ * transient queue failure is waited out by the backend; a context the OSAL
+ * refuses (osal_timer_delete_can_complete() is false) cannot succeed by
+ * retrying and is left for a later call from a task context.
+ *
+ * @param[in] retry  Keep retrying a failed delete until it succeeds or the
+ *                   caller context is refused. When false, one attempt is
+ *                   made and a failed delete leaves the timer for a later
+ *                   deinit.
+ *
+ * @return true when the timer is gone (or was never allocated).
+ */
+static bool delete_health_timer(bool retry)
+{
+	if (!s_health_timer_allocated) {
+		return true;
+	}
+
+	if (!osal_timer_delete_can_complete(s_health_timer)) {
+		osal_log_error(
+			"[nodered] health timer cannot be deleted from this "
+			"context; keeping it");
+		return false;
+	}
+
+	for (;;) {
+		osal_status_t status = s_health_timer_delete_source(
+			s_health_timer, OSAL_MAX_DELAY);
+
+		if (status == OSAL_SUCCESS) {
+			s_health_timer = NULL;
+			s_health_timer_allocated = false;
+			s_health_timer_started = false;
+			return true;
+		}
+
+		osal_log_warning(
+			"[nodered] health timer not deleted (status=%d)",
+			(int)status);
+		if (!retry) {
+			return false;
+		}
+		(void)osal_task_delay_ms(1u);
+	}
+}
+
+/**
  * Start the periodic health publication when the configured period is not 0.
  *
  * The publication is diagnostics, not part of a session: a platform that
  * cannot give the bridge a timer (the timer table is full) logs it and keeps
- * the session from init() running instead of failing the integration.
+ * the session from init() running instead of failing the integration. The
+ * timer is allocated before it is started, so a failed start still owns the
+ * timer slot and the cleanup or a later deinit releases it.
  */
 static void start_health_timer(void)
 {
 	if (s_health_period_s == 0u) {
+		return;
+	}
+
+	if (s_health_timer_allocated) {
 		return;
 	}
 
@@ -1257,33 +1329,51 @@ static void start_health_timer(void)
 		osal_log_warning("[nodered] health timer not created");
 		return;
 	}
-	if (osal_timer_start(s_health_timer, 0u) != OSAL_SUCCESS) {
+	s_health_timer_allocated = true;
+	s_health_timer_started = false;
+
+	if (s_health_timer_start_source(s_health_timer, 0u) != OSAL_SUCCESS) {
 		osal_log_warning("[nodered] health timer not started");
-		(void)osal_timer_delete(s_health_timer, 0u);
-		s_health_timer = NULL;
+		/* A failed delete keeps the handle and the allocated flag, so
+		 * the next hq_integration_deinit() finishes it instead of
+		 * leaking the bounded ESP timer slot. */
+		(void)delete_health_timer(false);
 		return;
 	}
 
-	s_health_timer_created = true;
+	s_health_timer_started = true;
 }
 
 /**
  * Stop and delete the health timer. osal_timer_delete() waits for a running
  * callback on every OSAL, so no publication is still running when this
- * returns.
+ * returns true.
+ *
+ * A delete that keeps failing is retried until it succeeds; a refused context
+ * is logged and keeps the timer, and the caller must not tear the session
+ * down.
+ *
+ * @return true when the timer is deleted (or was never allocated), false
+ *         when the caller context cannot delete it.
  */
-static void stop_health_timer(void)
+static bool stop_health_timer(void)
 {
-	if (!s_health_timer_created) {
-		return;
+	if (!s_health_timer_allocated) {
+		return true;
 	}
 
-	(void)osal_timer_stop(s_health_timer, 0u);
-	if (osal_timer_delete(s_health_timer, 0u) != OSAL_SUCCESS) {
-		osal_log_warning("[nodered] health timer not deleted");
+	if (!osal_timer_delete_can_complete(s_health_timer)) {
+		osal_log_error(
+			"[nodered] health timer cannot be deleted from this "
+			"context; keeping it");
+		return false;
 	}
-	s_health_timer = NULL;
-	s_health_timer_created = false;
+
+	if (s_health_timer_started) {
+		(void)osal_timer_stop(s_health_timer, OSAL_MAX_DELAY);
+	}
+
+	return delete_health_timer(true);
 }
 
 /**
@@ -1308,6 +1398,35 @@ void nodered_integration_set_free_heap_source(bool (*source)(uint32_t *bytes))
 void nodered_integration_set_health_period_s(uint32_t period_s)
 {
 	s_health_period_s = period_s;
+}
+
+/**
+ * Replace the source of osal_timer_start() for the health timer (NULL
+ * restores the platform call).
+ *
+ * Only tests use it: the host timer starts reliably, so a test that exercises
+ * the start-failure cleanup injects a source that fails.
+ */
+void nodered_integration_set_health_timer_start_source(
+	osal_status_t (*source)(osal_timer_id_t, uint32_t))
+{
+	s_health_timer_start_source =
+		source != NULL ? source : osal_timer_start;
+}
+
+/**
+ * Replace the source of osal_timer_delete() for the health timer (NULL
+ * restores the platform call).
+ *
+ * Only tests use it: on the host osal_timer_delete() only fails from the
+ * timer's own callback, so a test that exercises the retry of a failed
+ * delete injects a source that fails until the test clears the fault.
+ */
+void nodered_integration_set_health_timer_delete_source(
+	osal_status_t (*source)(osal_timer_id_t, uint32_t))
+{
+	s_health_timer_delete_source =
+		source != NULL ? source : osal_timer_delete;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2370,8 +2489,12 @@ void hq_integration_deinit(void)
 
 	/* The timer publishes on its own thread and the session state it reads
 	 * is about to end: stop it and wait out a publication in flight before
-	 * anything is torn down. */
-	stop_health_timer();
+	 * anything is torn down. A refused delete leaves the timer (and the
+	 * session) alive, because no state a caller could observe may say
+	 * "delete failed, session gone anyway". */
+	if (!stop_health_timer()) {
+		return;
+	}
 
 	if (s_integration.initialized && s_integration.mqtt_started) {
 		/* The clean half of the availability contract: the DISCONNECT the

@@ -280,6 +280,17 @@ osal_status_t osal_timer_stop(osal_timer_id_t timer_id, uint32_t timeout_ms)
 	return OSAL_SUCCESS;
 }
 
+bool osal_timer_delete_can_complete(osal_timer_id_t timer_id)
+{
+	struct osal_timer_internal *timer = timer_id;
+
+	if (timer == NULL) {
+		return false;
+	}
+
+	return pthread_equal(pthread_self(), timer->thread) == 0;
+}
+
 osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 {
 	struct osal_timer_internal *timer = timer_id;
@@ -287,7 +298,7 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 	(void)timeout_ms;
 	OSAL_CHECK_POINTER(timer);
 
-	if (pthread_equal(pthread_self(), timer->thread) != 0) {
+	if (!osal_timer_delete_can_complete(timer_id)) {
 		/* The timer's own callback is running: the deletion cannot be
 		 * completed before it returns, so the call cannot report it
 		 * completed. Nothing is committed - the timer stays alive and
