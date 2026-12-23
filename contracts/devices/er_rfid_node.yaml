@@ -1,0 +1,24 @@
+# Device contract: escape-room RFID reader node.
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/devices/schema.json.
+# MQTT topics and payloads: contracts/mqtt.asyncapi.yaml.
+#
+# The reference node of docs/ESCAPE_ROOM_POC.md §1.2: one RFID reader, built
+# from the rfid_reader entity type of contracts/entities/rfid_reader.yaml.
+
+schema_version: 2
+
+device:
+  id: er_rfid_node
+  name: RFID reader node
+  description: Escape-room node with one RFID reader.
+  profile: escape_room_node
+
+entities:
+  - id: rfid
+    name: RFID reader
+    type: rfid_reader
+
+commands: []
+
+parameters: []

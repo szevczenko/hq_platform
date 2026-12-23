@@ -7,19 +7,22 @@ truth for the topic namespace and the device contracts. History: stage M4 of
 ## 1. Why contracts
 
 The firmware, the escape-room gateway, the screen controller and the
-broker-facing integrations must agree on names: entity identifiers, state field
-names, command names, topic templates. Writing those names twice - once in a
-document and once in C - guarantees that they diverge.
+broker-facing integrations must agree on names: entity identifiers, entity
+types, state field names, command names, topic templates. Writing those names
+twice - once in a document and once in C - guarantees that they diverge.
 
 `contracts/` is therefore the single source of truth and `tools/codegen/`
-generates the C side from it:
+generates the C side and the Node-RED catalogue from it:
 
 ```text
-contracts/entities/<type>.yaml  entity type: state fields, events, integration
+contracts/entities/<type>.yaml  entity type: state, events, commands, parameters
+contracts/entities/profiles.yaml  presentation profiles (labels, aliases)
+        |
+        +--> tools/codegen/generate.py --catalog --> <catalog>.json
         |
         +--> tools/codegen/generate.py -----+
-contracts/devices/<id>.yaml    device model (entity instances, commands,
-        |                       parameters)
+contracts/devices/<id>.yaml    device model (entity instances referencing
+        |                      entity types, commands, parameters)
         +--> tools/codegen/generate.py --> build/gen/hq_contract_<id>.h
 contracts/mqtt.asyncapi.yaml     topic and payload contract
         |
@@ -36,87 +39,114 @@ Rules that follow from this:
 * **The contract is versioned, not the generated header.** A breaking change of
   the format bumps `schema_version` of the documents; there is no
   compatibility layer (the project has no products and no releases).
+* **An entity type is defined once.** A device lists entity instances that
+  reference a type; the type defines the state fields, events, commands and
+  parameters of every instance. The firmware does not know whether an output
+  drives a lock or a light: that is a presentation profile in Node-RED
+  (`docs/ESCAPE_ROOM_POC.md` §4.1).
 
 ## 2. Directory layout
 
 ```text
 contracts/
+├─ catalog.schema.json     JSON Schema (2020-12) of the catalogue and profiles.yaml
 ├─ devices/
 │  ├─ schema.json          JSON Schema (2020-12) of a device descriptor
-│  ├─ puzzle_rfid.yaml     escape-room RFID puzzle node
-│  └─ rgb_lamp.yaml        smart-home RGB lamp
+│  ├─ er_rfid_node.yaml    reference RFID reader node (1 rfid_reader)
+│  ├─ er_multi_io.yaml     reference multi I/O node (out1..out4, in1..in4)
+│  ├─ er_gateway.yaml      reference gateway (rfid, in1, in2, out1, out2)
+│  ├─ puzzle_rfid.yaml     escape-room RFID puzzle node (puzzle, output)
+│  └─ rgb_lamp.yaml        smart-home RGB lamp (rgb_light)
 ├─ entities/
 │  ├─ schema.json          JSON Schema (2020-12) of an entity type descriptor
-│  ├─ input.yaml           escape-room entity types
+│  ├─ input.yaml           escape-room base entity types
 │  ├─ output.yaml
 │  ├─ rfid_reader.yaml
 │  ├─ puzzle.yaml
-│  └─ rgb_light.yaml       smart-home entity type of the RGB lamp
-└─ mqtt.asyncapi.yaml      AsyncAPI 3.0 topic and payload contract
+│  ├─ rgb_light.yaml       smart-home entity type of the RGB lamp
+│  └─ profiles.yaml        presentation profiles lock, light, contact
+├─ mqtt.asyncapi.yaml      AsyncAPI 3.0 topic and payload contract
+└─ README.md               short path reference
 
 tools/codegen/
-├─ contract.py             device descriptor: loading, validation, model
+├─ contract.py             device descriptor: loading, validation, model, contract_rev
 ├─ entity_type.py          entity type descriptor: loading, validation, model
+├─ catalog.py              profiles and Node-RED catalogue: loading, validation, output
 ├─ asyncapi.py             MQTT contract: loading, validation, topics
-├─ cheader.py             C header rendering
-├─ generate.py             CLI: contracts -> headers
+├─ cheader.py              C header rendering
+├─ generate.py             CLI: contracts -> headers and catalogue
 ├─ validate.py             CLI: validate everything (CI gate)
 └─ README.md               short usage reference
 
-tests/tools/test_codegen.py   pytest suite (valid and invalid documents)
+tests/tools/test_codegen.py       pytest suite (valid and invalid documents)
 examples/common/contract_demo.c   consumer of a generated header
 cmake/codegen.cmake               build-time generation helper
 ```
+
+### 2.1 Entity type search path
+
+Both CLIs resolve an entity `type` from a list of entity directories, in this
+order:
+
+1. every `--entities-dir DIR` given on the command line (repeatable), in the
+   order given;
+2. the `entities/` directory of the device's contract tree (`<tree>/entities/`
+   for a device in `<tree>/devices/`), so a product tree can override a type or
+   add its own;
+3. the repository `contracts/entities/` as the fallback.
+
+`generate.py --catalog FILE` collects the entity types and profiles of all of
+those directories (the `--entities-dir` directories, the tree directories of
+the device contracts on the command line, and `contracts/entities/`) into one
+catalogue document. The first definition of a type or profile identifier wins.
 
 The CANopen object-dictionary mapping of the same entities, commands and
 parameters is added later by the CAN backlog (ARCH-12), which extends
 the device schema with a `canopen` section and the generator with the
 object-dictionary sources. It is deliberately not part of the format yet.
 
-## 3. Device contract
+## 3. Device contract (version 2)
 
 One file per device: `contracts/devices/<id>.yaml`. The file name **must** equal
 `device.id`; the generator rejects a mismatch because the identifier is the
 prefix of every generated C symbol. A device descriptor is version 2 of the
 format: it lists entity *instances* that reference the entity types of
 `contracts/entities/` (or of an extra entity directory), plus the device-wide
-commands and parameters. Inline entity definitions (a `kind`, `state` or
-`events` member of an entity) belonged to version 1 and are rejected.
+commands and parameters. Inline entity definitions (a `kind`, `state`, `events`
+or `description` member of an entity instance) belonged to version 1 and are
+rejected with a message naming the version.
 
 ```yaml
 schema_version: 2
 
 device:
-  id: puzzle_rfid            # identifier, equals the file name
-  name: RFID puzzle node     # human readable name
+  id: er_multi_io            # identifier, equals the file name
+  name: Multi I/O node       # human readable name
   description: ...           # optional, one sentence
-  profile: puzzle_node       # optional, defconfig/<profile>.defconfig
+  profile: escape_room_node  # optional, defconfig/<profile>.defconfig
 
-entities: [...]              # at least one entity instance
-commands: [...]
-parameters: [...]
+entities:                    # at least one entity instance
+  - id: out1
+    name: Output 1
+    type: output             # contracts/entities/output.yaml
+  - id: in1
+    name: Input 1
+    type: input
+commands: [...]              # device-level commands (may be empty)
+parameters: [...]            # device-level parameters (may be empty)
 ```
 
-### 3.1 Entities
+### 3.1 Entities and entity types
 
-An entity is one addressable part of the device model. A device lists its
-entity instances; each instance is `{id, name, type}`, where `type` names an
-entity type document (`contracts/entities/<type>.yaml` or a file of the same
-name in an entity directory passed to the tools). The type, not the device
-model, defines the state fields, the events, the presentation kind and the
-Home Assistant integration of the entity (ESCAPE_ROOM_POC §4.1).
+An entity is one addressable part of the device model. An entity instance is
+`{id, name, type}`; `type` names an entity type document
+(`contracts/entities/<type>.yaml` or a file of the same name in an entity
+directory passed with `--entities-dir`). The type, not the device model,
+defines the state fields, the events, the commands, the parameters, the
+presentation kind and the Home Assistant integration of the entity
+(`docs/ESCAPE_ROOM_POC.md` §4.1).
 
-```yaml
-entities:
-  - id: puzzle
-    name: RFID puzzle
-    type: puzzle            # contracts/entities/puzzle.yaml
-  - id: lock
-    name: Lock
-    type: output            # contracts/entities/output.yaml
-```
-
-An entity type document defines the reusable half:
+An entity type document (`schema_version: 1`) defines the reusable half:
 
 ```yaml
 schema_version: 1           # entity type format (contracts/entities/schema.json)
@@ -130,18 +160,37 @@ type:
 state:                      # named state fields, in document order
   - id: "on"
     type: bool
-events: []
+events: []                  # bare identifier or {id, description?, data?: [value fields]}
 commands: [...]
 parameters: [...]
-integration: ...            # optional, see 3.1.1
+integration: ...            # optional, see 3.1.2
 ```
 
-The instance carries the `id` and the `name`; everything else (the kind, the
-description, the state fields, the events, the integration) comes from the
-referenced type. Entity types are validated by `tools/codegen/entity_type.py`
-against `contracts/entities/schema.json`.
+`kind` may be declared on `type` or at the top level of the document; it
+defaults to `sensor`. The instance carries the `id` and the `name`; everything
+else comes from the referenced type. Entity types are validated by
+`tools/codegen/entity_type.py` against `contracts/entities/schema.json`: the
+type identifier matches the file name, identifiers are unique in their scope,
+defaults match their declared type and range, and the integration block fits
+the state fields.
 
-### 3.1.1 Integration entities
+#### 3.1.1 Events
+
+An event is either a bare identifier (`activated`) or an object:
+
+```yaml
+events:
+  - id: tag_detected
+    description: A tag was presented to the reader.
+    data:
+      - id: uid
+        type: string
+```
+
+`data` is a list of value fields (as in 3.4) describing the event payload. A
+bare string is shorthand for an object with only `id`.
+
+#### 3.1.2 Integration entities
 
 The same contract feeds the entity table of `hq_integration_config_t::entities`
 (ARCH-20/21). Define `HQ_CONTRACT_INTEGRATION_ENTITIES` before including the
@@ -178,9 +227,9 @@ on disk, so a product keeps its contract in its own repository.
 A command is published on `hq/v1/<site_id>/<device_id>/cmd/<name>`; its
 parameters are the members of the `params` object of the command payload. A
 command declared by an entity type belongs to each instance of that type and
-its wire name is `<entity>.<command>`. A command declared by the device keeps
-the plain identifier. No wire name may be longer than 48 characters
-(`HQ_INTEGRATION_COMMAND_NAME_MAX_LEN`).
+its wire name is `<entity>.<command>` (`out1.set`, `out1.pulse`). A command
+declared by the device keeps the plain identifier. No wire name may be longer
+than 48 characters (`HQ_INTEGRATION_COMMAND_NAME_MAX_LEN`).
 
 Every device implicitly has the device-level command `configure` with the
 parameters `entity` (string, optional), `id` (string, required) and `value`
@@ -202,9 +251,10 @@ commands:
 ### 3.3 Parameters
 
 Configuration parameters of the device or of an entity type (timeouts, limits,
-installed hardware). An entity type parameter belongs to each entity instance.
-They are validated by the application against the contract - the generated
-header carries the default value and the allowed range.
+installed hardware). An entity type parameter belongs to each entity instance
+and is keyed `<entity>.<parameter>`. They are validated by the application
+against the contract - the generated header carries the default value and the
+allowed range.
 
 ```yaml
 parameters:
@@ -219,12 +269,12 @@ parameters:
 
 ### 3.4 Value fields
 
-State fields, command parameters and configuration parameters share one
-definition:
+State fields, event data fields, command parameters and configuration
+parameters share one definition:
 
 | Member | Required | Meaning |
 | --- | --- | --- |
-| `id` | yes | Identifier: `[a-z][a-z0-9_]*`, unique per entity / command / document |
+| `id` | yes | Identifier: `[a-z][a-z0-9_]*`, unique per entity / event / command / document |
 | `type` | yes | `bool`, `uint`, `int`, `float`, `string` or `enum` |
 | `description` | no | One sentence, copied into the metadata skeleton |
 | `unit` | no | Unit of a numeric value (`ms`, `percent`, ...) |
@@ -233,7 +283,62 @@ definition:
 | `min`, `max` | no | Inclusive range of a numeric value; forbidden for `bool`, `string` and `enum` |
 | `required` | command parameters only | The parameter must be present in the command payload |
 
-### 3.5 Validation rules
+### 3.5 Profiles and the catalogue
+
+A **presentation profile** gives an entity type a function label and aliases
+for the commands and events Node-RED shows to the operator. Adding a profile is
+data: the firmware never learns whether an output drives a lock or a light.
+The profiles live in `contracts/entities/profiles.yaml` (`schema_version: 1`,
+`contracts/catalog.schema.json`):
+
+```yaml
+schema_version: 1
+
+profiles:
+  lock:
+    label: Lock
+    type: output
+    failsafe: "off"          # default written to the failsafe parameter
+    commands:
+      lock: {command: set, params: {"on": true}}
+      unlock: {command: set, params: {"on": false}}
+    events: {}
+
+  contact:
+    label: Contact
+    type: input
+    commands: {}
+    events:
+      opened: activated      # alias -> event of the entity type
+      closed: deactivated
+```
+
+A profile has `label`, `type` (an existing entity type) and the command/event
+alias maps (which may be empty), plus optional `description` and `failsafe`.
+Every command alias names an existing command of the type and only parameters
+of that command; every event alias names an existing event. `failsafe` is only
+allowed when the type declares a `failsafe` parameter, and its value must be
+one of that parameter's enum values.
+
+The **catalogue** is the JSON document Node-RED loads to understand the
+platform without a firmware change. `generate.py --catalog FILE` writes one
+document from every entity directory:
+
+```json
+{
+  "catalog_version": 1,
+  "entity_types": {"input": { ... }, "output": { ... }, ...},
+  "profiles": {"lock": { ... }, "light": { ... }, "contact": { ... }}
+}
+```
+
+`entity_types` maps a type identifier to the full entity type document;
+`profiles` maps a profile identifier to the merged profiles of the entity
+directories (first definition wins). The document is validated against
+`contracts/catalog.schema.json` before it is written. Node-RED catalogue
+loading and hot reload are planned separately (TASK-653).
+
+### 3.6 Validation rules
 
 `tools/codegen/contract.py` enforces, in this order:
 
@@ -249,8 +354,8 @@ definition:
 5. the semantic rules the schema cannot express:
    * `device.id` equals the file name;
    * entity, command and parameter identifiers are unique in their scope, the
-     scoped command wire name is at most 48 characters and the device does not
-     declare its own `configure`;
+     scoped command wire name is at most 48 characters and neither the device
+     nor an entity type declares its own `configure`;
    * the `integration` block of a referenced type fits the state fields of
      that type and the commands of the device;
    * a `default` matches the declared type and lies inside `min`/`max`;
@@ -259,12 +364,15 @@ definition:
    * `required` is only used on command parameters.
 
 All findings of a document are reported in one error, not only the first one.
+Entity types are validated by the same rules in `tools/codegen/entity_type.py`
+(against `contracts/entities/schema.json`), profiles and catalogues by
+`tools/codegen/catalog.py` (against `contracts/catalog.schema.json`).
 
 ## 4. MQTT contract
 
 `contracts/mqtt.asyncapi.yaml` is an AsyncAPI 3.0 document. It describes the
 topic namespace of `03-protokoly-i-kontrakty.md` section 5 and the JSON payloads
-of the messages.
+of the messages. Current `info.version`: `2.0.0`.
 
 ### 4.1 Channels
 
@@ -347,18 +455,21 @@ and the puzzle/screen state are retained; events and commands are not.
 
 #### 4.3.1 `meta`: identity and entity instances
 
-`meta` (contract version 2.0.0) describes one firmware variant, so it is
-constant at run time and has no timestamp:
+`meta` describes one firmware variant, so it is constant at run time and has no
+timestamp:
 
 ```json
 {
   "v": 1,
-  "device_type": "puzzle_rfid",
+  "device_type": "er_multi_io",
   "contract_rev": "3f9c1a02",
   "fw_version": "0.4.0",
-  "name": "RFID puzzle node",
+  "name": "Multi I/O node",
   "via": "gw-9c4f0a1b2c3d",
-  "entities": [{"id": "out1", "type": "output", "name": "Lock"}]
+  "entities": [
+    {"id": "out1", "type": "output", "name": "Output 1"},
+    {"id": "in1", "type": "input", "name": "Input 1"}
+  ]
 }
 ```
 
@@ -368,7 +479,8 @@ constant at run time and has no timestamp:
 * `name` and the per-entity `name` are the human readable names of the contract;
 * `via` is the gateway that publishes the document on behalf of a child device
   (a CAN node) and is absent when the device talks to the broker itself;
-* `entities` lists the entity instances in contract order.
+* `entities` lists the entity instances in contract order, with their entity
+  type identifiers.
 
 #### 4.3.2 `state`: one document per device
 
@@ -380,7 +492,7 @@ message:
   "v": 1,
   "ts": 1766000000000,
   "failsafe": false,
-  "entities": {"out1": {"on": true}, "in1": {"closed": false}},
+  "entities": {"out1": {"on": true}, "in1": {"active": false}},
   "params": {"out1.failsafe": "off"}
 }
 ```
@@ -396,11 +508,11 @@ message:
 #### 4.3.3 Command names
 
 A command of an entity instance is addressed as `<entity>.<command>` on
-`hq/v1/<site_id>/<device_id>/cmd/<name>` (`out1.set`, `reader.start`); a
+`hq/v1/<site_id>/<device_id>/cmd/<name>` (`out1.set`, `out1.pulse`); a
 device-level command (`configure`, `reboot`, `identify`) keeps the plain
 identifier. The result topic carries the same `<name>`.
 
-### 4.3.4 Availability: birth message and broker last will
+#### 4.3.4 Availability: birth message and broker last will
 
 The availability channel is the one channel with two producers:
 
@@ -434,7 +546,7 @@ before. Both paths are covered by broker-backed tests
 3. every placeholder of an address is declared in the channel `parameters`, and
    every declared parameter is used by the address;
 4. every `$ref` points at an existing message, parameter, channel or payload
-   schema;
+   schema, and every payload schema's required members are declared;
 5. every channel is used by at least one operation, and every operation has an
    `action` of `send` or `receive`;
 6. the core topic set of contract v1 is present.
@@ -444,9 +556,9 @@ before. Both paths are covered by broker-backed tests
 ### 5.1 Command line
 
 ```bash
-# one device, default MQTT contract (contracts/mqtt.asyncapi.yaml) and the
-# entity types of contracts/entities/
-python tools/codegen/generate.py contracts/devices/puzzle_rfid.yaml --out build/gen
+# one device, default MQTT contract (contracts/mqtt.asyncapi.yaml); the entity
+# types are resolved from the device's contract tree and contracts/entities/
+python tools/codegen/generate.py contracts/devices/er_multi_io.yaml --out build/gen
 
 # several devices at once; the topic header is written once
 python tools/codegen/generate.py contracts/devices/*.yaml --out build/gen
@@ -454,6 +566,10 @@ python tools/codegen/generate.py contracts/devices/*.yaml --out build/gen
 # a product contract tree with its own entity types (repeatable option)
 python tools/codegen/generate.py product/devices/my_device.yaml --out build/gen \
     --entities-dir product/entities --entities-dir shared/entities
+
+# the Node-RED catalogue of every entity directory (no device header needed)
+python tools/codegen/generate.py --catalog build/gen/catalog.json \
+    --entities-dir product/entities
 
 # validate only (no output) - the CI schema gate; --contracts selects a
 # contract tree, --entities-dir adds extra entity type directories (repeatable)
@@ -463,9 +579,11 @@ python tools/codegen/validate.py --contracts product/ --entities-dir shared/enti
 
 Both tools resolve an entity `type` through the `--entities-dir` directories,
 then the `entities/` directory of the device's contract tree
-(`contracts/entities/` for the repository), and they exit with status 1 and
-print `error: ...` on stderr when a contract is invalid; `generate.py` writes
-nothing in that case.
+(`contracts/entities/` for the repository), then the repository
+`contracts/entities/` fallback. They exit with status 1 and print `error: ...`
+on stderr when a contract is invalid; `generate.py` writes nothing in that case.
+`validate.py` validates every device descriptor of the tree, every entity type
+and profile document of the entity directories, and the MQTT contract.
 
 ### 5.2 Generated files
 
@@ -501,6 +619,7 @@ nothing in that case.
 | `hq_contract_<id>_{entity,state,event,command,parameter}_meta_t` | Metadata skeleton |
 | `hq_contract_<id>_meta_t`, `hq_contract_<id>_meta()` | Device metadata and its accessor |
 | `hq_contract_<id>_value_type_name()` | Printable name of a value type |
+| `hq_contract_<id>_integration_entities*` (under `HQ_CONTRACT_INTEGRATION_ENTITIES`) | Home Assistant integration entity table |
 
 The `<ENTITY>`, `<FIELD>`, `<COMMAND>` and `<PARAM>` fragments are the
 identifiers of the contract, upper-cased. Enum values are emitted as a
@@ -509,12 +628,24 @@ identifiers of the contract, upper-cased. Enum values are emitted as a
 while every other type emits a `_DEFAULT` literal of its C type (`60000u`,
 `true`, `"text"`).
 
+`HQ_CONTRACT_<ID>_REV` is computed by `contract.contract_rev()`: the SHA-256 of
+the canonical JSON (sorted keys, no whitespace) of
+`{"device": <device document>, "entities": {<type>: <type document>}}` covering
+every entity type the device references. Key order in the YAML does not change
+it; a change of the device contract or of a referenced entity type does. It is
+the `contract_rev` of the `meta` payload and the revision object of the CANopen
+identity.
+
 Every symbol is prefixed with the contract identifier and the headers are
 self-contained C99, so two generated headers can be included by the same
 translation unit. The metadata skeleton is what a transport turns into the
 `meta` payload and what a configuration loader validates the stored parameters
 against; it contains the tables (`entities`, `state`, `events`, `commands`,
 `parameters`) and the `static inline` accessor that returns them.
+
+The catalogue written by `generate.py --catalog` is the JSON document of 3.5,
+validated against `contracts/catalog.schema.json`; it is a build artefact, never
+committed.
 
 ### 5.3 Build integration
 
@@ -524,17 +655,20 @@ against; it contains the tables (`entities`, `state`, `events`, `commands`,
 include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
 hq_codegen_require_python()
 hq_codegen_contract_header(
-  ${HQ_DEVICE_CONTRACTS_DIR}/puzzle_rfid.yaml
-  HQ_CONTRACT_PUZZLE_RFID_HEADER
+  ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
+  HQ_CONTRACT_ER_MULTI_IO_HEADER
 )
 
-add_executable(contract_demo demo.c ${HQ_CONTRACT_PUZZLE_RFID_HEADER})
+add_executable(contract_demo demo.c ${HQ_CONTRACT_ER_MULTI_IO_HEADER})
 target_include_directories(contract_demo PRIVATE ${HQ_CODEGEN_OUT_DIR})
 ```
 
 * the header is listed as a source of the target, so it is generated before the
   compiler runs and a change of the contract (or of the generator) triggers a
   regeneration;
+* the rule passes `--entities-dir ${HQ_ENTITY_CONTRACTS_DIR}` and lists every
+  entity document, the schemas and the generator modules in `DEPENDS`, so
+  editing an entity type regenerates every device header that references it;
 * `hq_codegen_require_python()` fails at **configure** time when the tooling
   interpreter cannot import `yaml` or `jsonschema`, with the command that fixes
   it - a missing dependency never turns into a build error of an unrelated
@@ -550,16 +684,16 @@ generated identifiers. It is built by the standard POSIX build
 
 | Gate | Command | Covers |
 | --- | --- | --- |
-| Contracts job (`build.yml`) | `python3 tools/codegen/validate.py` | every device descriptor and the MQTT contract |
+| Contracts job (`build.yml`) | `python3 tools/codegen/validate.py` | every device descriptor, entity type, profile document and the MQTT contract |
 | Contracts job (`build.yml`) | `python3 tools/codegen/generate.py contracts/devices/*.yaml --out build/gen` | the documented generator invocation |
-| Unit tests (`tools_tests`) | `pytest tests/tools` | generator and validator behavior, valid and invalid documents |
+| Unit tests (`tools_tests`) | `pytest tests/tools` | generator and validator behavior, valid and invalid documents, profiles and catalogue |
 | POSIX build | `contract_demo` target | the generated header compiles in an example |
 
 The pytest suite (`tests/tools/test_codegen.py`) covers the accepted documents
 (the contracts of the repository) and one failing case per documented rule -
 schema violations, duplicate identifiers, typed default values, ranges, the
-file-name convention, the topic structure - plus the compile-and-run check of
-the generated header.
+file-name convention, the topic structure, profile references - plus the
+compile-and-run check of the generated header.
 
 ## 7. Extending the format
 
@@ -569,12 +703,17 @@ the generated header.
    `tools/codegen/cheader.py` (rendering), and add tests. The schema rejects
    unknown members on purpose, so a document cannot carry a section the
    generator ignores.
-2. **New topic**: add a channel with `x-hq-qos`, `x-hq-retained`, its
+2. **New entity type**: add `contracts/entities/<type>.yaml` (or put it in a
+   product entity directory passed with `--entities-dir`); a device references
+   it as `type: <type>`. A new profile is an entry in `profiles.yaml`; the
+   catalogue picks both up without a tool change.
+3. **New topic**: add a channel with `x-hq-qos`, `x-hq-retained`, its
    parameters and messages, add the operation that uses it, and regenerate.
    The topic identifier appears in `hq_mqtt_topics.h` automatically.
-3. **New device**: add `contracts/devices/<id>.yaml`; the file name is the
+4. **New device**: add `contracts/devices/<id>.yaml`; the file name is the
    contract identifier and the generated header name.
-4. **Breaking change of a format**: bump `schema_version` (device descriptor)
-   or the AsyncAPI `info.version` (topics). There is no migration path: the
-   project has no products yet, and a stale document must fail validation
-   instead of being silently accepted.
+5. **Breaking change of a format**: bump `schema_version` (device descriptor or
+   entity type descriptor), `catalog_version` (catalogue) or the AsyncAPI
+   `info.version` (topics). There is no migration path: the project has no
+   products yet, and a stale document must fail validation instead of being
+   silently accepted.

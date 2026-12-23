@@ -1,0 +1,46 @@
+# Device contract: escape-room multi I/O node.
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/devices/schema.json.
+# MQTT topics and payloads: contracts/mqtt.asyncapi.yaml.
+#
+# The reference node of docs/ESCAPE_ROOM_POC.md §1.2: four generic outputs and
+# four generic inputs. What an output drives is assigned by the operator in
+# Node-RED, never by the firmware (decision D2).
+
+schema_version: 2
+
+device:
+  id: er_multi_io
+  name: Multi I/O node
+  description: Escape-room node with four outputs and four inputs.
+  profile: escape_room_node
+
+entities:
+  - id: out1
+    name: Output 1
+    type: output
+  - id: out2
+    name: Output 2
+    type: output
+  - id: out3
+    name: Output 3
+    type: output
+  - id: out4
+    name: Output 4
+    type: output
+  - id: in1
+    name: Input 1
+    type: input
+  - id: in2
+    name: Input 2
+    type: input
+  - id: in3
+    name: Input 3
+    type: input
+  - id: in4
+    name: Input 4
+    type: input
+
+commands: []
+
+parameters: []
