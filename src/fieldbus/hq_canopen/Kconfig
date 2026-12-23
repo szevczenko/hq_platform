@@ -1,0 +1,19 @@
+menu "Fieldbus: CANopen"
+
+# CANopen is CANopenNode (third_party/CANopenNode, Apache-2.0) with a driver
+# on top of the CAN service. The object dictionary belongs to the product: the
+# stack's CANopen.c is compiled into the product target together with its
+# OD.c (see docs/CAN.md, "CANopen").
+config HQ_CANOPEN
+  bool "CANopen (hq_canopen, CANopenNode)"
+  default n
+  depends on HQ_OSAL
+  depends on HQ_CAN
+  help
+    Build the CANopenNode stack core (NMT and heartbeat, SDO server, PDO,
+    emergency, SYNC, TIME) and its hq_can driver. Not provided: object
+    storage to non-volatile memory, LSS, the SDO client, LED indicators and
+    the ASCII gateway. This is a communication building block, not a
+    functional-safety element (SRDO is not built).
+
+endmenu

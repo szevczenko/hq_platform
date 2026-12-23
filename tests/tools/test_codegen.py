@@ -593,3 +593,106 @@ def test_generate_rejects_a_broken_mqtt_contract(tmp_path):
 
     assert result == 1
     assert not out_dir.exists()
+
+
+# --------------------------------------------------------------------------
+# Entity table for the integration (ARCH-21)
+# --------------------------------------------------------------------------
+
+
+def test_integration_table_of_the_rgb_lamp():
+    device = contract.load_device(DEVICES_DIR / "rgb_lamp.yaml")
+    rows = cheader.integration_entities(device)
+    assert rows == [
+        {
+            "id": "light",
+            "name": "Light",
+            "kind": "LIGHT",
+            "state_path": "light.power",
+            "command": "set_power",
+            "level_path": "light.brightness",
+            "level_command": "set_brightness",
+            "level_max": "100",
+        }
+    ]
+
+
+def test_integration_table_makes_sensors_from_plain_state_fields():
+    device = contract.load_device(DEVICES_DIR / "puzzle_rfid.yaml")
+    rows = cheader.integration_entities(device)
+    assert rows and all(row["kind"] == "SENSOR" for row in rows)
+    assert all(row["state_path"].count(".") == 1 for row in rows)
+
+
+def test_integration_table_compiles_and_is_opt_in(tmp_path):
+    out_dir = tmp_path / "gen"
+    assert generate.main([str(DEVICES_DIR / "rgb_lamp.yaml"), "--out", str(out_dir)]) == 0
+    include = REPO_ROOT / "src" / "integrations" / "hq_integration" / "include"
+    source = tmp_path / "use.c"
+    source.write_text(
+        "#define HQ_CONTRACT_INTEGRATION_ENTITIES\n"
+        '#include "hq_contract_rgb_lamp.h"\n'
+        "int main(void) { return (int)HQ_CONTRACT_RGB_LAMP_INTEGRATION_ENTITY_COUNT - 1 +\n"
+        "  (hq_contract_rgb_lamp_integration_entities[0].level_max != 100); }\n",
+        encoding="utf-8",
+    )
+    binary = tmp_path / "use"
+    _compile(source, [out_dir, include], binary)
+    assert subprocess.run([str(binary)], check=False).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "mutation, message",
+    [
+        (lambda i: i.update(power="mode"), "must be a bool state field"),
+        (lambda i: i.update(power_command="nope"), "is not a command"),
+        (lambda i: i.update(level="power", level_command="set_power"), "uint state field"),
+        (lambda i: i.pop("level_command"), "go together"),
+    ],
+)
+def test_integration_block_is_checked(tmp_path, mutation, message):
+    document = base_device()
+    document["entities"][0]["state"].append({"id": "level", "type": "uint", "min": 0, "max": 10})
+    document["entities"][0]["integration"] = {
+        "component": "light",
+        "power": "power",
+        "power_command": "set_power",
+        "level": "level",
+        "level_command": "set_power",
+    }
+    mutation(document["entities"][0]["integration"])
+    assert message in invalid(document, tmp_path)
+
+
+def test_unbuildable_integration_table_breaks_only_opt_in_consumers(tmp_path):
+    document = base_device()
+    document["entities"] = [
+        {"id": "environment_sensor", "name": "Env", "kind": "sensor",
+         "state": [{"id": "humidity_percent", "type": "uint"}]}
+    ]
+    out_dir = tmp_path / "gen"
+    assert generate.main([str(write_device(tmp_path, document)), "--out", str(out_dir)]) == 0
+    header = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
+    assert '#error "integration entity table:' in header
+    include = REPO_ROOT / "src" / "integrations" / "hq_integration" / "include"
+    plain = tmp_path / "plain.c"
+    plain.write_text('#include "hq_contract_demo_device.h"\nint main(void){return 0;}\n', encoding="utf-8")
+    _compile(plain, [out_dir, include], tmp_path / "plain")  # does not opt in: fine
+
+
+def test_integration_table_rejects_clashes():
+    base = contract.parse_device(base_device(), "demo_device.yaml")
+    doc = base_device()
+    doc["entities"] = [
+        {"id": "door", "name": "D", "kind": "sensor", "state": [{"id": "lock_state", "type": "uint"}]},
+        {"id": "door_lock", "name": "L", "kind": "sensor", "state": [{"id": "state", "type": "uint"}]},
+    ]
+    device = contract.parse_device(doc, "demo_device.yaml")
+    with pytest.raises(contract.ContractError, match="occurs twice"):
+        cheader.integration_entities(device)
+    doc["entities"] = [
+        {"id": "c", "name": "C", "kind": "sensor", "state": [{"id": "values", "type": "uint"}]}
+    ]
+    with pytest.raises(contract.ContractError, match="dict method"):
+        cheader.integration_entities(contract.parse_device(doc, "demo_device.yaml"))
+    assert base is not None

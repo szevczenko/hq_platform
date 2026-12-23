@@ -98,6 +98,16 @@ if(ESP_PLATFORM)
 else()
   add_subdirectory(src)
 
+  # Product extension point (ARCH-32): the product's own CMakeLists.txt
+  # registers its components (hq_register_component with an absolute DIR and
+  # its own Kconfig symbol) and may add targets, without any file under this
+  # repository being edited. See docs/PRODUCT_EXTENSION.md.
+  if(DEFINED HQ_PRODUCT_DIR AND NOT HQ_PRODUCT_DIR STREQUAL ""
+     AND EXISTS "${HQ_PRODUCT_DIR}/CMakeLists.txt")
+    include(${CMAKE_CURRENT_LIST_DIR}/cmake/hq_components.cmake)
+    add_subdirectory(${HQ_PRODUCT_DIR} ${CMAKE_BINARY_DIR}/product)
+  endif()
+
   if(HQ_BUILD_TESTS)
     add_subdirectory(tests)
   endif()

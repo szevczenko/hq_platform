@@ -692,12 +692,46 @@ class Analysis:
         return bool(self.violations)
 
 
+def merge_layers(base: LayerMatrix, extra: LayerMatrix) -> LayerMatrix:
+    """Add the layers and components of a product matrix to the platform one.
+
+    A product may add layers and place its own components, but it may not
+    redefine a platform layer or re-place a platform component: the platform
+    rules must hold unchanged.
+    """
+
+    for layer in extra.allowed:
+        if layer in base.allowed:
+            raise LayerFileError(f"product layer file redefines platform layer '{layer}'")
+    for component in extra.components:
+        if component in base.components:
+            raise LayerFileError(
+                f"product layer file re-places platform component '{component}'"
+            )
+    merged = LayerMatrix(
+        allowed={name: set(deps) for name, deps in base.allowed.items()},
+        components=dict(base.components),
+    )
+    merged.allowed.update({name: set(deps) for name, deps in extra.allowed.items()})
+    merged.components.update(extra.components)
+    return merged
+
+
 def analyze(
     root: Path,
     src: str = "src",
     layers: Optional[Path] = None,
+    extra_src: Sequence[Path] = (),
+    extra_layers: Optional[Path] = None,
 ) -> Analysis:
-    """Run all checks and return the collected violations."""
+    """Run all checks and return the collected violations.
+
+    ``extra_src`` lists product source directories (outside the platform
+    tree) analysed together with the platform; ``extra_layers`` is the
+    product's layer file, merged into the platform matrix (see
+    :func:`merge_layers`). No platform component may depend on a product
+    component: the platform layers do not list the product layer.
+    """
 
     root = root.resolve()
     src_root = (root / src).resolve()
@@ -706,8 +740,15 @@ def analyze(
 
     layers_path = layers if layers is not None else root / "tools" / "layers.yml"
     matrix = load_layers(Path(layers_path))
+    if extra_layers is not None:
+        matrix = merge_layers(matrix, load_layers(Path(extra_layers)))
 
     components = discover_components(src_root, root)
+    for extra in extra_src:
+        extra_root = Path(extra).resolve()
+        if not extra_root.is_dir():
+            raise SystemExit(f"check_deps: product source directory not found: {extra_root}")
+        components.extend(discover_components(extra_root, root))
     declared = resolve_dependencies(components)
     include_edges: Dict[str, Dict[str, IncludeSite]] = {}
     for source, target, site in scan_includes(components, root):
@@ -904,6 +945,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="layer matrix file (default: <root>/tools/layers.yml)",
     )
+    parser.add_argument(
+        "--extra-src",
+        type=Path,
+        action="append",
+        default=[],
+        help="product source directory analysed together with the platform "
+        "(repeatable; may lie outside --root)",
+    )
+    parser.add_argument(
+        "--extra-layers",
+        type=Path,
+        default=None,
+        help="product layer file merged into the platform matrix",
+    )
     return parser
 
 
@@ -911,7 +966,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        analysis = analyze(root=args.root, src=args.src, layers=args.layers)
+        analysis = analyze(
+            root=args.root,
+            src=args.src,
+            layers=args.layers,
+            extra_src=args.extra_src,
+            extra_layers=args.extra_layers,
+        )
     except LayerFileError as error:
         print(f"check_deps: {error}", file=sys.stderr)
         return 2

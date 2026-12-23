@@ -2,26 +2,26 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
-  # ---- hq_safety domain logic tests ----
+  # ---- hq_liveness domain logic tests ----
   # The component is pure logic: the tests inject a fake clock and a fake
   # manual-mode store, so timeout, heartbeat refresh, manual mode, restart
   # restore and 32-bit wrap-around are verified without real time.
-  if(CONFIG_HQ_SAFETY)
-    add_executable(hq_safety_tests
-      ${CMAKE_CURRENT_SOURCE_DIR}/hq_safety/hq_safety_test.c
+  if(CONFIG_HQ_LIVENESS)
+    add_executable(hq_liveness_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_liveness/hq_liveness_test.c
     )
 
-    target_compile_options(hq_safety_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_compile_options(hq_liveness_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
 
-    target_link_libraries(hq_safety_tests
-      hq_safety
+    target_link_libraries(hq_liveness_tests
+      hq_liveness
       unity
     )
 
-    add_test(NAME hq_safety_tests COMMAND hq_safety_tests)
-    set_tests_properties(hq_safety_tests PROPERTIES LABELS "unit;domain;safety")
+    add_test(NAME hq_liveness_tests COMMAND hq_liveness_tests)
+    set_tests_properties(hq_liveness_tests PROPERTIES LABELS "unit;domain;liveness")
 
-    message(STATUS "Tests: Building hq_safety domain test application (hq_safety_tests)")
+    message(STATUS "Tests: Building hq_liveness domain test application (hq_liveness_tests)")
   endif()
 
   # ---- hq_puzzle domain logic tests ----
@@ -172,6 +172,27 @@ if(NOT ESP_PLATFORM)
     set_tests_properties(hq_can_tests PROPERTIES LABELS "unit;fieldbus;can")
 
     message(STATUS "Tests: Building hq_can service tests (hq_can_tests)")
+  endif()
+
+  # ---- hq_j1939 tests ----
+  # Two J1939 nodes on the in-process virtual CAN bus with a fake protocol
+  # clock: address claim and contention, single-frame and multi-packet
+  # transfers, protocol timeouts.
+  if(CONFIG_HQ_J1939)
+    find_package(Threads REQUIRED)
+    add_executable(hq_j1939_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/j1939/hq_j1939_test.c
+    )
+    target_include_directories(hq_j1939_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+    target_compile_options(hq_j1939_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_j1939_tests hq_j1939 hq_can hq_hal hq_osal unity Threads::Threads)
+    add_test(NAME hq_j1939_tests COMMAND hq_j1939_tests)
+    set_tests_properties(hq_j1939_tests PROPERTIES LABELS "unit;fieldbus;j1939" TIMEOUT 120)
+
+    message(STATUS "Tests: Building hq_j1939 tests (hq_j1939_tests)")
   endif()
 
   # ---- HAL API contract host unit tests ----
@@ -1502,6 +1523,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_SRC_DIR}/include
       PRIVATE ${HA_TEST_DIR}
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
@@ -1516,6 +1538,24 @@ if(NOT ESP_PLATFORM)
       target_include_directories(hq_homeassistant_tests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
       )
+    endif()
+
+    # The entity table generated from contracts/devices/rgb_lamp.yaml (ARCH-21)
+    # must be accepted by the adapter: the generated header is a build artefact
+    # in the build directory, and the case is compiled in when the tooling
+    # modules (PyYAML, jsonschema) are importable.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/codegen.cmake)
+    execute_process(
+      COMMAND "${HQ_PYTHON_EXECUTABLE}" -c "import yaml, jsonschema"
+      RESULT_VARIABLE HQ_CODEGEN_MODULES_RESULT OUTPUT_QUIET ERROR_QUIET)
+    if(HQ_CODEGEN_MODULES_RESULT EQUAL 0)
+      hq_codegen_contract_header(
+        ${HQ_REPO_ROOT}/contracts/devices/rgb_lamp.yaml HQ_RGB_LAMP_HEADER)
+      target_sources(hq_homeassistant_tests PRIVATE ${HQ_RGB_LAMP_HEADER})
+      target_include_directories(hq_homeassistant_tests PRIVATE ${HQ_CODEGEN_OUT_DIR})
+      target_compile_definitions(hq_homeassistant_tests PRIVATE HQ_TEST_GENERATED_ENTITIES=1)
+    else()
+      message(STATUS "Tests: PyYAML/jsonschema missing, generated-entity case of hq_homeassistant_tests skipped")
     endif()
 
     target_compile_options(hq_homeassistant_tests PRIVATE
@@ -1550,6 +1590,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_verified_transport_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_SRC_DIR}/include
       PRIVATE ${HA_TEST_DIR}
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
@@ -1612,6 +1653,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_will_broker_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_WILL_SRC_DIR}/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
@@ -1645,7 +1687,7 @@ if(NOT ESP_PLATFORM)
   # ---- Home Assistant dimmable light against a real broker ----
   # Drives the real adapter and the real mqtt_app against the plaintext
   # Mosquitto the broker harness starts on 127.0.0.1:1889: the discovery
-  # documents of the whole platform entity set, the on/off and brightness
+  # documents of the whole example entity set, the on/off and brightness
   # command flow of the dimmable light (including the result topic), and the
   # rejection of an out-of-bounds brightness - all on the wire, as Home
   # Assistant sees them.
@@ -1667,6 +1709,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_broker_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_BROKER_SRC_DIR}/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
@@ -1722,6 +1765,7 @@ if(NOT ESP_PLATFORM)
     )
 
     target_include_directories(hq_homeassistant_mtls_broker_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../examples/common
       PRIVATE ${HA_BROKER_SRC_DIR}/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include

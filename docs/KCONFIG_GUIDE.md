@@ -350,7 +350,7 @@ connectivity dependency, so a fieldbus-only or offline profile still reaches
 | `HQ_APP_GATE_PROVISIONING` | Provisioning finished (when provisioning is enabled) | `HQ_APP_SERVICES`, `HQ_APP_GATE_NETWORK`, `HQ_WIFI_PROVISIONING` | `y` |
 | `HQ_APP_GATE_TLS` | TLS session to the broker verified | `HQ_APP_SERVICES`, `HQ_MQTT` | `y` |
 | `HQ_APP_GATE_SYNC` | Integration published its initial desired state | `HQ_APP_SERVICES`, `HQ_THINGSBOARD` | `y` |
-| `HQ_APP_GATE_HEARTBEAT` | First heartbeat of the local safety logic observed | `HQ_APP_SERVICES` | `y` |
+| `HQ_APP_GATE_HEARTBEAT` | First heartbeat of the local liveness logic observed | `HQ_APP_SERVICES` | `y` |
 
 All gates default to `y`, which preserves the historical behaviour (every gate
 was always evaluated); a gate whose dependencies are disabled resolves to `n`

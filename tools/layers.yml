@@ -20,7 +20,7 @@ layers:
   hal: {allowed: [core]}
   # io             - buttons, outputs; may use hal and core
   io: {allowed: [core, hal]}
-  # domain         - pure logic (safety, puzzle, hvac); core + io interfaces
+  # domain         - pure logic (liveness, puzzle, hvac); core + io interfaces
   domain: {allowed: [core, io]}
   # connectivity   - network, wifi, mqtt, ota_http; core + hal
   connectivity: {allowed: [core, hal]}
@@ -44,10 +44,12 @@ components:
   hq_hal: hal
   # fieldbus
   hq_can: fieldbus
+  hq_j1939: fieldbus
+  hq_canopen: fieldbus
   # io
   hq_input: io
   # domain
-  hq_safety: domain
+  hq_liveness: domain
   hq_puzzle: domain
   # connectivity
   hq_net: connectivity

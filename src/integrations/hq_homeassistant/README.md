@@ -94,8 +94,8 @@ homeassistant/<component>/<node_id>/<object_id>/config
 ```
 
 For a `switch` description (node `lamp01`, site `default`) — this is the
-generic builder example, *not* the platform entity set, which describes the
-dimmable `light` of "The platform entity set" below:
+generic builder example, *not* the example entity set, which describes the
+dimmable `light` of "The entity set" below:
 
 ```json
 {
@@ -157,7 +157,7 @@ document, and both commands stay on `hq/v1/<site>/<id>/cmd/<name>`:
 ```
 
 (The document above is a description that overrides every optional key; the
-platform entity set itself leaves `on_command_type` at Home Assistant's default
+example entity set itself leaves `on_command_type` at Home Assistant's default
 `last`, so that key is omitted from the published document — see "The platform
 entity set" below.)
 
@@ -179,7 +179,7 @@ entity set" below.)
 
 ### RGB light
 
-A product with a colour output sets `hq_integration_config_t::rgb_light`. The
+A product with a colour output gives its light entity a `color_path` and `color_command` (see `smart_home_entities_rgb` in `examples/common/smart_home_entities.h`). The
 light is still ONE Home Assistant entity (same discovery topic and unique id);
 its document adds the colour, which Home Assistant shows as a colour picker:
 
@@ -194,7 +194,7 @@ its document adds the colour, which Home Assistant shows as a colour picker:
 ```
 
 * The state document carries `light.rgb` as `[red, green, blue]`, each
-  `0..HQ_INTEGRATION_LIGHT_COLOR_MAX` (255); the template renders it as the
+  `0..255`; the template renders it as the
   `red,green,blue` string Home Assistant expects.
 * `set_color` delivers `{"red":0..255,"green":0..255,"blue":0..255}` to the
   handler. Colour and brightness are two commands: when a light has both a
@@ -208,10 +208,19 @@ its document adds the colour, which Home Assistant shows as a colour picker:
   adapter then publishes the dimmable light document instead and logs a warning
   (the colour command keeps working, only the colour picker is missing).
 
-## The platform entity set
+## The entity set
 
-The state document the platform publishes is described once, in
-`ha_integration.c`:
+The adapter has no built-in entities. The product passes its own set in
+`hq_integration_config_t::entities` / `entity_count` (up to
+`HQ_INTEGRATION_ENTITIES_MAX`); each `hq_integration_entity_t` names a kind
+(sensor, binary sensor, light), the paths it reads in the state document and
+the commands it sends. Strings are not copied and must outlive the adapter. A
+product with no entities publishes no discovery. The set used by the example,
+and by the tests, is in `examples/common/smart_home_entities.h`:
+
+**Migration:** `rgb_light` and `HQ_INTEGRATION_LIGHT_*` were removed; pass
+`entities` instead (`smart_home_entities_rgb` for the colour light).
+
 
 ```json
 {
@@ -223,13 +232,13 @@ The state document the platform publishes is described once, in
 
 | Entity | Home Assistant component | Value template | Command |
 | --- | --- | --- | --- |
-| `light` | `light` (dimmable, `light.on` / `light.brightness`; RGB with `rgb_light`: `light.rgb`) | `value_json.light.on`, `value_json.light.brightness`, `value_json.light.rgb` | `set_light`, `set_brightness`, `set_color` (RGB only) |
+| `light` | `light` (dimmable, `light.on` / `light.brightness`; RGB with a colour path: `light.rgb`) | `value_json.light.on`, `value_json.light.brightness`, `value_json.light.rgb` | `set_light`, `set_brightness`, `set_color` (RGB only) |
 | `uptime` | `sensor` (ms, `measurement`) | `value_json.uptime_ms` | — |
 | `online` | `binary_sensor` (`connectivity`) | `value_json.state == 'online'` | — |
 
 The dimmable light is one Home Assistant `light` entity, not a `switch` plus a
 separate brightness widget: Home Assistant shows a single control whose
-brightness range is `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`
+brightness range is `brightness_scale` = the entity's `level_max`
 (100), so its own 0..255 brightness is converted to and from the device range in
 both directions. `on_command_type` stays at Home Assistant's default `last`, so
 switching the light on sends `set_brightness` before `set_light`.

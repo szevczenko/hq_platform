@@ -52,8 +52,8 @@
  *     Home Assistant's ON/OFF into that object, and a raw ON/OFF is delivered
  *     as `{"payload":"ON"}`);
  *   - `set_brightness` carries `{"brightness":0..100}` (the payload of
- *     `brightness_command_template`), the documented platform range
- *     (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX). A brightness of 0 switches the
+ *     `brightness_command_template`), the documented lamp range
+ *     (SMART_HOME_BRIGHTNESS_MAX). A brightness of 0 switches the
  *     lamp off, any other value switches it on; a value outside the range is
  *     rejected with the reason in the response instead of being clamped.
  *
@@ -91,6 +91,7 @@
 
 #include "cJSON.h"
 #include "hq_app_state.h"
+#include "smart_home_entities.h"
 #include "hq_integration.h"
 #include "osal_log.h"
 #include "osal_ota.h"
@@ -172,9 +173,9 @@
 #define SMART_HOME_HA_DEFAULT_PUBLISH_MS 5000u
 #define SMART_HOME_HA_STATE_DOCUMENT_MAX 256u
 
-/** Brightness range of the lamp: the platform contract value, which is also
+/** Brightness range of the lamp: the lamp's range, which is also
  * what the discovery document of the integration advertises. */
-#define SMART_HOME_HA_BRIGHTNESS_MAX HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX
+#define SMART_HOME_HA_BRIGHTNESS_MAX SMART_HOME_BRIGHTNESS_MAX
 /** Brightness a fresh device starts with (and the one `set_light` restores). */
 #define SMART_HOME_HA_DEFAULT_BRIGHTNESS 100
 
@@ -668,6 +669,8 @@ static bool smart_home_integration_start(void)
 	config.device_name = SMART_HOME_HA_DEVICE_NAME;
 	config.site_id = s_ctx.site_id;
 	config.keepalive_sec = 30;
+	config.entities = smart_home_entities;
+	config.entity_count = SMART_HOME_ENTITY_COUNT;
 	/* Empty unless the runtime knobs supply them: a plaintext profile passes
 	 * no TLS material at all, a TLS one passes its certificate store paths. */
 	config.ca_path = s_ctx.ca_path;

@@ -167,6 +167,19 @@
           "items": {
             "$ref": "#/$defs/identifier"
           }
+        },
+        "integration": {
+          "description": "Presents the entity to Home Assistant as one dimmable light. Without it every numeric, string or enum state field becomes a sensor (see docs/CONTRACTS.md).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "power", "power_command"],
+          "properties": {
+            "component": {"const": "light"},
+            "power": {"description": "Bool state field: on/off.", "$ref": "#/$defs/identifier"},
+            "power_command": {"description": "Command that switches the light.", "$ref": "#/$defs/identifier"},
+            "level": {"description": "uint state field with a max: the brightness.", "$ref": "#/$defs/identifier"},
+            "level_command": {"description": "Command that sets the brightness.", "$ref": "#/$defs/identifier"}
+          }
         }
       }
     },

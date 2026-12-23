@@ -55,6 +55,7 @@ sudo slcand -o -c -s6 /dev/ttyACM0 can0 && sudo ip link set can0 up
 | `hal_can_socketcan_tests` | the same on SocketCAN; skipped (exit 77) without the interface | `vcan0`, or `HQ_TEST_CAN_IFACE=<iface>` |
 | `hal_can_twai_tests` | ESP dispatcher and TWAI backend against a driver test double | nothing |
 | `hq_can_tests` | `hq_can` service on the virtual bus | nothing |
+| `hq_j1939_tests` | `hq_j1939` on the virtual bus with a fake protocol clock: claim, contention, BAM, RTS/CTS, timeouts | nothing |
 
 `hal_can_socketcan_tests` on a real adapter needs a second node on the bus that
 ACKs frames (for example the ESP32 with a transceiver); without one the kernel
@@ -63,3 +64,38 @@ transmit queue does not drain and `test_frames_arrive_in_order` reports
 
 Diagnostics from the command line (`hq_cmd`): `can status`, `can send`,
 `can dump` (see `docs/HQ_CMD.md`).
+
+## J1939 (`hq_j1939`)
+
+`hq_j1939` sits on one `hq_can` instance and is one node (one NAME, one
+address). It provides the address claim (the lower NAME wins; an
+arbitrary-address-capable node moves to 128..247, otherwise it reports
+`cannot-claim`), `hq_j1939_send()` / `on_message` for parameter groups, and the
+transport protocol for 9 .. `CONFIG_HQ_J1939_MAX_MESSAGE` bytes (BAM to the
+global address, RTS/CTS to a specific one). It has no PGN catalogue: the
+application encodes its own. It is a communication building block, not a
+functional-safety element. ISOBUS is not covered.
+
+Time-dependent work (claim wait, BAM pacing, timeouts) advances in
+`hq_j1939_poll()`, called from one task at least every 10 ms. Note that the
+arbitrary-address bit is bit 63 of the NAME, so a capable node always has a
+numerically higher NAME than a non-capable one and loses a conflict with it.
+
+## CANopen (`hq_canopen`)
+
+`HQ_CANOPEN` adds CANopenNode (`third_party/CANopenNode`, Apache-2.0, v4.1)
+on top of `hq_can`: the stack core (NMT/heartbeat, SDO server, PDO, emergency,
+SYNC, TIME) and a driver (`CO_driver_target.h`, `hq_canopen_driver.c`) that
+sends with `hq_can_send()` and receives through one `hq_can` consumer. Frames
+`hq_can` refuses are kept and retried by `CO_CANmodule_process()`; bus health
+maps to the stack's error status.
+
+The object dictionary belongs to the product, and CANopenNode's `CANopen.c`
+includes it, so a product compiles `${HQ_CANOPEN_NODE_SOURCE}` with its own
+`OD.c` and uses `hq_canopen` for the rest (see `examples/escape_room/CMakeLists.txt`).
+The stack allocates its objects with `calloc` once in `CO_new()`; the object
+dictionary is global, so one CANopen node per process. Not built:
+storage to non-volatile memory, LSS, SDO client, LED indicators, ASCII gateway,
+SRDO. This is a communication building block, not a functional-safety element.
+The escape-room reference (`examples/escape_room`) is the first user; its COB-ID
+layout is documented in its README.

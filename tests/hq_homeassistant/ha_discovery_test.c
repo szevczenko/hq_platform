@@ -118,7 +118,7 @@ static const ha_discovery_entity_t k_on_off_light = {
 	.command = "set_light",
 };
 
-/* The RGB light of the platform entity set: the brightness pair plus the RGB
+/* The RGB light of the example entity set: the brightness pair plus the RGB
  * pair, all four templates over the one state document. */
 static const ha_discovery_entity_t k_rgb_light = {
 	.object_id = "light",

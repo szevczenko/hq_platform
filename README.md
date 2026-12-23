@@ -84,7 +84,7 @@ CANopen, J1939/ISOBUS, CAN FOTA); no component lives there yet.
 | `src/core/hq_app_services` | `hq_app_services` | core | JSON documents, device info, application lifecycle state machine |
 | `src/hal/hq_hal` | `hq_hal` | hal | Hardware abstraction layer; public API in `src/hal/hq_hal/include`. The directory basename is the ESP-IDF component name, so it never shadows the framework `hal` component |
 | `src/io/hq_input` | `hq_input` | io | Buttons / input events on top of the HAL |
-| `src/domain/hq_safety` | `hq_safety` | domain | Pure heartbeat/watchdog and fail-safe logic (injected clock, no I/O) |
+| `src/domain/hq_liveness` | `hq_liveness` | domain | Pure heartbeat/watchdog and fail-safe logic (injected clock, no I/O) |
 | `src/domain/hq_puzzle` | `hq_puzzle` | domain | Escape-room puzzle API: C vtable, state machine, static puzzle list |
 | `src/connectivity/hq_wifi` | `hq_wifi` | connectivity | Wi-Fi management |
 | `src/connectivity/hq_mongoose` | `hq_mongoose` | connectivity | Mongoose networking layer: HTTP/DNS engine, poll-thread process, captive DNS responder |
@@ -135,7 +135,7 @@ my_app/
 │     │  ├─ core/hq_osal/
 │     │  ├─ hal/hq_hal/
 │     │  ├─ io/hq_input/
-│     │  ├─ domain/hq_safety/
+│     │  ├─ domain/hq_liveness/
 │     │  ├─ domain/hq_puzzle/
 │     │  ├─ connectivity/hq_wifi/
 │     │  ├─ connectivity/hq_mongoose/
@@ -250,9 +250,9 @@ component:
 | `hq_ota_http` | `src/connectivity/hq_ota_http/include` | `hq_ota_http.h` |
 | `hq_wifi` | `src/connectivity/hq_wifi` | `wifi_config.h`, `wifi_managment.h`, `wifi_utils.h`, `wifi_hal_driver.h` |
 | `hq_wifi_provisioning` | `src/connectivity/hq_wifi_provisioning` | `wifi_http_provisioning.h`, `wifi_provisioning_controller.h` |
-| `hq_integration` | `src/integrations/hq_integration/include` | `hq_integration.h` (integration contract: init, publish_state, on_command, status; the verified-TLS configuration fields and the platform state document) |
+| `hq_integration` | `src/integrations/hq_integration/include` | `hq_integration.h` (integration contract: init, publish_state, on_command, status; the verified-TLS configuration fields and the state document) |
 | `hq_thingsboard` | `src/integrations/hq_thingsboard/include` | all `tb_*.h` (e.g. `tb_client.h`, `tb_telemetry.h`, `tb_attributes.h`, `tb_rpc.h`, `tb_provision.h`, `tb_claim.h`, `tb_firmware_update.h`) |
-| `hq_homeassistant` | `src/integrations/hq_homeassistant/include` | `ha_discovery.h` (discovery builder for products that describe their own entity set; application code that publishes the platform state document does not need it) |
+| `hq_homeassistant` | `src/integrations/hq_homeassistant/include` | `ha_discovery.h` (discovery builder for products that describe their own entity set; application code that publishes the state document does not need it) |
 
 Uses:
 
@@ -522,7 +522,8 @@ exactly what it compared before.
 
 ### 3. Dimmable light entity (G3)
 
-The platform entity set describes a dimmable Home Assistant `light` in the
+The example's entity set (`examples/common/smart_home_entities.h`, passed to the
+adapter in `hq_integration_config_t::entities`) describes a dimmable Home Assistant `light` in the
 *default* schema, over one state document:
 
 ```json
@@ -535,7 +536,7 @@ The platform entity set describes a dimmable Home Assistant `light` in the
 | `uptime` | `sensor` | `uptime_ms` | — |
 | `online` | `binary_sensor` | `state` | — |
 
-`brightness_scale` is `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` (100), so Home
+`brightness_scale` is the entity's `level_max` (`SMART_HOME_BRIGHTNESS_MAX`, 100), so Home
 Assistant converts between its own 0..255 brightness and the device range in
 both directions. `on_command_type` stays at Home Assistant's default `last`.
 The adapter adds no brightness policy: it forwards both commands to the single

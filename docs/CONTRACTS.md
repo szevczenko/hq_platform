@@ -104,6 +104,36 @@ entities:
       - solved
 ```
 
+### 3.1.1 Integration entities
+
+The same contract feeds the entity table of `hq_integration_config_t::entities`
+(ARCH-20/21). Define `HQ_CONTRACT_INTEGRATION_ENTITIES` before including the
+generated header and pass `hq_contract_<id>_integration_entities` and
+`HQ_CONTRACT_<ID>_INTEGRATION_ENTITY_COUNT` to the integration. State paths are
+`<entity>.<state field>` in the state document the product publishes.
+
+* An entity with an `integration` block (`component: light`, `power` = a bool
+  state field, `power_command`, optionally `level` = a `uint` state field with
+  `max` and `level_command`) becomes ONE dimmable light; its other state fields
+  are not exposed.
+* Every other entity gives one sensor per numeric, string or enum state field
+  (`<entity>_<field>`, at most 32 characters; at most 8 entities in all).
+  Bool fields have no sensor form and are skipped.
+* The adapter sends `{"payload":"ON"|"OFF"}` (or `{"on":bool}`) on the power
+  command and `{"brightness":N}` on the level command; a handler validating
+  against the contract must accept the former (the level command must declare a
+  `brightness` parameter, checked by the generator).
+* A table the generator cannot build (id over 32 characters, more than 8
+  entities, duplicate ids or commands, path over 48 characters, a path segment
+  named like a dict method such as `values`) produces `#error` only when
+  `HQ_CONTRACT_INTEGRATION_ENTITIES` is defined; other consumers of the header
+  are unaffected.
+* Colour is not part of the contract mapping yet (a `#rrggbb` string is not the
+  `[r,g,b]` array the light colour needs).
+
+The generator writes into the build directory and accepts a contract anywhere
+on disk, so a product keeps its contract in its own repository.
+
 ### 3.2 Commands
 
 A command is published on `hq/v1/<site_id>/<device_id>/cmd/<id>`; the

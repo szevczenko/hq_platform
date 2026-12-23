@@ -170,6 +170,7 @@ static cJSON *build_device_object(const ha_discovery_device_t *device)
 					      HA_DISCOVERY_DEFAULT_MODEL :
 					      device->model);
 	add_optional_string(object, "sw_version", device->sw_version);
+	add_optional_string(object, "via_device", device->via_device);
 
 	return object;
 }

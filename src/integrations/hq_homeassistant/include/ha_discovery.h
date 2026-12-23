@@ -52,9 +52,10 @@
  *
  * @note Application code that only publishes state and receives commands needs
  *       none of this: it includes hq_integration.h, and the integration
- *       publishes the discovery documents of the platform entity set itself
- *       (see ha_integration.c). The header exists for products that describe
- *       their own entity set and for the unit tests of the wire format.
+ *       publishes the discovery documents of the entity set the product
+ *       passes in hq_integration_config_t (see ha_integration.c). The header
+ *       exists for products that describe their own entity set and for the
+ *       unit tests of the wire format.
  *******************************************************************************
  */
 
@@ -314,6 +315,9 @@ typedef struct ha_discovery_device {
 	const char *model;
 	/** Firmware version reported in the device block; optional. */
 	const char *sw_version;
+	/** Device this one is reached through (a gateway's node id), written as
+	 *  `via_device`; optional. */
+	const char *via_device;
 } ha_discovery_device_t;
 
 /* ------------------------------------------------------------------------- */

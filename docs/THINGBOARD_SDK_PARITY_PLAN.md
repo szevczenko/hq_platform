@@ -120,7 +120,11 @@ meaningful. Add the POSIX targets to `examples/posix/CMakeLists.txt`. Each demo
 must support compile-time overrides for MQTT URL, client ID, token/password,
 and device name, and must log its connection lifecycle.
 
-- [ ] **`thingboard_telemetry_attributes_demo`**
+> **ARCH-06:** the telemetry/attributes, attributes and RPC demos were removed.
+> Their behaviour is covered by `tests/thingsboard` (`tb_tests_telemetry.c`,
+> `tb_tests_attributes_rpc.c`) and exercised end to end by `thingboard_rgb_lamp`.
+
+- [x] ~~`thingboard_telemetry_attributes_demo`~~ (removed, ARCH-06)
   - Send scalar telemetry, timestamped telemetry JSON, client attributes, and
     a small telemetry batch.
   - Demonstrate QoS and publish-failure handling once the P1 API exists.
@@ -128,14 +132,14 @@ and device name, and must log its connection lifecycle.
     and `hardware_specs_sender.py`.
   - Tests: JSON topic/payload shape and split batches.
 
-- [x] **`thingboard_attributes_demo`**
+- [x] ~~`thingboard_attributes_demo`~~ (removed, ARCH-06)
   - Request client and shared attributes, subscribe to all updates, and show
     optional per-key callback behavior.
   - Mirrors Python: `request_attributes.py` and
     `subscription_to_attrs.py`.
   - Tests: response matching, timeout, callback dispatch, and reconnection.
 
-- [x] **`thingboard_rpc_demo`**
+- [x] ~~`thingboard_rpc_demo`~~ (removed, ARCH-06)
   - Receive a server-side RPC, validate method/parameters, reply, then issue
     a client-side RPC and handle the asynchronous response or timeout.
   - Mirrors Python: `client_rpc_request.py` plus server-RPC handling.

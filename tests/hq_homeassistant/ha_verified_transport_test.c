@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "hq_integration.h"
+#include "smart_home_entities.h"
 #include "mqtt_app_mock.h"
 #include "mqtt_config.h"
 #include "osal_dir.h"
@@ -68,6 +69,8 @@ static const hq_integration_config_t k_tls_config = {
 	.integration_id = HA_VT_NODE_ID,
 	.credential = "secret",
 	.device_name = "Lamp",
+	.entities = smart_home_entities,
+	.entity_count = SMART_HOME_ENTITY_COUNT,
 	.ca_path = HA_VT_CA_PATH,
 	.client_cert_path = HA_VT_CLIENT_CERT_PATH,
 	.client_key_path = HA_VT_CLIENT_KEY_PATH,

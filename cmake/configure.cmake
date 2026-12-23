@@ -94,6 +94,20 @@ set(HQ_CONFIG_CMAKE "${HQ_CONFIG_DIR}/hq_config.cmake")
 # on, choice), and scripts/validate_config.py turns a defconfig that asks for
 # an impossible combination into a configure-time error naming the symbol and
 # the dependency it is missing.
+# Product extension point (ARCH-32): a product outside this repository sets
+# HQ_PRODUCT_DIR (cmake -DHQ_PRODUCT_DIR=<dir>) to a directory whose Kconfig
+# file declares its own symbols. The root Kconfig reads it through the
+# environment, so every tool below sees the same tree.
+if(DEFINED HQ_PRODUCT_DIR AND NOT HQ_PRODUCT_DIR STREQUAL "")
+  get_filename_component(HQ_PRODUCT_DIR "${HQ_PRODUCT_DIR}" ABSOLUTE)
+  if(NOT EXISTS "${HQ_PRODUCT_DIR}/Kconfig")
+    message(FATAL_ERROR "HQ_PRODUCT_DIR=${HQ_PRODUCT_DIR} has no Kconfig file")
+  endif()
+  set(ENV{HQ_PRODUCT_DIR} "${HQ_PRODUCT_DIR}")
+else()
+  unset(ENV{HQ_PRODUCT_DIR})
+endif()
+
 execute_process(
   COMMAND ${_hq_python}
     ${HQ_REPO_ROOT}/scripts/validate_config.py

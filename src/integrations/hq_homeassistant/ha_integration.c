@@ -7,7 +7,7 @@
  * through the integration-neutral API:
  *
  *   - init            -> mqtt_config/mqtt_app start, discovery publication
- *                        (one document per entity of the platform entity set)
+ *                        (one document per entity of the product's entity set)
  *                        and the `online` availability message,
  *   - publish_state   -> the state document on hq/v1/<site>/<id>/state,
  *   - on_command      -> subscription of hq/v1/<site>/<id>/cmd/+,
@@ -16,15 +16,14 @@
  *
  * The entity set
  * --------------
- * The state document the platform publishes (`hq_integration_publish_state()`)
- * is described once, in s_entities: the dimmable light, the uptime sensor and
- * the online binary sensor. Those are the entities Home Assistant is told about
- * during init(); the value templates read the members of the state document, so
- * a product that publishes the documented state document is fully described
- * without a line of discovery code.
+ * The application passes its entities (hq_integration_config_t::entities)
+ * to init(). Each descriptor is mapped to one discovery document: the paths
+ * become value templates over the state document, the commands become
+ * `hq/v1/<site>/<id>/cmd/<name>` topics. A product that publishes a state
+ * document with the members its descriptors name is fully described without a
+ * line of discovery code. The platform itself fixes no entity set.
  *
- * The light is the writable entity of the set and carries two commands,
- * `set_light` and `set_brightness` (see the comment above s_entities). Both are
+ * A light carries up to three commands (on/off, level, colour). They are
  * delivered to the single handler registered with hq_integration_on_command()
  * with the same bounds and response semantics as every other command: the
  * payload as a JSON object, and the handler's answer published on
@@ -95,129 +94,294 @@
 #define HA_DEFAULT_RECONNECT_INITIAL_DELAY_MS 30000u
 #define HA_DEFAULT_RECONNECT_MAX_DELAY_MS 300000u
 
-/**
- * Brightness scale the platform entity set advertises for the dimmable light
- * (`brightness_scale` of the discovery document), and therefore the range of
- * the `light.brightness` member of the state document.
- *
- * It is the platform contract value (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX), so
- * the discovered range equals the documented one. The adapter does not enforce
- * it - the handler owns the lamp - and a product with a narrower range answers
- * with HQ_INTEGRATION_COMMAND_REJECTED, which Home Assistant shows as a failed
- * command and the next state publication corrects.
- */
-#define HA_BRIGHTNESS_SCALE HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX
-
 #define HA_TOPIC_STATE_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
 #define HA_TOPIC_COMMAND_MAX_LEN HA_DISCOVERY_TOPIC_MAX_LEN
 
 /* ------------------------------------------------------------------------- */
-/* The platform entity set                                                   */
+/* Entities: descriptor -> discovery description                             */
 /* ------------------------------------------------------------------------- */
 
-/*
- * The entities below describe the state document of the platform
- * (hq_integration.h, "The platform state document"):
- *
- *   {
- *     "light": { "on": true, "brightness": 42 },
- *     "uptime_ms": 1234,
- *     "state": "online"
- *   }
- *
- * Every value template reads one member of that document, so Home Assistant
- * receives the value without a second topic.
- *
- * `light` is a dimmable light in Home Assistant's *default* schema: the state
- * and the brightness are two templates over the same state document, and both
- * commands stay on the `cmd/<name>` namespace of the contract:
- *
- *   - set_light      hq/v1/<site>/<id>/cmd/set_light
- *                    Home Assistant's own "ON"/"OFF" payload, delivered to the
- *                    handler as {"payload": "ON"|"OFF"} (or as {"on": true} for
- *                    a client that publishes the object directly);
- *   - set_brightness hq/v1/<site>/<id>/cmd/set_brightness
- *                    {"brightness": 0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX},
- *                    templated from the 1..brightness_scale value Home
- *                    Assistant sends.
- *
- * The adapter does no brightness policy of its own: it forwards both payloads
- * to the registered handler and relays its answer, so the application owns the
- * lamp and its range (see HA_BRIGHTNESS_SCALE and the hq_integration.h
- * contract).
- */
-static const ha_discovery_entity_t s_entities[] = {
-	{
-		.object_id = "light",
-		.name = "Light",
-		.component = HA_DISCOVERY_COMPONENT_LIGHT,
-		.value_template =
-			"{{ 'ON' if value_json.light.on else 'OFF' }}",
-		.command = "set_light",
-		.brightness_value_template =
-			"{{ value_json.light.brightness }}",
-		.brightness_command = "set_brightness",
-		.brightness_command_template = "{\"brightness\": {{ value }}}",
-		.brightness_scale = HA_BRIGHTNESS_SCALE,
-	},
-	{
-		.object_id = "uptime",
-		.name = "Uptime",
-		.component = HA_DISCOVERY_COMPONENT_SENSOR,
-		.value_template = "{{ value_json.uptime_ms }}",
-		.unit_of_measurement = "ms",
-		.state_class = "measurement",
-	},
-	{
-		.object_id = "online",
-		.name = "Online",
-		.component = HA_DISCOVERY_COMPONENT_BINARY_SENSOR,
-		.value_template =
-			"{{ 'ON' if value_json.state == 'online' else "
-			"'OFF' }}",
-		.device_class = "connectivity",
-	},
-};
+/* Templates are built from the dotted paths; these bounds follow from
+ * HQ_INTEGRATION_PATH_MAX_LEN and the fixed text around the path. */
+#define HA_TEMPLATE_VALUE_MAX 160u
+#define HA_TEMPLATE_SHORT_MAX 112u
+#define HA_ON_VALUE_MAX_LEN 32u
 
-#define HA_ENTITY_COUNT (sizeof(s_entities) / sizeof(s_entities[0]))
+static bool is_blank(const char *value);
 
-/*
- * The RGB variant of the `light` entity (`hq_integration_config_t::rgb_light`).
- * It replaces s_entities[0] in the discovery bundle and adds Home Assistant's
- * `rgb_*` keys to the same entity, so the device is still ONE light:
- *
- *   - the colour is read from the same state document, `light.rgb`
- *     (`[red, green, blue]`, 0..HQ_INTEGRATION_LIGHT_COLOR_MAX), through a
- *     template that renders it as `<red>,<green>,<blue>`;
- *   - set_color      hq/v1/<site>/<id>/cmd/set_color
- *                    {"red": 0..255, "green": 0..255, "blue": 0..255},
- *                    templated from the `red`/`green`/`blue` variables Home
- *                    Assistant provides.
- *
- * Home Assistant sends a colour at FULL brightness and the brightness on its
- * own topic when both are configured, so `set_color` changes the colour only and
- * `set_brightness` the brightness only. The adapter forwards the payloads and
- * relays the handler's answer, exactly like the two other light commands.
+typedef struct ha_entity_slot {
+	ha_discovery_entity_t description;
+	/* Descriptor of the colour-less variant used when the full document
+	 * does not fit the message limit. */
+	bool has_colour;
+	char value_template[HA_TEMPLATE_VALUE_MAX];
+	char level_template[HA_TEMPLATE_SHORT_MAX];
+	char colour_template[HA_TEMPLATE_SHORT_MAX];
+} ha_entity_slot_t;
+
+static bool name_is_valid(const char *value, size_t max_len)
+{
+	size_t length;
+
+	if (is_blank(value)) {
+		return false;
+	}
+	length = strlen(value);
+	if (length > max_len) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		char c = value[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		      c == '_')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* Home Assistant reads `value_json.<name>` as the attribute first, so a member
+ * named like a dict method would render the method, not the value. */
+static bool segment_is_valid(const char *segment, size_t length)
+{
+	static const char *const dict_methods[] = {
+		"clear",   "copy",       "fromkeys", "get",
+		"items",   "keys",       "pop",      "popitem",
+		"setdefault", "update",  "values",
+	};
+	bool digit_first = segment[0] >= '0' && segment[0] <= '9';
+
+	for (size_t i = 0; i < sizeof(dict_methods) / sizeof(dict_methods[0]);
+	     i++) {
+		if (strlen(dict_methods[i]) == length &&
+		    strncmp(segment, dict_methods[i], length) == 0) {
+			return false;
+		}
+	}
+	/* A segment starting with a digit is an index only when all digits. */
+	if (digit_first) {
+		for (size_t i = 0; i < length; i++) {
+			if (segment[i] < '0' || segment[i] > '9') {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static bool path_is_valid(const char *value)
+{
+	size_t length;
+
+	if (is_blank(value)) {
+		return false;
+	}
+	length = strlen(value);
+	if (length > HQ_INTEGRATION_PATH_MAX_LEN || value[0] == '.' ||
+	    value[length - 1u] == '.') {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		char c = value[i];
+		bool word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			    (c >= '0' && c <= '9') || c == '_';
+
+		if (c == '.') {
+			if (value[i + 1u] == '.') {
+				return false;
+			}
+		} else if (!word) {
+			return false;
+		}
+	}
+	for (const char *segment = value;;) {
+		const char *dot = strchr(segment, '.');
+		size_t len = dot != NULL ? (size_t)(dot - segment) :
+					   strlen(segment);
+
+		if (!segment_is_valid(segment, len)) {
+			return false;
+		}
+		if (dot == NULL) {
+			break;
+		}
+		segment = dot + 1;
+	}
+	return true;
+}
+
+/* The on value sits inside a Jinja string literal: no quote, backslash or
+ * control character. */
+static bool on_value_is_valid(const char *value)
+{
+	size_t length;
+
+	if (is_blank(value)) {
+		return false;
+	}
+	length = strlen(value);
+	if (length > HA_ON_VALUE_MAX_LEN) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		unsigned char c = (unsigned char)value[i];
+
+		if (c < 0x20u || c == '\'' || c == '"' || c == '\\' ||
+		    c == '{' || c == '}') {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool template_fits(int written, size_t capacity)
+{
+	return written > 0 && (size_t)written < capacity;
+}
+
+/**
+ * Validate one descriptor and build its discovery description. The strings
+ * of the descriptor are borrowed (they must outlive the session); only the
+ * templates are built into the slot.
  */
-static const ha_discovery_entity_t s_light_rgb = {
-	.object_id = "light",
-	.name = "Light",
-	.component = HA_DISCOVERY_COMPONENT_LIGHT,
-	.value_template = "{{ 'ON' if value_json.light.on else 'OFF' }}",
-	.command = "set_light",
-	.brightness_value_template = "{{ value_json.light.brightness }}",
-	.brightness_command = "set_brightness",
-	.brightness_command_template = "{\"brightness\": {{ value }}}",
-	.brightness_scale = HA_BRIGHTNESS_SCALE,
-	.rgb_value_template = "{{ value_json.light.rgb | join(',') }}",
-	.rgb_command = "set_color",
-	.rgb_command_template =
-		"{\"red\": {{ red }}, \"green\": {{ green }}, \"blue\": {{ blue }}}",
-};
+static bool build_slot(ha_entity_slot_t *slot,
+		       const hq_integration_entity_t *entity)
+{
+	ha_discovery_entity_t *d = &slot->description;
+	bool has_level;
+	bool has_colour;
+
+	memset(slot, 0, sizeof(*slot));
+	if (!name_is_valid(entity->id, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	    is_blank(entity->name) || !path_is_valid(entity->state_path)) {
+		return false;
+	}
+	d->object_id = entity->id;
+	d->name = entity->name;
+	d->unit_of_measurement = is_blank(entity->unit) ? NULL :
+								entity->unit;
+	d->device_class = is_blank(entity->device_class) ?
+				  NULL :
+				  entity->device_class;
+	d->state_class = is_blank(entity->state_class) ?
+				 NULL :
+				 entity->state_class;
+
+	switch (entity->kind) {
+	case HQ_INTEGRATION_ENTITY_SENSOR:
+		d->component = HA_DISCOVERY_COMPONENT_SENSOR;
+		d->value_template = slot->value_template;
+		return template_fits(snprintf(slot->value_template,
+					      sizeof(slot->value_template),
+					      "{{ value_json.%s }}",
+					      entity->state_path),
+				     sizeof(slot->value_template));
+
+	case HQ_INTEGRATION_ENTITY_BINARY_SENSOR:
+		d->component = HA_DISCOVERY_COMPONENT_BINARY_SENSOR;
+		if (!on_value_is_valid(entity->on_value)) {
+			return false;
+		}
+		d->value_template = slot->value_template;
+		return template_fits(snprintf(slot->value_template,
+					      sizeof(slot->value_template),
+					      "{{ 'ON' if value_json.%s == "
+					      "'%s' else 'OFF' }}",
+					      entity->state_path,
+					      entity->on_value),
+				     sizeof(slot->value_template));
+
+	case HQ_INTEGRATION_ENTITY_LIGHT:
+		break;
+	default:
+		return false;
+	}
+
+	/* Light: on/off, optional level, optional colour. */
+	d->component = HA_DISCOVERY_COMPONENT_LIGHT;
+	d->unit_of_measurement = NULL;
+	d->device_class = NULL;
+	d->state_class = NULL;
+	if (!name_is_valid(entity->command, HQ_INTEGRATION_COMMAND_NAME_MAX_LEN)) {
+		return false;
+	}
+	d->command = entity->command;
+	d->value_template = slot->value_template;
+	if (!template_fits(snprintf(slot->value_template,
+				    sizeof(slot->value_template),
+				    "{{ 'ON' if value_json.%s else 'OFF' }}",
+				    entity->state_path),
+			   sizeof(slot->value_template))) {
+		return false;
+	}
+
+	has_level = !is_blank(entity->level_path) ||
+		    !is_blank(entity->level_command) ||
+		    entity->level_max != 0;
+	if (has_level) {
+		if (!path_is_valid(entity->level_path) ||
+		    !name_is_valid(entity->level_command,
+				   HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) ||
+		    entity->level_max < HA_DISCOVERY_BRIGHTNESS_SCALE_MIN ||
+		    entity->level_max > HA_DISCOVERY_BRIGHTNESS_SCALE_MAX ||
+		    !template_fits(snprintf(slot->level_template,
+					    sizeof(slot->level_template),
+					    "{{ value_json.%s }}",
+					    entity->level_path),
+				   sizeof(slot->level_template))) {
+			return false;
+		}
+		d->brightness_value_template = slot->level_template;
+		d->brightness_command = entity->level_command;
+		d->brightness_command_template = "{\"brightness\": {{ value }}}";
+		d->brightness_scale = (int)entity->level_max;
+	}
+
+	has_colour = !is_blank(entity->color_path) ||
+		     !is_blank(entity->color_command);
+	if (has_colour) {
+		if (!path_is_valid(entity->color_path) ||
+		    !name_is_valid(entity->color_command,
+				   HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) ||
+		    !template_fits(snprintf(slot->colour_template,
+					    sizeof(slot->colour_template),
+					    "{{ value_json.%s | join(',') }}",
+					    entity->color_path),
+				   sizeof(slot->colour_template))) {
+			return false;
+		}
+		d->rgb_value_template = slot->colour_template;
+		d->rgb_command = entity->color_command;
+		d->rgb_command_template =
+			"{\"red\": {{ red }}, \"green\": {{ green }}, "
+			"\"blue\": {{ blue }}}";
+		slot->has_colour = true;
+	}
+	return true;
+}
 
 /* ------------------------------------------------------------------------- */
 /* State                                                                     */
 /* ------------------------------------------------------------------------- */
+
+/* A child device behind the gateway (ARCH-22). The entity array is the
+ * product's; discovery documents are built from it on demand, so a child costs
+ * no template buffers. */
+typedef struct ha_child {
+	bool used;
+	bool online;
+	bool subscribed;
+	/* Announcement progress: the mqtt_app command queue holds only a few
+	 * messages, so discovery and availability go out from the application
+	 * thread (pump_children()) and resume where a full queue stopped them. */
+	bool availability_due;
+	size_t announce_next;
+	char id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	char name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
+	const hq_integration_entity_t *entities;
+	size_t entity_count;
+} ha_child_t;
 
 typedef struct ha_integration_state {
 	bool initialized;
@@ -227,10 +391,13 @@ typedef struct ha_integration_state {
 	bool discovery_published;
 	/* Is the verified transport snapshot of this session applied by init()? */
 	bool verified_applied;
-	/* Does the light entity carry the RGB keys (config->rgb_light)? */
-	bool rgb_light;
+	size_t entity_count;
+	ha_entity_slot_t entities[HQ_INTEGRATION_ENTITIES_MAX];
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
+	hq_integration_child_command_fn_t child_handler;
+	void *child_user_data;
+	ha_child_t children[HQ_INTEGRATION_CHILDREN_MAX];
 	int32_t last_error;
 	uint32_t published_states;
 	uint32_t received_commands;
@@ -434,7 +601,7 @@ static hq_integration_result_t configure_transport(void)
 /* ------------------------------------------------------------------------- */
 
 /**
- * Publish the discovery document of every entity of the platform entity set.
+ * Publish the discovery document of every entity of the device.
  *
  * A document Home Assistant cannot consume (an entity whose description does
  * not fit the MQTT message limit, for example) is logged and skipped: one
@@ -442,55 +609,127 @@ static hq_integration_result_t configure_transport(void)
  *
  * @return true when every document was handed to the transport.
  */
-static bool publish_discovery(void)
+/* Publish the discovery document of one entity of @p device. */
+static bool publish_entity_discovery(const ha_discovery_device_t *device,
+				     const ha_entity_slot_t *slot)
 {
 	char topic[HA_DISCOVERY_TOPIC_MAX_LEN];
 	char payload[HA_DISCOVERY_PAYLOAD_MAX_BYTES];
+	const ha_discovery_entity_t *entity = &slot->description;
+	ha_discovery_entity_t plain;
+
+	/* A light whose colour keys make the document too large for the message
+	 * limit (a very long device identity) is published without them: the
+	 * device stays usable and keeps the colour command, only Home Assistant
+	 * offers no colour picker. */
+	if (slot->has_colour &&
+	    ha_discovery_payload(device, entity, payload, sizeof(payload)) !=
+		    HA_DISCOVERY_OK) {
+		plain = slot->description;
+		plain.rgb_value_template = NULL;
+		plain.rgb_command = NULL;
+		plain.rgb_command_template = NULL;
+		entity = &plain;
+		osal_log_warning("[ha] colour light document does not fit; "
+				 "publishing the light without colour keys");
+	}
+
+	if (ha_discovery_config_topic(device, entity, topic, sizeof(topic)) !=
+		    HA_DISCOVERY_OK ||
+	    ha_discovery_payload(device, entity, payload, sizeof(payload)) !=
+		    HA_DISCOVERY_OK) {
+		osal_log_warning("[ha] discovery document of '%s' not built",
+				 entity->object_id);
+		return false;
+	}
+
+	if (!mqtt_app_post_data(topic, payload, HA_PUBLISH_QOS)) {
+		osal_log_warning("[ha] discovery publication of '%s' failed",
+				 entity->object_id);
+		return false;
+	}
+
+	osal_log_info("[ha] discovery %s -> %s", topic, payload);
+	return true;
+}
+
+static void child_device(const ha_child_t *child, ha_discovery_device_t *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->node_id = child->id;
+	out->device_name = child->name;
+	out->site_id = s_integration.site_id;
+	out->via_device = s_integration.integration_id;
+}
+
+static bool publish_child_availability(const ha_child_t *child)
+{
+	ha_discovery_device_t device;
+	char topic[HA_TOPIC_STATE_MAX_LEN];
+
+	if (!s_integration.connected) {
+		return false;
+	}
+	child_device(child, &device);
+	if (ha_discovery_availability_topic(&device, topic, sizeof(topic)) !=
+		    HA_DISCOVERY_OK ||
+	    !mqtt_app_post_data(topic,
+				child->online ? HA_AVAILABILITY_ONLINE :
+						HA_AVAILABILITY_OFFLINE,
+				HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		return false;
+	}
+	return true;
+}
+
+/* One scratch slot for the application-thread paths (pump, add, remove): a
+ * slot is about 0.5 KB, which stays off the stack. Not used by the transport
+ * callbacks. */
+static ha_entity_slot_t s_scratch_slot;
+
+/* Announce what is still due for every child; stops at the first message the
+ * transport queue refuses and resumes on the next call. */
+static void pump_children(void)
+{
+	if (!s_integration.initialized || !s_integration.connected) {
+		return;
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		ha_child_t *child = &s_integration.children[i];
+		ha_discovery_device_t device;
+
+		if (!child->used) {
+			continue;
+		}
+		child_device(child, &device);
+		while (child->announce_next < child->entity_count) {
+			if (build_slot(&s_scratch_slot,
+				       &child->entities[child->announce_next]) &&
+			    !publish_entity_discovery(&device,
+						      &s_scratch_slot)) {
+				return;
+			}
+			child->announce_next++;
+		}
+		if (child->availability_due) {
+			if (!publish_child_availability(child)) {
+				return;
+			}
+			child->availability_due = false;
+		}
+	}
+}
+
+static bool publish_discovery(void)
+{
 	bool all_published = true;
 
-	for (size_t index = 0; index < HA_ENTITY_COUNT; index++) {
-		const ha_discovery_entity_t *entity = &s_entities[index];
-
-		/* The RGB light replaces the dimmable one (entity 0). When its
-		 * larger document does not fit the message limit (a very long
-		 * device identity), the dimmable document is published instead:
-		 * the device stays usable and keeps the colour command, only
-		 * Home Assistant offers no colour picker. */
-		if (index == 0u && s_integration.rgb_light) {
-			if (ha_discovery_payload(&s_integration.discovery,
-						 &s_light_rgb, payload,
-						 sizeof(payload)) ==
-			    HA_DISCOVERY_OK) {
-				entity = &s_light_rgb;
-			} else {
-				osal_log_warning(
-					"[ha] RGB light document does not fit; "
-					"publishing the dimmable light");
-			}
-		}
-
-		if (ha_discovery_config_topic(&s_integration.discovery, entity,
-					      topic, sizeof(topic)) !=
-			    HA_DISCOVERY_OK ||
-		    ha_discovery_payload(&s_integration.discovery, entity,
-					 payload,
-					 sizeof(payload)) != HA_DISCOVERY_OK) {
-			osal_log_warning(
-				"[ha] discovery document of '%s' not built",
-				entity->object_id);
+	for (size_t index = 0; index < s_integration.entity_count; index++) {
+		if (!publish_entity_discovery(&s_integration.discovery,
+					      &s_integration.entities[index])) {
 			all_published = false;
-			continue;
 		}
-
-		if (!mqtt_app_post_data(topic, payload, HA_PUBLISH_QOS)) {
-			osal_log_warning(
-				"[ha] discovery publication of '%s' failed",
-				entity->object_id);
-			all_published = false;
-			continue;
-		}
-
-		osal_log_info("[ha] discovery %s -> %s", topic, payload);
 	}
 
 	return all_published;
@@ -567,11 +806,52 @@ static bool register_availability_will(void)
  * is never called from the transport callback: a reconnected session marks the
  * subscription as dropped and the next application call re-establishes it.
  */
+static void update_child_subscriptions(void)
+{
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		ha_child_t *child = &s_integration.children[i];
+		ha_discovery_device_t device;
+		char filter[HA_TOPIC_COMMAND_MAX_LEN];
+
+		if (!child->used) {
+			continue;
+		}
+		child_device(child, &device);
+		if (ha_discovery_command_filter(&device, filter,
+						sizeof(filter)) !=
+		    HA_DISCOVERY_OK) {
+			continue;
+		}
+		if (s_integration.child_handler == NULL) {
+			if (child->subscribed) {
+				(void)mqtt_app_unsubscribe(
+					filter, HA_SUBSCRIBE_TIMEOUT_MS);
+				child->subscribed = false;
+			}
+		} else if (!child->subscribed) {
+			if (mqtt_app_subscribe(filter, HA_SUBSCRIBE_QOS,
+					       ha_integration_on_message,
+					       HA_SUBSCRIBE_TIMEOUT_MS)) {
+				child->subscribed = true;
+			} else {
+				s_integration.last_error =
+					HQ_INTEGRATION_ERR_TRANSPORT;
+				osal_log_warning(
+					"[ha] command subscription of '%s' failed",
+					child->id);
+			}
+		}
+	}
+}
+
 static void update_command_subscription(void)
 {
 	if (!s_integration.initialized || !s_integration.connected) {
 		return;
 	}
+
+	pump_children();
+	update_child_subscriptions();
 
 	if (s_integration.command_handler == NULL) {
 		if (s_integration.command_subscribed) {
@@ -626,7 +906,7 @@ static bool copy_payload(const char *message, size_t message_len, char *buffer,
  *
  * The contract of hq_integration_command_t promises a JSON object. Home
  * Assistant publishes whatever the entity command template produced, which is
- * a JSON object for the platform entity set - `{"brightness": 42}` for
+ * a JSON object for the product's entity set - `{"brightness": 42}` for
  * `set_brightness`, and either its own raw `ON`/`OFF` on the `set_light`
  * command topic or a `{"on": true}` object from a client that publishes the
  * document directly. A payload that is not an object is therefore delivered
@@ -673,6 +953,22 @@ static const char *normalize_payload(const char *raw, char **owned)
 	return *owned != NULL ? *owned : "{}";
 }
 
+/* Does @p topic match @p filter (`.../cmd/+`)? On success @p name points at
+ * the command name inside @p topic. */
+static bool match_command_topic(const char *filter, const char *topic,
+				const char **name)
+{
+	size_t prefix_length = strlen(filter);
+
+	if (prefix_length < 2u || strlen(topic) < prefix_length ||
+	    strncmp(topic, filter, prefix_length - 1u) != 0) {
+		return false;
+	}
+	/* The filter ends with the single-level wildcard the topic replaced. */
+	*name = topic + (prefix_length - 1u);
+	return true;
+}
+
 /**
  * Transport message callback of the command subscription.
  *
@@ -692,25 +988,45 @@ static void ha_integration_on_message(const char *topic, const char *message,
 	const char *command_payload;
 	const char *response_payload;
 	char *owned = NULL;
-	size_t prefix_length;
+	ha_discovery_device_t device;
+	const ha_child_t *child = NULL;
 	size_t name_length;
 
-	if (s_integration.command_handler == NULL || topic == NULL) {
+	if (topic == NULL) {
 		return;
 	}
 
-	/* The subscription filter already restricts the topic to
-	 * hq/v1/<site>/<id>/cmd/+, but the callback is the only place that
-	 * knows the exact prefix, so the name is derived from it. */
-	prefix_length = strlen(s_integration.command_filter);
-	if (prefix_length < 2u || strlen(topic) < prefix_length ||
-	    strncmp(topic, s_integration.command_filter, prefix_length - 1u) !=
-		    0) {
+	/* The subscription filters restrict the topic to
+	 * hq/v1/<site>/<id>/cmd/+ of the gateway or of one child, but the
+	 * callback is the only place that knows the exact prefix, so the owner
+	 * and the name are derived from it. */
+	device = s_integration.discovery;
+	if (!match_command_topic(s_integration.command_filter, topic,
+				 &command_name)) {
+		for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+			const ha_child_t *candidate = &s_integration.children[i];
+			char filter[HA_TOPIC_COMMAND_MAX_LEN];
+
+			if (!candidate->used) {
+				continue;
+			}
+			child_device(candidate, &device);
+			if (ha_discovery_command_filter(&device, filter,
+							sizeof(filter)) ==
+				    HA_DISCOVERY_OK &&
+			    match_command_topic(filter, topic, &command_name)) {
+				child = candidate;
+				break;
+			}
+		}
+		if (child == NULL) {
+			return;
+		}
+	}
+	if ((child == NULL && s_integration.command_handler == NULL) ||
+	    (child != NULL && s_integration.child_handler == NULL)) {
 		return;
 	}
-
-	/* The filter ends with the single-level wildcard the topic replaced. */
-	command_name = topic + (prefix_length - 1u);
 	name_length = strlen(command_name);
 	if (name_length == 0u ||
 	    name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) {
@@ -732,9 +1048,15 @@ static void ha_integration_on_message(const char *topic, const char *message,
 	command.request_id = 0;
 
 	s_integration.received_commands++;
-	result = s_integration.command_handler(&command, response,
-					       sizeof(response),
-					       s_integration.command_user_data);
+	if (child != NULL) {
+		result = s_integration.child_handler(
+			child->id, &command, response, sizeof(response),
+			s_integration.child_user_data);
+	} else {
+		result = s_integration.command_handler(
+			&command, response, sizeof(response),
+			s_integration.command_user_data);
+	}
 	cJSON_free(owned);
 
 	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED) {
@@ -749,8 +1071,8 @@ static void ha_integration_on_message(const char *topic, const char *message,
 		response_payload = "{\"ok\":false}";
 	}
 
-	if (ha_discovery_command_topic(&s_integration.discovery, command_name,
-				       result_topic, sizeof(result_topic)) !=
+	if (ha_discovery_command_topic(&device, command_name, result_topic,
+				       sizeof(result_topic)) !=
 	    HA_DISCOVERY_OK) {
 		return;
 	}
@@ -773,6 +1095,12 @@ static void ha_integration_on_connect(void)
 {
 	s_integration.connected = true;
 	s_integration.command_subscribed = false;
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		s_integration.children[i].subscribed = false;
+		/* Announced again from the application thread. */
+		s_integration.children[i].announce_next = 0;
+		s_integration.children[i].availability_due = true;
+	}
 	s_integration.last_error = 0;
 
 	osal_log_info("[ha] connected to %s", s_integration.endpoint);
@@ -792,6 +1120,9 @@ static void ha_integration_on_disconnect(mqtt_disconnect_reason_t reason)
 
 	s_integration.connected = false;
 	s_integration.command_subscribed = false;
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		s_integration.children[i].subscribed = false;
+	}
 	s_integration.discovery_published = false;
 	osal_log_info("[ha] disconnected from %s", s_integration.endpoint);
 }
@@ -804,6 +1135,85 @@ ha_integration_on_connect_failure(mqtt_connect_failure_reason_t reason)
 	s_integration.connected = false;
 	s_integration.discovery_published = false;
 	s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+}
+
+/**
+ * Validate the entity descriptors of @p config and build their discovery
+ * descriptions into the state. Duplicate ids and over-long sets are rejected.
+ */
+static bool same_command(const char *a, const char *b)
+{
+	return !is_blank(a) && !is_blank(b) && strcmp(a, b) == 0;
+}
+
+static bool entity_reuses_command(const hq_integration_entity_t *e)
+{
+	return same_command(e->command, e->level_command) ||
+	       same_command(e->command, e->color_command) ||
+	       same_command(e->level_command, e->color_command);
+}
+
+static bool commands_collide(const hq_integration_entity_t *a,
+			     const hq_integration_entity_t *b)
+{
+	const char *ca[3] = { a->command, a->level_command, a->color_command };
+	const char *cb[3] = { b->command, b->level_command, b->color_command };
+
+	for (size_t i = 0; i < 3u; i++) {
+		for (size_t j = 0; j < 3u; j++) {
+			if (same_command(ca[i], cb[j])) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* Entity @p index against the earlier ones: unique id, no shared command. */
+static bool entity_conflicts_ok(const hq_integration_entity_t *entities,
+				size_t index)
+{
+	for (size_t j = 0; j < index; j++) {
+		if (strcmp(entities[j].id, entities[index].id) == 0) {
+			osal_log_error("[ha] duplicate entity id '%s'",
+				       entities[index].id);
+			return false;
+		}
+		if (commands_collide(&entities[j], &entities[index])) {
+			osal_log_error("[ha] entities '%s' and '%s' share a command",
+				       entities[j].id, entities[index].id);
+			return false;
+		}
+	}
+	if (entity_reuses_command(&entities[index])) {
+		osal_log_error("[ha] entity '%s' reuses a command",
+			       entities[index].id);
+		return false;
+	}
+	return true;
+}
+
+static bool load_entities(const hq_integration_config_t *config)
+{
+	if (config->entity_count > HQ_INTEGRATION_ENTITIES_MAX ||
+	    (config->entity_count > 0u && config->entities == NULL)) {
+		osal_log_error("[ha] invalid entity set (count %u)",
+			       (unsigned)config->entity_count);
+		return false;
+	}
+	for (size_t i = 0; i < config->entity_count; i++) {
+		if (!build_slot(&s_integration.entities[i],
+				&config->entities[i])) {
+			osal_log_error("[ha] invalid entity descriptor #%u",
+				       (unsigned)i);
+			return false;
+		}
+		if (!entity_conflicts_ok(config->entities, i)) {
+			return false;
+		}
+	}
+	s_integration.entity_count = config->entity_count;
+	return true;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -866,7 +1276,11 @@ hq_integration_init(const hq_integration_config_t *config)
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
-	s_integration.rgb_light = config->rgb_light;
+	if (!load_entities(config)) {
+		reset_state();
+		bind_discovery_description();
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
 
 	if (ha_discovery_state_topic(
 		    &s_integration.discovery, s_integration.state_topic,
@@ -941,6 +1355,13 @@ void hq_integration_deinit(void)
 		 * transport sends suppresses the will, so the shutdown reports
 		 * `offline` itself. */
 		publish_availability(HA_AVAILABILITY_OFFLINE);
+		for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+			if (s_integration.children[i].used) {
+				s_integration.children[i].online = false;
+				publish_child_availability(
+					&s_integration.children[i]);
+			}
+		}
 		/* Give the transport its bounded flush window; see
 		 * HA_OFFLINE_FLUSH_MS. */
 		if (s_integration.connected) {
@@ -1009,6 +1430,225 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Child devices (ARCH-22)                                                   */
+/* ------------------------------------------------------------------------- */
+
+static ha_child_t *find_child(const char *device_id)
+{
+	if (is_blank(device_id)) {
+		return NULL;
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		if (s_integration.children[i].used &&
+		    strcmp(s_integration.children[i].id, device_id) == 0) {
+			return &s_integration.children[i];
+		}
+	}
+	return NULL;
+}
+
+/* Home Assistant's unique_id is "<device>_<entity>"; both parts may contain
+ * '_', so two devices can produce the same one ("room"+"door_lock" and
+ * "room_door"+"lock") and Home Assistant would drop the second entity. */
+static bool unique_id_taken(const char *device, const char *entity)
+{
+	char wanted[2u * (HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u)];
+	char other[2u * (HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u)];
+
+	(void)snprintf(wanted, sizeof(wanted), "%s_%s", device, entity);
+	for (size_t i = 0; i < s_integration.entity_count; i++) {
+		(void)snprintf(other, sizeof(other), "%s_%s",
+			       s_integration.integration_id,
+			       s_integration.entities[i].description.object_id);
+		if (strcmp(wanted, other) == 0) {
+			return true;
+		}
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		const ha_child_t *c = &s_integration.children[i];
+
+		if (!c->used) {
+			continue;
+		}
+		for (size_t j = 0; j < c->entity_count; j++) {
+			(void)snprintf(other, sizeof(other), "%s_%s", c->id,
+				       c->entities[j].id);
+			if (strcmp(wanted, other) == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+hq_integration_result_t
+hq_integration_add_child(const hq_integration_child_t *child)
+{
+	ha_child_t *slot = NULL;
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	if (child == NULL ||
+	    !name_is_valid(child->id, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	    strcmp(child->id, s_integration.integration_id) == 0 ||
+	    is_blank(child->name) ||
+	    strlen(child->name) > HQ_INTEGRATION_NAME_MAX_LEN ||
+	    child->entity_count > HQ_INTEGRATION_ENTITIES_MAX ||
+	    (child->entity_count > 0u && child->entities == NULL) ||
+	    find_child(child->id) != NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	for (size_t i = 0; i < child->entity_count; i++) {
+		if (!build_slot(&s_scratch_slot, &child->entities[i]) ||
+		    !entity_conflicts_ok(child->entities, i) ||
+		    unique_id_taken(child->id, child->entities[i].id)) {
+			return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		}
+	}
+	for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		if (!s_integration.children[i].used) {
+			slot = &s_integration.children[i];
+			break;
+		}
+	}
+	if (slot == NULL) {
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
+
+	memset(slot, 0, sizeof(*slot));
+	(void)copy_string(slot->id, sizeof(slot->id), child->id);
+	(void)copy_string(slot->name, sizeof(slot->name), child->name);
+	slot->entities = child->entities;
+	slot->entity_count = child->entity_count;
+	slot->availability_due = true;
+	slot->used = true;
+
+	/* Announced now when the session is up (a reconnect does it again); the
+	 * child starts offline until the application says otherwise. */
+	update_command_subscription(); /* announces and subscribes */
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t hq_integration_remove_child(const char *device_id)
+{
+	ha_child_t *child;
+	ha_discovery_device_t device;
+	char topic[HA_DISCOVERY_TOPIC_MAX_LEN];
+	char filter[HA_TOPIC_COMMAND_MAX_LEN];
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	child_device(child, &device);
+	if (s_integration.connected) {
+		child->online = false;
+		publish_child_availability(child);
+		/* An empty configuration payload removes the entity from Home
+		 * Assistant. */
+		for (size_t i = 0; i < child->entity_count; i++) {
+			if (build_slot(&s_scratch_slot, &child->entities[i]) &&
+			    ha_discovery_config_topic(
+				    &device, &s_scratch_slot.description, topic,
+				    sizeof(topic)) ==
+				    HA_DISCOVERY_OK) {
+				(void)mqtt_app_post_data(topic, "",
+							 HA_PUBLISH_QOS);
+			}
+		}
+		/* Unsubscribe even when the flag says "not subscribed": a
+		 * reconnect clears the flag while mqtt_app keeps the
+		 * subscription and restores it. */
+		if (ha_discovery_command_filter(&device, filter,
+						sizeof(filter)) ==
+			    HA_DISCOVERY_OK) {
+			(void)mqtt_app_unsubscribe(filter,
+						   HA_SUBSCRIBE_TIMEOUT_MS);
+		}
+	}
+	memset(child, 0, sizeof(*child));
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_set_child_online(const char *device_id, bool online)
+{
+	ha_child_t *child;
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	child->online = online;
+	child->availability_due = true;
+	pump_children();
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_publish_child_state(const char *device_id, const char *state_json)
+{
+	ha_child_t *child;
+	ha_discovery_device_t device;
+	char topic[HA_TOPIC_STATE_MAX_LEN];
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	child = find_child(device_id);
+	if (child == NULL || state_json == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	update_command_subscription();
+	if (!s_integration.connected || !mqtt_app_is_connected()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+
+	child_device(child, &device);
+	if (ha_discovery_state_topic(&device, topic, sizeof(topic)) !=
+		    HA_DISCOVERY_OK ||
+	    !mqtt_app_post_data(topic, state_json, HA_PUBLISH_QOS)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+	s_integration.published_states++;
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
+				void *user_data)
+{
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	s_integration.child_handler = handler;
+	s_integration.child_user_data = handler != NULL ? user_data : NULL;
+	update_command_subscription();
+	if (handler != NULL && s_integration.connected) {
+		for (size_t i = 0; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+			if (s_integration.children[i].used &&
+			    !s_integration.children[i].subscribed) {
+				return HQ_INTEGRATION_ERR_TRANSPORT;
+			}
+		}
+	}
 	s_integration.last_error = 0;
 	return HQ_INTEGRATION_OK;
 }

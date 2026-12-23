@@ -137,7 +137,7 @@ config HQ_APP_GATE_HEARTBEAT
   depends on HQ_APP_SERVICES
   help
     Wait for the first heartbeat reported through the app-services
-    heartbeat API (hq_app_state); it does not need hq_safety. The gate has no
+    heartbeat API (hq_app_state); it does not need hq_liveness. The gate has no
     connectivity dependency: a device with no network still reports liveness,
     and a fieldbus-only profile reaches ONLINE through this gate. A profile
     with no network gate waits in HEARTBEAT for a valid beat before ONLINE;
@@ -146,10 +146,12 @@ config HQ_APP_GATE_HEARTBEAT
 endmenu
 
 source "src/core/hq_osal/Kconfig"
-source "src/domain/hq_safety/Kconfig"
+source "src/domain/hq_liveness/Kconfig"
 source "src/domain/hq_puzzle/Kconfig"
 source "src/hal/hq_hal/Kconfig"
 source "src/fieldbus/hq_can/Kconfig"
+source "src/fieldbus/hq_j1939/Kconfig"
+source "src/fieldbus/hq_canopen/Kconfig"
 source "src/core/hq_storage/Kconfig"
 source "src/core/hq_app_services/Kconfig"
 source "src/io/hq_input/Kconfig"
@@ -163,3 +165,8 @@ source "src/integrations/hq_thingsboard/Kconfig"
 source "src/integrations/hq_homeassistant/Kconfig"
 source "src/tools/hq_cmd/Kconfig"
 source "src/connectivity/hq_wifi_provisioning/Kconfig"
+
+# Product extension point (ARCH-32): HQ_PRODUCT_DIR names a directory outside
+# this repository whose Kconfig file declares product symbols. Unset, the path
+# is "/Kconfig", which osource ignores because it does not exist.
+osource "$(HQ_PRODUCT_DIR)/Kconfig"

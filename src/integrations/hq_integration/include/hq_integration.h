@@ -57,15 +57,16 @@
  * what lets the profile swap ThingsBoard for Home Assistant or Node-RED
  * without touching the application.
  *
- * The platform entity set and its state document
- * ---------------------------------------------
- * The broker integrations describe the same three entities - a dimmable
- * `light`, an `uptime` sensor and an `online` binary sensor - and read their
- * values from the state document of "The platform state document"
- * (`light.on`, `light.brightness`, `uptime_ms`, `state`). Publishing that
- * document is all an application has to do to be fully described; the two
- * commands of the light (`set_light`, `set_brightness`) arrive through
- * hq_integration_on_command() like any other command.
+ * The entity set of a device
+ * -------------------------
+ * The application describes its entities (sensors, binary sensors, lights) in
+ * hq_integration_config_t::entities and publishes a state document that
+ * contains the members those entities read. A broker integration turns the
+ * description into its own model (Home Assistant: one MQTT discovery document
+ * per entity) before the first state arrives. The platform fixes no entity
+ * set: a lamp, a puzzle node and a machine controller each describe their own.
+ * The commands of an entity arrive through hq_integration_on_command() like
+ * any other command.
  *
  * Threading and lifetime
  * ----------------------
@@ -116,24 +117,18 @@ extern "C" {
 /** Size of the response buffer an adapter passes to the command callback. */
 #define HQ_INTEGRATION_RESPONSE_MAX_BYTES 256u
 
-/**
- * Upper bound (inclusive) of the `light.brightness` member of the platform
- * state document, and therefore the brightness scale the broker integrations
- * advertise for the light entity (see "The platform state document").
- *
- * A product whose lamp has another range publishes its own state document and
- * describes its own entity set; the value here is what the platform entity set
- * of the broker integrations (Home Assistant MQTT discovery, Node-RED) is
- * documented and discovered with.
- */
-#define HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX 100
+/** Child devices one gateway can represent (see hq_integration_add_child()). */
+#define HQ_INTEGRATION_CHILDREN_MAX 8u
 
-/**
- * Upper bound (inclusive) of every channel of the `light.rgb` member of the
- * platform state document and of the `set_color` command: a channel is
- * `0..HQ_INTEGRATION_LIGHT_COLOR_MAX`.
- */
-#define HQ_INTEGRATION_LIGHT_COLOR_MAX 255
+/** Entities one device can describe (see hq_integration_entity_t). */
+#define HQ_INTEGRATION_ENTITIES_MAX 8u
+
+/** Maximum length (without NUL) of an entity id and of a command name. */
+#define HQ_INTEGRATION_ENTITY_ID_MAX_LEN 32u
+
+/** Maximum length (without NUL) of a dotted path into the state document. */
+#define HQ_INTEGRATION_PATH_MAX_LEN 48u
+
 /* ------------------------------------------------------------------------- */
 /* Result codes                                                              */
 /* ------------------------------------------------------------------------- */
@@ -160,6 +155,86 @@ typedef enum hq_integration_result {
 	/** The transport or the integration rejected the operation. */
 	HQ_INTEGRATION_ERR_TRANSPORT = -7
 } hq_integration_result_t;
+
+/* ------------------------------------------------------------------------- */
+/* Entities                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief What kind of thing an entity is. The broker integrations map the
+ *        kind to their own model (Home Assistant: the discovery component);
+ *        ThingsBoard ignores entities.
+ */
+typedef enum hq_integration_entity_kind {
+	/** A read-only value (number or string) taken from the state document. */
+	HQ_INTEGRATION_ENTITY_SENSOR = 0,
+	/** A read-only on/off value: a string member compared with @c on_value. */
+	HQ_INTEGRATION_ENTITY_BINARY_SENSOR,
+	/**
+	 * A light: a boolean member of the state document plus an on/off
+	 * command, and optionally a level and a colour with their own members
+	 * and commands.
+	 */
+	HQ_INTEGRATION_ENTITY_LIGHT
+} hq_integration_entity_kind_t;
+
+/**
+ * @brief Integration-neutral description of one entity of the device.
+ *
+ * The application describes itself once, at init. A *path* is a dotted path
+ * into the state document published with hq_integration_publish_state():
+ * `"light.on"` names the member `on` of the object `light`. A *command* is the
+ * `<name>` of `hq/v1/<site>/<id>/cmd/<name>`; it arrives through
+ * hq_integration_on_command() as a JSON object whose shape the application
+ * and the broker agree on (for the level and the colour of a light, see the
+ * member documentation).
+ *
+ * Ids and command names consist of `a-z`, `0-9` and `_`; paths of letters,
+ * digits, `_` and single dots. Strings are not copied: the descriptors and
+ * their strings must stay valid until hq_integration_deinit() (a `static
+ * const` array is the usual form).
+ */
+typedef struct hq_integration_entity {
+	/** Unique id of the entity within the device. Required. */
+	const char *id;
+	/** Human-readable name. Required. */
+	const char *name;
+	hq_integration_entity_kind_t kind;
+
+	/**
+	 * Required for every kind. SENSOR: the value. BINARY_SENSOR: a string
+	 * member compared with @c on_value. LIGHT: a boolean member (on/off).
+	 */
+	const char *state_path;
+	/** BINARY_SENSOR: the string value that means "on". Required there. */
+	const char *on_value;
+	/** SENSOR: unit of measurement. Optional. */
+	const char *unit;
+	/** SENSOR: class of the value (for example "energy"). Optional. The Home
+	 *  Assistant adapter ignores it on a binary sensor. */
+	const char *device_class;
+	/** SENSOR: "measurement" for a value that moves, NULL otherwise. */
+	const char *state_class;
+
+	/** LIGHT: on/off command; the payload is `{"payload":"ON"|"OFF"}` or
+	 *  `{"on":true|false}`. Required for a light. */
+	const char *command;
+	/**
+	 * LIGHT, optional level (brightness): the number member @c level_path,
+	 * 0..@c level_max, and the command @c level_command whose payload is
+	 * `{"brightness":0..level_max}`. All three, or none.
+	 */
+	const char *level_path;
+	const char *level_command;
+	int32_t level_max; /**< 1 .. 65535 */
+	/**
+	 * LIGHT, optional colour: the array member @c color_path `[r,g,b]` and
+	 * the command @c color_command whose payload is
+	 * `{"red":0..255,"green":0..255,"blue":0..255}`. Both, or none.
+	 */
+	const char *color_path;
+	const char *color_command;
+} hq_integration_entity_t;
 
 /* ------------------------------------------------------------------------- */
 /* Configuration                                                             */
@@ -253,19 +328,15 @@ typedef struct hq_integration_config {
 	const char *client_key_path;
 
 	/**
-	 * Describe the light entity as an RGB light. Optional; false (the
-	 * default of a zeroed configuration) keeps the dimmable light.
-	 *
-	 * Home Assistant: when true, the light discovery document adds Home
-	 * Assistant's `rgb_*` keys, so the entity offers a colour picker. The
-	 * colour is a separate command (`set_color`) and a separate member of
-	 * the state document (`light.rgb`, see "The platform state document");
-	 * the brightness keeps its own command and member, and Home Assistant
-	 * sends the colour at full brightness. The product must then publish
-	 * `light.rgb` and answer `set_color`; a product without a colour
-	 * output leaves the flag false. Other integrations ignore it.
+	 * Entities of the device. Optional; NULL/0 describes none (the device
+	 * still publishes its state and receives commands). Home Assistant
+	 * publishes one discovery document per entity; ThingsBoard ignores
+	 * them. An invalid entity (see hq_integration_entity_t) makes init()
+	 * return #HQ_INTEGRATION_ERR_INVALID_ARGUMENT. The array must stay
+	 * valid until hq_integration_deinit().
 	 */
-	bool rgb_light;
+	const hq_integration_entity_t *entities;
+	size_t entity_count; /**< At most #HQ_INTEGRATION_ENTITIES_MAX */
 } hq_integration_config_t;
 
 /* ------------------------------------------------------------------------- */
@@ -393,6 +464,39 @@ typedef hq_integration_command_result_t (*hq_integration_command_fn_t)(
 	size_t response_size, void *user_data);
 
 /* ------------------------------------------------------------------------- */
+/* Child devices (gateway)                                                   */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief A logical device behind the gateway, for example a puzzle node.
+ *
+ * The child has its own entities, state document, availability and command
+ * namespace (`hq/v1/<site>/<child id>/...`); the gateway device stays the
+ * single broker session. Strings and the entity array are not copied and must
+ * stay valid until hq_integration_remove_child() or hq_integration_deinit().
+ */
+typedef struct hq_integration_child {
+	/** Device id: lower-case `a-z`, `0-9`, `_`, at most
+	 *  #HQ_INTEGRATION_ENTITY_ID_MAX_LEN characters. Unique, and different
+	 *  from the gateway's integration id. */
+	const char *id;
+	/** Human-readable name. Required. */
+	const char *name;
+	const hq_integration_entity_t *entities;
+	size_t entity_count;
+} hq_integration_child_t;
+
+/**
+ * @brief Command handler for the children.
+ *
+ * Same contract as #hq_integration_command_fn_t; @p device_id names the child
+ * the command is addressed to.
+ */
+typedef hq_integration_command_result_t (*hq_integration_child_command_fn_t)(
+	const char *device_id, const hq_integration_command_t *command,
+	char *response_json, size_t response_size, void *user_data);
+
+/* ------------------------------------------------------------------------- */
 /* Status                                                                    */
 /* ------------------------------------------------------------------------- */
 
@@ -436,67 +540,34 @@ typedef struct hq_integration_status {
 } hq_integration_status_t;
 
 /* ------------------------------------------------------------------------- */
-/* The platform state document                                               */
+/* The state document                                                        */
 /* ------------------------------------------------------------------------- */
 
 /*
- * The state document of the platform entity set
- * ---------------------------------------------
+ * The state document
+ * ------------------
  *
- * A broker integration (Home Assistant MQTT discovery, Node-RED) tells its
- * broker how to read the device *before* the application publishes anything:
- * the discovery documents of the light, the uptime sensor and the online
- * binary sensor carry value templates into the state document below. A product
- * that uses that entity set publishes this shape, so the members the templates
- * read exist and Home Assistant shows the real device instead of an `unknown`
- * value:
+ * hq_integration_publish_state() takes the *whole* state of the device as one
+ * JSON object. The paths of the entity descriptors name members of that
+ * object: for a light described with `state_path` "light.on" and `level_path`
+ * "light.brightness" the document is
  *
- *     {
- *       "light": { "on": true, "brightness": 42 },
- *       "uptime_ms": 1234,
- *       "state": "online"
- *     }
+ *     { "light": { "on": true, "brightness": 42 }, "uptime_ms": 1234 }
  *
- * | Member | Type | Entity | Meaning |
- * | --- | --- | --- | --- |
- * | `light.on` | boolean | `light` (dimmable) | lamp switched on |
- * | `light.brightness` | number, `0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` | `light` (dimmable) | brightness, 0 = off |
- * | `light.rgb` | array of three numbers `[red, green, blue]`, each `0..HQ_INTEGRATION_LIGHT_COLOR_MAX` | `light` (RGB, `rgb_light` set) | colour, independent of the brightness |
- * | `uptime_ms` | number | `uptime` sensor | milliseconds since boot |
- * | `state` | string, `"online"`/`"offline"` | `online` binary sensor | reachability as the device sees it |
+ * A member the document omits is reported as unknown by Home Assistant until
+ * the next publication carries it. The members are read-only for the
+ * integration: nothing in the state document commands the device. A payload
+ * outside the range of an entity (for example a level above `level_max`) is
+ * rejected by the application: the handler answers
+ * HQ_INTEGRATION_COMMAND_REJECTED with the reason in the response buffer and
+ * the integration publishes it on `.../cmd/<name>/res`. The device must not
+ * clamp silently: Home Assistant would show the value it asked for and the
+ * next state publication would correct it.
  *
- * The document is the whole state, so a member omitted from it is reported as
- * unknown by Home Assistant until the next publication carries it. The members
- * are read-only for the integration: nothing in the state document commands
- * the device.
- *
- * Commands travel the other way, one command topic per writable entity of the
- * platform entity set (`hq/v1/<site>/<id>/cmd/<name>`), and arrive in the
- * callback of hq_integration_on_command() as a JSON object:
- *
- * | Command | Payload | Effect on the state document |
- * | --- | --- | --- |
- * | `set_light` | `{"payload":"ON"}` / `{"payload":"OFF"}` (Home Assistant's own payload) or `{"on":true\|false}` | `light.on` |
- * | `set_brightness` | `{"brightness":0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX}` | `light.brightness`, and `light.on` = brightness > 0 |
- * | `set_color` (only with `rgb_light`) | `{"red":0..255,"green":0..255,"blue":0..255}` | `light.rgb`; the power state and the brightness are unchanged |
- *
- * A payload outside the brightness or colour range is a rejected command: the
- * integration is thin, so the handler answers HQ_INTEGRATION_COMMAND_REJECTED with the
- * reason in the response buffer and the integration publishes it on
- * `.../cmd/<name>/res`. The device must not clamp silently - Home Assistant
- * would show the brightness it asked for and the next state publication would
- * correct it.
- *
- * The bundle (the discovery documents of the light, the uptime sensor and the
- * online binary sensor) is registered by the broker integrations; the concrete
- * Home Assistant mapping of the members above is documented in
- * src/integrations/hq_homeassistant/ha_integration.c.
- *
- * @note The platform entity set is a convenience, not a restriction.
- *       hq_integration_publish_state() accepts any JSON object and Home
- *       Assistant only reads the members its discovery documents template, so
- *       a product with a different document describes its own entity set (see
- *       ha_discovery.h) or simply adds members.
+ * The integration is thin: it forwards the command payload and relays the
+ * answer. The reference entity set of the smart-home examples (a dimmable or
+ * RGB light, an uptime sensor and an online binary sensor) lives in
+ * examples/common/smart_home_entities.h, not in the platform.
  */
 
 /* ------------------------------------------------------------------------- */
@@ -550,11 +621,8 @@ void hq_integration_deinit(void);
  * buffers offline state documents may accept them, but the shipped adapters
  * return #HQ_INTEGRATION_ERR_NOT_CONNECTED instead of losing data silently.
  *
- * The broker integrations discover the members of the *platform entity set*
- * and read them with value templates, so an application that uses it publishes
- * `light.on` and `light.brightness` (both required by the dimmable `light`),
- * `uptime_ms` and `state`; see "The platform state document" for the document
- * and the commands of the set.
+ * The broker integrations read the members the entity descriptors name (see
+ * "The state document"), so the document has to contain them.
  *
  * @param[in] state_json JSON object; NULL is rejected. The adapter copies or
  *                       publishes it synchronously.
@@ -585,6 +653,60 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json);
  */
 hq_integration_result_t
 hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
+
+/**
+ * @brief Add a child device behind the gateway.
+ *
+ * The child is announced (discovery) when the session is up and again on every
+ * reconnect, and starts OFFLINE: availability of a child is driven by the
+ * application (hq_integration_set_child_online(), typically from the node
+ * heartbeat on the field bus), never by the MQTT last will, which covers the
+ * gateway only (so children stay "available" in Home Assistant if the gateway
+ * dies; the application should mark them offline when it can). Announcement
+ * runs from the application thread: discovery and availability are posted on
+ * the next calls of this API when the transport queue is full, so a burst of
+ * children completes over a few calls. Child calls and add/remove must come
+ * from one application thread. In Home Assistant the child is its own device
+ * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX children; each
+ * costs one command subscription of the shared MQTT session.
+ *
+ * @return #HQ_INTEGRATION_OK, #HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT (bad or duplicate id or
+ *         entities), #HQ_INTEGRATION_ERR_NO_RESOURCE (table full) or
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED (integration without child devices,
+ *         for example ThingsBoard, whose gateway API is not implemented).
+ */
+hq_integration_result_t
+hq_integration_add_child(const hq_integration_child_t *child);
+
+/**
+ * @brief Remove a child: publishes `offline`, clears its discovery documents
+ *        and drops its command subscription.
+ */
+hq_integration_result_t hq_integration_remove_child(const char *device_id);
+
+/**
+ * @brief Mark a child online or offline (availability message).
+ *
+ * Published when connected, and republished with the discovery after a
+ * reconnect. The message is not retained (mqtt_app cannot retain), so after a
+ * Home Assistant restart children stay unavailable until the next call or
+ * reconnect.
+ */
+hq_integration_result_t
+hq_integration_set_child_online(const char *device_id, bool online);
+
+/** @brief Publish the state document of a child (see hq_integration_publish_state()). */
+hq_integration_result_t
+hq_integration_publish_child_state(const char *device_id,
+				   const char *state_json);
+
+/**
+ * @brief Register the command handler of the children, or NULL to unregister.
+ */
+hq_integration_result_t
+hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
+				void *user_data);
 
 /**
  * @brief Query the current status.

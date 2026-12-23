@@ -1,0 +1,11 @@
+# The J1939 stack runs on the CAN service (hq_can); without HQ_CAN there is no
+# bus for it to use.
+#
+# expect: CONFIG_HQ_J1939=y
+# expect: CONFIG_HQ_CAN=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_HAL_CAN=y
+# CONFIG_HQ_CAN is not set
+CONFIG_HQ_J1939=y

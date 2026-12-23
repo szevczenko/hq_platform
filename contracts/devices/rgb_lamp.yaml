@@ -34,6 +34,14 @@ entities:
         description: Colour as #rrggbb.
     events:
       - state_changed
+    # One dimmable Home Assistant light. The colour is a #rrggbb string and has
+    # no light form yet, so it is not exposed to Home Assistant.
+    integration:
+      component: light
+      power: power
+      power_command: set_power
+      level: brightness
+      level_command: set_brightness
 
 commands:
   - id: set_power

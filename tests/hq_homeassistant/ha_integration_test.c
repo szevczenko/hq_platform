@@ -30,7 +30,14 @@
 
 #include "cJSON.h"
 #include "hq_integration.h"
+#include "smart_home_entities.h"
 #include "mqtt_app_mock.h"
+
+#ifdef HQ_TEST_GENERATED_ENTITIES
+/* Generated into the build directory from contracts/devices/rgb_lamp.yaml. */
+#define HQ_CONTRACT_INTEGRATION_ENTITIES
+#include "hq_contract_rgb_lamp.h"
+#endif
 
 #include "unity.h"
 
@@ -43,7 +50,7 @@
 #define HA_AVAILABILITY_TOPIC "hq/v1/default/lamp01/availability"
 #define HA_COMMAND_FILTER "hq/v1/default/lamp01/cmd/+"
 #define HA_LIGHT_DISCOVERY_TOPIC "homeassistant/light/lamp01/light/config"
-/** The platform brightness range (HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX). */
+/** The platform brightness range (SMART_HOME_BRIGHTNESS_MAX). */
 #define HA_BRIGHTNESS_MAX 100
 
 /* TLS material of a verified session: the form the transport accepts (a path
@@ -57,6 +64,8 @@ static const hq_integration_config_t k_config = {
 	.integration_id = HA_NODE_ID,
 	.credential = "secret",
 	.device_name = "Lamp",
+	.entities = smart_home_entities,
+	.entity_count = SMART_HOME_ENTITY_COUNT,
 };
 
 /** Records the commands the integration delivers. */
@@ -575,7 +584,7 @@ static void test_init_publishes_discovery_for_the_entity_set(void)
 
 	TEST_ASSERT_TRUE(init_integration());
 
-	/* One document per entity of the platform entity set, on the discovery
+	/* One document per entity of the example entity set, on the discovery
 	 * topic Home Assistant subscribes to. The light is a `light` (dimmable)
 	 * entity, not a `switch` plus a brightness widget. */
 	assert_publish_is_json(HA_LIGHT_DISCOVERY_TOPIC);
@@ -675,7 +684,7 @@ static void test_light_document_discovers_the_brightness(void)
 	document = discovery_document(HA_LIGHT_DISCOVERY_TOPIC);
 
 	/* The default light has no colour: a zeroed configuration keeps the
-	 * dimmable light of the platform entity set. */
+	 * dimmable light of the example entity set. */
 	TEST_ASSERT_NULL(
 		cJSON_GetObjectItemCaseSensitive(document, "rgb_command_topic"));
 	TEST_ASSERT_NULL(
@@ -689,12 +698,12 @@ static void test_light_document_discovers_the_brightness(void)
 	assert_string_member(document, "brightness_command_template",
 			     "{\"brightness\": {{ value }}}");
 
-	/* The range is the documented platform range, so Home Assistant converts
+	/* The range is the documented lamp range, so Home Assistant converts
 	 * between its own 0..255 brightness and 0..brightness_scale. */
 	scale = cJSON_GetObjectItemCaseSensitive(document, "brightness_scale");
 	TEST_ASSERT_TRUE(cJSON_IsNumber(scale));
 	TEST_ASSERT_EQUAL_INT(HA_BRIGHTNESS_MAX, scale->valueint);
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX,
+	TEST_ASSERT_EQUAL_INT(SMART_HOME_BRIGHTNESS_MAX,
 			      scale->valueint);
 
 	/* The on/off command keeps Home Assistant's canonical ON/OFF payload:
@@ -713,12 +722,12 @@ static void test_light_document_discovers_the_brightness(void)
 	cJSON_Delete(document);
 }
 
-/** init() with the RGB light of the platform entity set. */
+/** init() with the RGB light of the example entity set. */
 static bool init_integration_rgb(void)
 {
 	hq_integration_config_t config = k_config;
 
-	config.rgb_light = true;
+	config.entities = smart_home_entities_rgb;
 	return hq_integration_init(&config) == HQ_INTEGRATION_OK;
 }
 
@@ -1106,7 +1115,7 @@ static void test_command_name_from_another_device_is_ignored(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* The dimmable light: command flow of the platform entity set               */
+/* The dimmable light: command flow of the example entity set               */
 /* ------------------------------------------------------------------------- */
 
 static void test_set_light_command_switches_the_lamp_on_and_off(void)
@@ -1462,6 +1471,424 @@ void tearDown(void)
 	hq_integration_deinit();
 }
 
+
+/* ---- the entity set belongs to the product ------------------------------ */
+
+static const hq_integration_entity_t k_puzzle_entities[] = {
+	{
+		.id = "puzzle_state",
+		.name = "Puzzle state",
+		.kind = HQ_INTEGRATION_ENTITY_SENSOR,
+		.state_path = "puzzle.state",
+	},
+	{
+		.id = "solved",
+		.name = "Solved",
+		.kind = HQ_INTEGRATION_ENTITY_BINARY_SENSOR,
+		.state_path = "puzzle.state",
+		.on_value = "solved",
+		.device_class = "lock",
+	},
+	{
+		.id = "lock",
+		.name = "Lock lamp",
+		.kind = HQ_INTEGRATION_ENTITY_LIGHT,
+		.state_path = "lock.on",
+		.command = "set_lock_lamp",
+	},
+};
+
+static void test_a_product_describes_its_own_entity_set(void)
+{
+	hq_integration_config_t config = k_config;
+	cJSON *document;
+
+	config.entities = k_puzzle_entities;
+	config.entity_count = 3;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	/* The platform's own lamp entities are not there... */
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(HA_LIGHT_DISCOVERY_TOPIC));
+	TEST_ASSERT_EQUAL_INT(
+		0, count_publishes_on("homeassistant/sensor/lamp01/uptime/config"));
+
+	/* ...the product's are, with templates built from its paths. */
+	document = discovery_document(
+		"homeassistant/sensor/lamp01/puzzle_state/config");
+	assert_string_member(document, "value_template",
+			     "{{ value_json.puzzle.state }}");
+	cJSON_Delete(document);
+	document = discovery_document(
+		"homeassistant/binary_sensor/lamp01/solved/config");
+	assert_string_member(
+		document, "value_template",
+		"{{ 'ON' if value_json.puzzle.state == 'solved' else 'OFF' }}");
+	/* (ha_discovery emits device_class for sensors only, as before.) */
+	cJSON_Delete(document);
+	document = discovery_document("homeassistant/light/lamp01/lock/config");
+	assert_string_member(document, "command_topic",
+			     "hq/v1/default/lamp01/cmd/set_lock_lamp");
+	assert_string_member(document, "state_topic", HA_STATE_TOPIC);
+	/* No level, no colour: no brightness or rgb keys. */
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(
+		document, "brightness_command_topic"));
+	TEST_ASSERT_NULL(
+		cJSON_GetObjectItemCaseSensitive(document, "rgb_command_topic"));
+	cJSON_Delete(document);
+}
+
+#ifdef HQ_TEST_GENERATED_ENTITIES
+static void test_entities_generated_from_a_contract_are_accepted(void)
+{
+	hq_integration_config_t config = k_config;
+	cJSON *document;
+
+	config.entities = hq_contract_rgb_lamp_integration_entities;
+	config.entity_count = HQ_CONTRACT_RGB_LAMP_INTEGRATION_ENTITY_COUNT;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	document = discovery_document("homeassistant/light/lamp01/light/config");
+	assert_string_member(document, "state_value_template",
+			     "{{ 'ON' if value_json.light.power else 'OFF' }}");
+	assert_string_member(document, "brightness_value_template",
+			     "{{ value_json.light.brightness }}");
+	assert_string_member(document, "command_topic",
+			     "hq/v1/default/lamp01/cmd/set_power");
+	assert_string_member(document, "brightness_command_topic",
+			     "hq/v1/default/lamp01/cmd/set_brightness");
+	cJSON_Delete(document);
+}
+#endif
+
+static void test_a_device_without_entities_publishes_no_discovery(void)
+{
+	hq_integration_config_t config = k_config;
+	hq_integration_status_t status;
+
+	config.entities = NULL;
+	config.entity_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(HA_LIGHT_DISCOVERY_TOPIC));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_status(&status));
+	TEST_ASSERT_TRUE(status.initialized);
+}
+
+static void test_invalid_entity_descriptors_are_rejected(void)
+{
+	hq_integration_config_t config = k_config;
+	hq_integration_entity_t entity;
+	hq_integration_entity_t twins[2];
+	hq_integration_status_t status;
+
+	config.entities = &entity;
+	config.entity_count = 1;
+
+#define REJECTS(MUTATION)                                                     \
+	do {                                                                   \
+		entity = k_puzzle_entities[2];                                 \
+		MUTATION;                                                      \
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,     \
+				      hq_integration_init(&config));           \
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,                       \
+				      hq_integration_status(&status));         \
+		TEST_ASSERT_FALSE(status.initialized);                         \
+	} while (0)
+
+	REJECTS(entity.id = NULL);
+	REJECTS(entity.id = "Has Upper");
+	REJECTS(entity.id = "a/b");
+	REJECTS(entity.name = "");
+	REJECTS(entity.state_path = NULL);
+	REJECTS(entity.state_path = "a..b");
+	REJECTS(entity.state_path = ".a");
+	REJECTS(entity.state_path = "a b");
+	REJECTS(entity.kind = (hq_integration_entity_kind_t)99);
+	REJECTS(entity.command = NULL); /* a light needs its on/off command */
+	REJECTS(entity.command = "set/light");
+	/* The level triple is all or nothing, and bounded. */
+	REJECTS(entity.level_path = "lock.level");
+	REJECTS(entity.level_path = "lock.level";
+		entity.level_command = "set_level");
+	REJECTS(entity.level_path = "lock.level";
+		entity.level_command = "set_level"; entity.level_max = 0);
+	REJECTS(entity.level_path = "lock.level";
+		entity.level_command = "set_level"; entity.level_max = 70000);
+	/* The colour pair too. */
+	REJECTS(entity.color_path = "lock.rgb");
+	REJECTS(entity.color_command = "set_color");
+	/* Members Home Assistant would read as attributes, not as keys, and
+	 * segments that are not a valid Jinja name. */
+	REJECTS(entity.state_path = "values");
+	REJECTS(entity.state_path = "stats.items");
+	REJECTS(entity.state_path = "sensor.1st");
+	/* A command name serves one purpose. */
+	REJECTS(entity.level_path = "lock.level";
+		entity.level_command = entity.command; entity.level_max = 10);
+	/* A binary sensor needs an on value that fits a template literal. */
+	REJECTS(entity = k_puzzle_entities[1]; entity.on_value = NULL);
+	REJECTS(entity = k_puzzle_entities[1]; entity.on_value = "it's");
+	REJECTS(entity = k_puzzle_entities[1]; entity.on_value = "a}}b");
+#undef REJECTS
+
+	/* Two entities may not share a command. */
+	twins[0] = k_puzzle_entities[2];
+	twins[1] = k_puzzle_entities[2];
+	twins[1].id = "lock2";
+	config.entities = twins;
+	config.entity_count = 2;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* More than the bound, or a count without an array. */
+	config.entity_count = HQ_INTEGRATION_ENTITIES_MAX + 1u;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+	config.entities = NULL;
+	config.entity_count = 1;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* Two entities with one id. */
+	twins[0] = k_puzzle_entities[0];
+	twins[1] = k_puzzle_entities[0];
+	config.entities = twins;
+	config.entity_count = 2;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* After all those refusals a valid configuration still starts. */
+	config.entities = k_puzzle_entities;
+	config.entity_count = 3;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Child devices behind the gateway (ARCH-22)                                */
+/* ------------------------------------------------------------------------- */
+
+static struct {
+	int calls;
+	char device_id[48];
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1];
+} s_child_recorder;
+
+static hq_integration_command_result_t
+record_child_command(const char *device_id,
+		     const hq_integration_command_t *command, char *response,
+		     size_t response_size, void *user_data)
+{
+	(void)response;
+	(void)response_size;
+	(void)user_data;
+	s_child_recorder.calls++;
+	snprintf(s_child_recorder.device_id, sizeof(s_child_recorder.device_id),
+		 "%s", device_id);
+	snprintf(s_child_recorder.name, sizeof(s_child_recorder.name), "%s",
+		 command->name);
+	return HQ_INTEGRATION_COMMAND_ACCEPTED;
+}
+
+static const hq_integration_entity_t k_node_entities[] = {
+	{ .id = "state", .name = "State",
+	  .kind = HQ_INTEGRATION_ENTITY_SENSOR, .state_path = "state" },
+	{ .id = "lock", .name = "Lock", .kind = HQ_INTEGRATION_ENTITY_LIGHT,
+	  .state_path = "lock.on", .command = "set_lock" },
+};
+
+static void test_a_child_is_its_own_device_behind_the_gateway(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+	cJSON *document;
+	cJSON *device;
+	cJSON *via;
+	int availability;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+
+	document = discovery_document("homeassistant/sensor/node_a/state/config");
+	assert_string_member(document, "state_topic",
+			     "hq/v1/default/node_a/state");
+	assert_string_member(document, "availability_topic",
+			     "hq/v1/default/node_a/availability");
+	device = cJSON_GetObjectItemCaseSensitive(document, "device");
+	via = cJSON_GetObjectItemCaseSensitive(device, "via_device");
+	TEST_ASSERT_NOT_NULL(via);
+	TEST_ASSERT_EQUAL_STRING("lamp01", via->valuestring);
+	cJSON_Delete(document);
+
+	/* A child starts offline until the fieldbus says otherwise. */
+	availability = find_publish("hq/v1/default/node_a/availability", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, availability);
+	TEST_ASSERT_EQUAL_STRING("offline", mock_publishes[availability].message);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_set_child_online("node_a", true));
+	availability = find_publish("hq/v1/default/node_a/availability",
+				    availability + 1);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, availability);
+	TEST_ASSERT_EQUAL_STRING("online", mock_publishes[availability].message);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state("node_a", "{\"state\":\"idle\"}"));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish("hq/v1/default/node_a/state", 0));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_child_state("nobody", "{}"));
+}
+
+static void test_child_commands_are_routed_by_device(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+	int result_index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_recorder.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_recorder.response = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command, NULL));
+	memset(&s_child_recorder, 0, sizeof(s_child_recorder));
+
+	/* One subscription per device, all on the one session. */
+	TEST_ASSERT_EQUAL_INT(2, mock_subscribe_count);
+
+	mqtt_app_mock_deliver_message("hq/v1/default/node_a/cmd/set_lock",
+				      "{\"on\":true}", strlen("{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(1, s_child_recorder.calls);
+	TEST_ASSERT_EQUAL_STRING("node_a", s_child_recorder.device_id);
+	TEST_ASSERT_EQUAL_STRING("set_lock", s_child_recorder.name);
+	result_index = find_publish("hq/v1/default/node_a/cmd/set_lock/res", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, result_index);
+
+	/* The gateway's own commands still reach the gateway handler. */
+	s_recorder.calls = 0;
+	mqtt_app_mock_deliver_message("hq/v1/default/lamp01/cmd/set_light",
+				      "{\"on\":true}", strlen("{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(1, s_recorder.calls);
+	TEST_ASSERT_EQUAL_INT(1, s_child_recorder.calls);
+}
+
+static void test_children_are_announced_again_after_a_reconnect(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_set_child_online("node_a", true));
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+	/* The children are announced from the application thread, on its next
+	 * call (the transport queue is too small for a burst on connect). */
+	TEST_ASSERT_EQUAL_INT(
+		0, count_publishes_on("homeassistant/sensor/node_a/state/config"));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_set_child_online("node_a", true));
+	TEST_ASSERT_EQUAL_INT(
+		1, count_publishes_on("homeassistant/sensor/node_a/state/config"));
+	{
+		int index = find_publish("hq/v1/default/node_a/availability", 0);
+
+		TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+		TEST_ASSERT_EQUAL_STRING("online", mock_publishes[index].message);
+	}
+}
+
+static void test_child_registration_is_validated_and_bounded(void)
+{
+	hq_integration_child_t child = { .id = "node_a", .name = "Node A",
+					 .entities = k_node_entities,
+					 .entity_count = 2 };
+	hq_integration_child_t other;
+	char id[16];
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_TRUE(init_integration());
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(NULL));
+	other = child;
+	other.id = "lamp01"; /* the gateway's own id */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other.id = "Bad Id";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other = child;
+	other.name = "";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&child)); /* duplicate */
+
+	for (unsigned i = 1; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		snprintf(id, sizeof(id), "node_%u", i);
+		other = child;
+		other.id = id;
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_add_child(&other));
+	}
+	other.id = "one_too_many";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
+			      hq_integration_add_child(&other));
+
+	/* Home Assistant's unique id "<device>_<entity>" must stay unique. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child("node_1"));
+	{
+		static const hq_integration_entity_t clash[] = {
+			{ .id = "x_state", .name = "S",
+			  .kind = HQ_INTEGRATION_ENTITY_SENSOR,
+			  .state_path = "s" },
+		};
+		static const hq_integration_entity_t plain[] = {
+			{ .id = "state", .name = "S",
+			  .kind = HQ_INTEGRATION_ENTITY_SENSOR,
+			  .state_path = "s" },
+		};
+		hq_integration_child_t first = { .id = "node_x", .name = "X",
+						 .entities = plain,
+						 .entity_count = 1 };
+		hq_integration_child_t second = { .id = "node", .name = "Y",
+						  .entities = clash,
+						  .entity_count = 1 };
+
+		/* node_x + state == node + x_state == "node_x_state" */
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_add_child(&first));
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+				      hq_integration_add_child(&second));
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_remove_child("node_x"));
+	}
+
+	/* Removing one frees the slot, and clears its discovery. */
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child("node_a"));
+	TEST_ASSERT_EQUAL_INT(
+		1, count_publishes_on("homeassistant/sensor/node_a/state/config"));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&other));
+}
+
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1480,6 +1907,16 @@ int main(void)
 	RUN_TEST(test_light_document_discovers_the_brightness);
 	RUN_TEST(test_rgb_light_document_discovers_the_colour);
 	RUN_TEST(test_rgb_light_does_not_leak_into_the_next_session);
+	RUN_TEST(test_a_product_describes_its_own_entity_set);
+#ifdef HQ_TEST_GENERATED_ENTITIES
+	RUN_TEST(test_entities_generated_from_a_contract_are_accepted);
+#endif
+	RUN_TEST(test_a_device_without_entities_publishes_no_discovery);
+	RUN_TEST(test_a_child_is_its_own_device_behind_the_gateway);
+	RUN_TEST(test_child_commands_are_routed_by_device);
+	RUN_TEST(test_children_are_announced_again_after_a_reconnect);
+	RUN_TEST(test_child_registration_is_validated_and_bounded);
+	RUN_TEST(test_invalid_entity_descriptors_are_rejected);
 	RUN_TEST(test_set_color_command_is_delivered_with_the_colour);
 	RUN_TEST(test_discovery_documents_fit_the_transport_limit);
 	RUN_TEST(test_status_is_ready_once_discovery_is_published);

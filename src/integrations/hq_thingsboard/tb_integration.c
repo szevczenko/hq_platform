@@ -369,3 +369,44 @@ hq_integration_status(hq_integration_status_t *out_status)
 
 	return HQ_INTEGRATION_OK;
 }
+
+/* Child devices need the ThingsBoard gateway MQTT API (connect/disconnect
+ * child, per-child telemetry and RPC), which this adapter does not implement
+ * yet (ARCH-22: Home Assistant only). */
+hq_integration_result_t
+hq_integration_add_child(const hq_integration_child_t *child)
+{
+	(void)child;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
+
+hq_integration_result_t hq_integration_remove_child(const char *device_id)
+{
+	(void)device_id;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
+
+hq_integration_result_t
+hq_integration_set_child_online(const char *device_id, bool online)
+{
+	(void)device_id;
+	(void)online;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
+
+hq_integration_result_t
+hq_integration_publish_child_state(const char *device_id, const char *state_json)
+{
+	(void)device_id;
+	(void)state_json;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
+
+hq_integration_result_t
+hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
+				void *user_data)
+{
+	(void)handler;
+	(void)user_data;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}
