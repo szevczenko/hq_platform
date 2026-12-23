@@ -10,7 +10,7 @@ contracts and the full reference of the generated symbols are documented in
 | --- | --- |
 | `contract.py` | Device descriptor: YAML loading, JSON Schema validation, semantic checks, in-memory model |
 | `entity_type.py` | Entity type descriptor: loading, validation, in-memory model |
-| `asyncapi.py` | MQTT contract: AsyncAPI 3 structure validation, topic extraction (QoS, retention) |
+| `asyncapi.py` | MQTT contract: AsyncAPI 3 structure validation, topic extraction (QoS, retention, deprecation) |
 | `cheader.py` | Rendering of `hq_mqtt_topics.h` and `hq_contract_<id>.h` |
 | `generate.py` | CLI: contracts -> headers in a build directory |
 | `validate.py` | CLI: validate every contract, write nothing (CI gate) |

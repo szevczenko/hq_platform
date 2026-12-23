@@ -222,7 +222,7 @@ device            broker                      Node-RED
   file gives the accepted devices and roles.
 - Broker restart without persistence: every device republishes `meta`,
   `availability` and `state` on reconnect. This is already the rule for
-  `availability` (`docs/CONTRACTS.md` §4.3.1) and becomes the rule for all
+  `availability` (`docs/CONTRACTS.md` §4.3.4) and becomes the rule for all
   three.
 - A changed `contract_rev` or `fw_version` on a known `device_id` marks the
   registry entry "changed" for the operator instead of replacing it silently.

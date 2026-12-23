@@ -1,4 +1,4 @@
-# hq_platform MQTT topic and payload contract, version 1.
+# hq_platform MQTT topic and payload contract, version 2.
 #
 # Source of truth for the broker-facing interface of every hq_platform device.
 # Format documentation: docs/CONTRACTS.md.
@@ -10,14 +10,21 @@
 #   define:
 #     x-hq-qos       - quality of service of the channel (0, 1 or 2)
 #     x-hq-retained  - whether the broker keeps the last message of the channel
+# * A channel marked `deprecated: true` stays in the contract only for an
+#   existing consumer (the puzzle_* channels, superseded by child devices).
+# * `meta` and `state` are one document per device, not one per entity: a
+#   retained topic holds one message. A command of an entity instance is
+#   addressed as `<entity>.<command>`, a device-level command keeps its plain
+#   identifier.
 # * `publish_*` operations are messages the platform sends, `subscribe_*`
 #   operations are messages the platform consumes. The screen topics are
 #   produced by screen-ctrl (a separate project) and consumed by the gateway,
 #   so they are `subscribe_*` here.
-# * Every payload carries the schema version in the `v` member and a
-#   millisecond timestamp in `ts`. Commands are idempotent (QoS1 may deliver a
-#   duplicate) and carry `command_id` plus `expires_at`; results carry the
-#   `corr_id` of the command they answer.
+# * Every payload carries the schema version in the `v` member, and every
+#   payload that changes at run time a millisecond timestamp in `ts` (`meta`
+#   does not: it is constant for a firmware variant). Commands are idempotent
+#   (QoS1 may deliver a duplicate) and carry `command_id` plus `expires_at`;
+#   results carry the `corr_id` of the command they answer.
 # * tools/codegen generates the C topic identifiers and the topic table from
 #   this file; tools/codegen/validate.py checks its structure in CI.
 
@@ -27,13 +34,17 @@ id: 'urn:hq:platform:mqtt'
 
 info:
   title: hq_platform MQTT contract
-  version: 1.0.0
+  version: 2.0.0
   description: |
-    Topic contract v1 of hq_platform. Devices, the escape-room gateway and the
+    Topic contract of hq_platform. Devices, the escape-room gateway and the
     screen controller exchange JSON documents over a single MQTT broker; the
     topic namespace is `hq/v1/<site_id>/...` and is namespaced per room for the
     escape-room topics. Payloads are versioned with `v` and never carry a
     schema version other than 1 in this document.
+    Version 2.0.0 replaces the one-entity `meta` and `state` documents by one
+    document per device and addresses an entity command as
+    `<entity>.<command>`; the topic namespace and the payload schema version
+    `v` are unchanged.
 
 defaultContentType: application/json
 
@@ -121,9 +132,11 @@ channels:
     address: 'hq/v1/{site_id}/{device_id}/cmd/{name}'
     title: Device command
     description: |
-      Command addressed to one command of the device contract (`name` is a
-      command identifier). Commands are idempotent and carry `command_id`,
-      `corr_id` and `expires_at`.
+      Command addressed to one command of the device contract. `name` is the
+      wire name of the command: `<entity>.<command>` for a command of an entity
+      instance (`out1.set`, `reader.start`), the plain identifier for a
+      device-level command (`configure`, `reboot`, `identify`). Commands are
+      idempotent and carry `command_id`, `corr_id` and `expires_at`.
     parameters:
       site_id:
         $ref: '#/components/parameters/site_id'
@@ -190,7 +203,10 @@ channels:
   puzzle_state:
     address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/state'
     title: Puzzle state
-    description: Retained state of one puzzle instance of a gateway or node.
+    description: |
+      Retained state of one puzzle instance of a gateway or node. Deprecated:
+      superseded by the device-level `state` document of a child device.
+    deprecated: true
     parameters:
       site_id:
         $ref: '#/components/parameters/site_id'
@@ -209,7 +225,10 @@ channels:
   puzzle_event:
     address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/event'
     title: Puzzle event
-    description: Event of one puzzle instance (solved, attempt, fault).
+    description: |
+      Event of one puzzle instance (solved, attempt, fault). Deprecated:
+      superseded by the device-level `event` document of a child device.
+    deprecated: true
     parameters:
       site_id:
         $ref: '#/components/parameters/site_id'
@@ -230,7 +249,9 @@ channels:
     title: Puzzle command
     description: |
       Command of one puzzle instance. `name` is one of the puzzle commands of
-      the device contract (start, stop, reset, solve, write).
+      the device contract (start, stop, reset, solve, write). Deprecated:
+      superseded by `device_command` with an `<entity>.<command>` name.
+    deprecated: true
     parameters:
       site_id:
         $ref: '#/components/parameters/site_id'
@@ -358,7 +379,9 @@ operations:
       $ref: '#/channels/device_command'
     messages:
       - $ref: '#/channels/device_command/messages/command'
-    summary: The device receives a command addressed to one of its commands.
+    summary: |
+      The device receives a command addressed to one of its commands, named
+      `<entity>.<command>` when the command belongs to an entity instance.
 
   publish_device_command_result:
     action: send
@@ -459,8 +482,11 @@ components:
       description: Screen controller identifier inside a room.
       examples: [screen_1]
     command_name:
-      description: Command identifier of the device contract (cmd/<name>).
-      examples: [start]
+      description: |
+        Wire name of a command of the device contract (cmd/<name>):
+        `<entity>.<command>` for a command of an entity instance, the plain
+        identifier for a device-level command.
+      examples: [out1.set, configure]
 
   messages:
     availability:
@@ -532,60 +558,80 @@ components:
     meta_payload:
       type: object
       additionalProperties: false
-      required: [v, schema_version, device_type, entities, commands, parameters]
+      required: [v, device_type, contract_rev, fw_version, entities]
       properties:
         v:
           type: integer
           const: 1
-        schema_version:
-          type: integer
         device_type:
           type: string
           description: Device contract identifier (contracts/devices/<id>.yaml).
+        contract_rev:
+          type: string
+          description: |
+            Revision of the device contract and its entity types, generated at
+            build time (HQ_CONTRACT_<ID>_REV): 8 hex digits.
+        fw_version:
+          type: string
+          description: Firmware version (hq_device_info_t::fw_version).
+        name:
+          type: string
+          description: Human readable name of the device contract.
+        via:
+          type: string
+          description: |
+            Device identifier of the gateway that publishes this document on
+            behalf of a child device (a CAN node); absent when the device talks
+            to the broker itself.
         entities:
           type: array
+          description: Entity instances of the device contract, in document order.
           items:
             type: object
-            required: [id, kind]
-            properties:
-              id:
-                type: string
-              kind:
-                type: string
-                enum: [puzzle, lock, sensor, actuator, screen, controller]
-        commands:
-          type: array
-          items:
-            type: string
-        parameters:
-          type: array
-          items:
-            type: object
+            additionalProperties: false
             required: [id, type]
             properties:
               id:
                 type: string
+                description: Entity instance identifier of the device contract.
               type:
                 type: string
-                enum: [bool, uint, int, float, string, enum]
+                description: Entity type identifier (contracts/entities/<type>.yaml).
+              name:
+                type: string
+                description: Human readable name of the entity instance.
 
     state_payload:
       type: object
       additionalProperties: false
-      required: [v, ts, entity, values]
+      required: [v, ts, failsafe, entities]
       properties:
         v:
           type: integer
           const: 1
         ts:
           type: integer
-        entity:
-          type: string
-          description: Entity identifier of the device contract.
-        values:
+        failsafe:
+          type: boolean
+          description: |
+            True while the device is in its fail-safe state after the loss of
+            the game controller; cleared by a reset.
+        entities:
+          type: object
+          description: |
+            State of every entity instance of the device in one retained
+            document, keyed by the entity instance identifier.
+          additionalProperties:
+            type: object
+            additionalProperties: true
+            description: Named state fields of the entity, keyed by state field identifier.
+        params:
           type: object
           additionalProperties: true
-          description: Named state fields of the entity.
+          description: |
+            Current configuration parameters, keyed by `<entity>.<parameter>`
+            for an entity parameter and by the plain identifier for a device
+            parameter.
 
     event_payload:
       type: object

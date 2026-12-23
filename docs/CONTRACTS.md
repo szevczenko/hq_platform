@@ -297,6 +297,10 @@ Operations name the direction from the point of view of the platform:
 consumes. The screen topics are produced by `screen-ctrl` (a separate project),
 so the gateway subscribes to their state, event and availability.
 
+A channel that only survives for an existing consumer carries the standard
+AsyncAPI `deprecated: true`; it stays in the generated topic header until the
+consumer is gone, and is removed with the next contract version bump.
+
 ### 4.2 Topic namespace
 
 | Channel | Address | QoS | Retained |
@@ -321,6 +325,10 @@ The eight device and game-controller topics are the **core set of contract v1**:
 `tools/codegen/asyncapi.py` (`REQUIRED_ADDRESSES`) fails the validation when one
 of them disappears, so a consumer cannot lose a topic silently.
 
+The three `puzzle_*` channels are `deprecated: true`: they are superseded by the
+device channels of the child devices behind the gateway (ESCAPE_ROOM_POC §5.2)
+and are removed with the next contract version bump.
+
 ### 4.3 Payload conventions
 
 Every payload is JSON and carries:
@@ -328,7 +336,7 @@ Every payload is JSON and carries:
 | Member | Meaning |
 | --- | --- |
 | `v` | Schema version of the payload; `1` in this contract |
-| `ts` | Milliseconds since the Unix epoch |
+| `ts` | Milliseconds since the Unix epoch (`meta` has none: it never changes at run time) |
 | `seq`, `event_id` | Event payloads: monotonic sequence number and event identity for de-duplication |
 | `command_id`, `corr_id`, `expires_at` | Command payloads: idempotency key, correlation identifier, expiry |
 | `corr_id`, `ok`, `code`, `error` | Command results: the correlation identifier of the request and the outcome |
@@ -337,7 +345,62 @@ Commands are idempotent (QoS1 may deliver a duplicate), never retained, and a
 command that arrives after `expires_at` is rejected. State, meta, availability
 and the puzzle/screen state are retained; events and commands are not.
 
-### 4.3.1 Availability: birth message and broker last will
+#### 4.3.1 `meta`: identity and entity instances
+
+`meta` (contract version 2.0.0) describes one firmware variant, so it is
+constant at run time and has no timestamp:
+
+```json
+{
+  "v": 1,
+  "device_type": "puzzle_rfid",
+  "contract_rev": "3f9c1a02",
+  "fw_version": "0.4.0",
+  "name": "RFID puzzle node",
+  "via": "gw-9c4f0a1b2c3d",
+  "entities": [{"id": "out1", "type": "output", "name": "Lock"}]
+}
+```
+
+* `device_type` is the device contract identifier, `contract_rev` the
+  `HQ_CONTRACT_<ID>_REV` of the generated header, `fw_version` the firmware
+  version;
+* `name` and the per-entity `name` are the human readable names of the contract;
+* `via` is the gateway that publishes the document on behalf of a child device
+  (a CAN node) and is absent when the device talks to the broker itself;
+* `entities` lists the entity instances in contract order.
+
+#### 4.3.2 `state`: one document per device
+
+`state` is one retained document per device, because a retained topic holds one
+message:
+
+```json
+{
+  "v": 1,
+  "ts": 1766000000000,
+  "failsafe": false,
+  "entities": {"out1": {"on": true}, "in1": {"closed": false}},
+  "params": {"out1.failsafe": "off"}
+}
+```
+
+* `failsafe` is true while the device is in its fail-safe state after the loss
+  of the game controller; a reset clears it;
+* `entities` maps every entity instance identifier of the contract to the named
+  state fields of that instance;
+* `params`, when present, carries the configuration parameters, keyed by
+  `<entity>.<parameter>` for an entity parameter and by the plain identifier for
+  a device parameter.
+
+#### 4.3.3 Command names
+
+A command of an entity instance is addressed as `<entity>.<command>` on
+`hq/v1/<site_id>/<device_id>/cmd/<name>` (`out1.set`, `reader.start`); a
+device-level command (`configure`, `reboot`, `identify`) keeps the plain
+identifier. The result topic carries the same `<name>`.
+
+### 4.3.4 Availability: birth message and broker last will
 
 The availability channel is the one channel with two producers:
 
@@ -366,11 +429,12 @@ before. Both paths are covered by broker-backed tests
 `tools/codegen/asyncapi.py` checks:
 
 1. `asyncapi` is a 3.x version string, `info.title` and `info.version` exist;
-2. every channel has an address inside `hq/v1/`, a valid `x-hq-qos` and a
-   boolean `x-hq-retained`;
+2. every channel has an address inside `hq/v1/`, a valid `x-hq-qos`, a boolean
+   `x-hq-retained` and, when present, a boolean `deprecated`;
 3. every placeholder of an address is declared in the channel `parameters`, and
    every declared parameter is used by the address;
-4. every `$ref` points at an existing message, parameter or channel;
+4. every `$ref` points at an existing message, parameter, channel or payload
+   schema;
 5. every channel is used by at least one operation, and every operation has an
    `action` of `send` or `receive`;
 6. the core topic set of contract v1 is present.

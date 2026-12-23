@@ -1471,6 +1471,85 @@ def test_mqtt_contract_topics_carry_qos_and_retention():
     )
 
 
+def test_mqtt_contract_deprecates_the_puzzle_channels():
+    """The puzzle_* channels survive for the gateway, marked deprecated."""
+
+    mqtt = asyncapi.load_mqtt_contract(MQTT_CONTRACT)
+    deprecated = {topic.key for topic in mqtt.topics if topic.deprecated}
+
+    assert deprecated == {"puzzle_state", "puzzle_event", "puzzle_command"}
+
+
+def test_mqtt_contract_version_follows_the_payload_change():
+    """The one-document-per-device payloads are a new contract version."""
+
+    mqtt = asyncapi.load_mqtt_contract(MQTT_CONTRACT)
+
+    assert mqtt.version == "2.0.0"
+
+
+def mqtt_schema(name: str) -> dict:
+    """One payload schema of the repository contract."""
+
+    document = mqtt_document()
+    return document["components"]["schemas"][name]
+
+
+def test_mqtt_meta_payload_carries_identity_and_entity_instances():
+    """``meta`` describes one firmware variant, so it has no timestamp."""
+
+    schema = mqtt_schema("meta_payload")
+
+    assert set(schema["required"]) == {
+        "v",
+        "device_type",
+        "contract_rev",
+        "fw_version",
+        "entities",
+    }
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {
+        "v",
+        "device_type",
+        "contract_rev",
+        "fw_version",
+        "name",
+        "via",
+        "entities",
+    }
+    entities = schema["properties"]["entities"]["items"]
+    assert entities["required"] == ["id", "type"]
+    assert set(entities["properties"]) == {"id", "type", "name"}
+
+
+def test_mqtt_state_payload_is_one_document_per_device():
+    """One retained message carries the state of every entity of the device."""
+
+    schema = mqtt_schema("state_payload")
+
+    assert set(schema["required"]) == {"v", "ts", "failsafe", "entities"}
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {"v", "ts", "failsafe", "entities", "params"}
+    assert schema["properties"]["failsafe"]["type"] == "boolean"
+    entities = schema["properties"]["entities"]
+    assert entities["type"] == "object"
+    assert entities["additionalProperties"]["type"] == "object"
+    assert entities["additionalProperties"]["additionalProperties"] is True
+    assert schema["properties"]["params"]["additionalProperties"] is True
+
+
+def test_mqtt_contract_documents_entity_scoped_command_names():
+    """A command of an entity instance is addressed as <entity>.<command>."""
+
+    document = mqtt_document()
+
+    channel = document["channels"]["device_command"]
+    assert "<entity>.<command>" in channel["description"]
+    parameter = document["components"]["parameters"]["command_name"]
+    assert "<entity>.<command>" in parameter["description"]
+    assert parameter["examples"] == ["out1.set", "configure"]
+
+
 @pytest.mark.parametrize(
     "mutate, expected",
     [
@@ -1507,6 +1586,18 @@ def test_mqtt_contract_topics_carry_qos_and_retention():
             ),
             "references the unknown entry",
             id="unknown-message",
+        ),
+        pytest.param(
+            lambda document: document["channels"]["puzzle_state"].update({"deprecated": "yes"}),
+            "'deprecated' must be a boolean",
+            id="wrong-deprecated",
+        ),
+        pytest.param(
+            lambda document: document["components"]["messages"]["meta"]["payload"].update(
+                {"$ref": "#/components/schemas/absent"}
+            ),
+            "payload references the unknown schema",
+            id="unknown-payload-schema",
         ),
         pytest.param(
             lambda document: document["operations"]["publish_device_state"]["channel"].update(
