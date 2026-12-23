@@ -17,21 +17,59 @@
  * xTimerDelete() only queues the delete command, so a callback the timer
  * service task is running — or is about to run — for a timer still runs after
  * osal_timer_delete() was called. The per-timer callback metadata therefore
- * lives in the shared lifetime protocol (common/osal_timer_meta.c), which
- * never frees a slot: the non-static timers take it from a static pool of
- * OSAL_TIMER_META_POOL_SIZE slots and a static-stack timer places it in the
- * caller's stack (the caller owns that memory).
+ * lives in the shared lifetime protocol (common/osal_timer_meta.c), whose
+ * slots all come from a static pool of OSAL_TIMER_META_POOL_SIZE slots that
+ * never goes away: the pool memory is valid forever, so every reader of a
+ * slot identity — a callback admission, a waiting deleter, the teardown
+ * acknowledgment the timer service task owes — may dereference it whenever it
+ * runs.
  *
- * osal_timer_delete() closes the slot for admission before it queues the
- * delete command, and only returns OSAL_SUCCESS once the timer service task
- * has processed the delete and every admitted callback has returned — the
- * acknowledgment is pended behind the delete command and waited out. That
- * is what lets the caller release the callback context, and the buffer of a
- * static-stack timer, as soon as the call returns.
+ * osal_timer_delete() captures the identity of a deletion under the pool lock
+ * in one piece: it looks the slot up that the timer's handle names
+ * (pvTimerGetTimerID()) and closes it for admission
+ * (osal_timer_meta_retire_locked()) within the same lock hold, so the owner
+ * validation and the generation capture cannot be split by a preemption that
+ * deletes the timer and recycles its slot in between. Only that capture reads
+ * the handle, and only a deleter whose capture found the slot LIVE — the one
+ * that closed admission first — queues the delete command. The captured slot
+ * and its generation are the identity of the deletion from there on: the
+ * command queues through the handle once more, before anything can free it
+ * (only this call could have queued it, and admission is closed), and the
+ * acknowledgment is pended with the slot and its generation, behind the delete
+ * command, and waited out. The call returns OSAL_SUCCESS only after it queued
+ * the delete command itself and observed the completed teardown — the timer
+ * service task processed the delete and every admitted callback returned — so
+ * there is no state a caller could observe as "delete queued, error returned".
+ * That is what lets the caller release the callback context, and the
+ * pre-allocated buffer of a static-stack timer, as soon as the call returns.
+ *
+ * A timer handle is the identity of its timer only until its delete command is
+ * queued: the timer service task then destroys the handle of a dynamically
+ * created timer, and the allocator may hand its address to the next timer
+ * while the old slot is still retiring. No lookup, owner check or reclamation
+ * decision keys on a handle after the capture:
+ *
+ * - the fresh deleter queues xTimerDelete() while its retirement closes
+ *   admission, so nobody else could have queued the deletion of that timer,
+ *   and the service task cannot have destroyed the handle yet;
+ * - a concurrent deleter that finds the slot closing or queued waits for that
+ *   retirement to resolve through the identity it captured alone - the slot
+ *   and its generation, never the handle
+ *   (osal_timer_meta_resolve()). A round that finds the retirement reopened
+ *   takes it over in the same lock hold: the delete command was never queued,
+ *   so the timer is alive and this call owns queueing the delete command
+ *   exactly like a fresh deleter - and only then, inside that locked
+ *   takeover, is the handle valid to use again. A reclaimed or replaced slot
+ *   means the deletion either completed without this call or moved on to
+ *   another timer: the waiter returns OSAL_ERR_INVALID_ID without touching the
+ *   handle, which the timer service task may have destroyed already. It never
+ *   queues a second delete command and never an acknowledgment for a delete it
+ *   did not queue, and it never reports a deletion it did not queue
+ *   (OSAL_SUCCESS is reserved for the call that queued the delete and waited
+ *   its teardown out).
  *
  * Every path that cannot run that wait to completion is rejected before
- * anything is queued, so no deletion is ever left half-committed with the
- * caller unable to learn when it completes:
+ * anything is queued:
  *
  * - the timer service task itself (a callback deleting a timer) must not
  *   wait for room in its own command queue, and cannot observe the
@@ -39,14 +77,6 @@
  * - before the scheduler starts, nothing processes the command queue;
  * - without INCLUDE_xTimerPendFunctionCall there is no way to run the
  *   acknowledgment in the timer service task at all.
- *
- * The remaining failure, a delete command that was queued but whose
- * acknowledgment could not be pended, is safe to retry: the retirement is
- * found again in the OSAL-owned pool (osal_timer_meta_find_retiring(),
- * which never reads through the timer handle — the service task may have
- * released it already), and the retry queues only the missing
- * acknowledgment, never a second delete. A delete command that could not
- * be queued at all re-opens the slot, leaving the timer fully usable.
  */
 
 
@@ -105,18 +135,28 @@ static void osal_timer_callback(TimerHandle_t handle)
 {
 	struct osal_timer_meta *meta;
 	void (*callback)(osal_timer_id_t) = NULL;
+	uint32_t generation = 0u;
 
 	meta = (struct osal_timer_meta *)pvTimerGetTimerID(handle);
 	if (meta == NULL) {
 		return;
 	}
 
-	/* Admit under the pool lock, which snapshots the callback: a delete
-	 * that lands from here on rejects the next dispatch, and the fields
-	 * this one was admitted with — including the context the callback
-	 * reads through osal_timer_get_context() — are neither rewritten nor
-	 * released until it has returned. */
-	if (!osal_timer_meta_admit(meta, handle, &callback)) {
+	/* Take the identity of this dispatch — the slot and the generation of
+	 * the arm it belongs to — under the pool lock, then admit with it. A
+	 * delete that lands in between rejects the dispatch, and a slot that
+	 * was released and armed for the next timer in between has a later
+	 * generation, so a callback of the deleted timer cannot reach that new
+	 * owner even when the allocator handed its handle out again.
+	 *
+	 * Admission snapshots the callback and the context: the fields this
+	 * dispatch runs with are neither rewritten nor released until it has
+	 * returned, which is what keeps osal_timer_get_context() consistent
+	 * inside the callback. */
+	if (!osal_timer_meta_dispatch_begin(meta, handle, &generation)) {
+		return;
+	}
+	if (!osal_timer_meta_admit(meta, generation, &callback)) {
 		return;
 	}
 
@@ -153,40 +193,56 @@ static bool osal_timer_teardown_queue(struct osal_timer_meta *meta,
 #endif
 }
 
-/** Wait for the timer service task to acknowledge the deletion.
+/** Let the timer service task run one step.
  *
  * Only called with the scheduler running and from a task other than the timer
- * service task, so the service task can be allowed to run: taskYIELD() when
- * it has a higher or equal priority, a tick of delay when the caller spins
- * above it. */
+ * service task: taskYIELD() when the service task has a higher or equal
+ * priority, a tick of delay when the caller spins above it. */
+static void osal_timer_teardown_let_service_run(unsigned *yields)
+{
+	if (*yields < OSAL_TIMER_TEARDOWN_YIELDS) {
+		(*yields)++;
+		taskYIELD();
+	} else {
+		vTaskDelay(1);
+	}
+}
+
+/** Wait for the timer service task to acknowledge the deletion. */
 static void osal_timer_teardown_wait(struct osal_timer_meta *meta,
 			     uint32_t generation)
 {
 	unsigned yields = 0u;
 
 	while (osal_timer_meta_is_retiring(meta, generation)) {
-		if (yields < OSAL_TIMER_TEARDOWN_YIELDS) {
-			yields++;
-			taskYIELD();
-		} else {
-			/* The service task has a lower priority than the
-			 * caller: let it run for a tick. */
-			vTaskDelay(1);
-		}
+		osal_timer_teardown_let_service_run(&yields);
 	}
 }
 
-static struct osal_timer_meta *
-osal_timer_create_meta(osal_stackptr_t stack_pointer, size_t stack_size)
+/** Queue the teardown acknowledgment behind the delete command and wait it
+ * out.
+ *
+ * With the scheduler running and the caller not the timer service task,
+ * xTimerPendFunctionCall(..., portMAX_DELAY) cannot fail on FreeRTOS; if it
+ * does anyway, give the service task the CPU and retry until it accepts the
+ * acknowledgment, because the delete command is queued and its completion is
+ * owed by this call. */
+static void osal_timer_teardown_complete(struct osal_timer_meta *meta,
+				uint32_t generation)
 {
-	if (stack_pointer != NULL) {
-		return osal_timer_meta_place(
-			(uint8_t *)stack_pointer + OSAL_TIMER_STATIC_SIZE,
-			stack_size - OSAL_TIMER_STATIC_SIZE);
-	}
+	unsigned yields = 0u;
 
-	return osal_timer_meta_alloc();
+	while (!osal_timer_teardown_queue(meta, generation, portMAX_DELAY)) {
+		osal_timer_teardown_let_service_run(&yields);
+	}
+	osal_timer_teardown_wait(meta, generation);
 }
+
+/* The callback metadata of every timer - static or dynamic - comes from the
+ * shared pool: pool storage never goes away, so a concurrent deleter waiting
+ * for a retirement, the teardown acknowledgment the timer service task owes
+ * and a straggler callback all keep reading their slot long after the timer
+ * that owns it stopped existing. */
 
 osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 				uint32_t period_ms, bool auto_reload,
@@ -216,7 +272,7 @@ osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 		static_timer = (StaticTimer_t *)stack_pointer;
 	}
 
-	meta = osal_timer_create_meta(stack_pointer, stack_size);
+	meta = osal_timer_meta_alloc();
 	if (meta == NULL) {
 		return OSAL_ERROR;
 	}
@@ -296,6 +352,8 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 	struct osal_timer_meta *meta;
 	uint32_t generation = 0u;
 	bool fresh = false;
+	bool retired;
+	unsigned yields = 0u;
 
 	OSAL_CHECK_POINTER(timer_id);
 
@@ -304,28 +362,6 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 	 * never be acknowledged, so none is started. */
 	return OSAL_TIMER_ERR_INTERNAL;
 #endif
-
-	ticks = osal_timeout_to_ticks(timeout_ms);
-
-	/* A pool slot that retires for this handle belongs to a delete whose
-	 * command was queued by an earlier call whose acknowledgment could not
-	 * be pended. The timer service task may have processed that command
-	 * and released the handle already, so the retirement is looked up in
-	 * the OSAL-owned pool: the retry re-queues only the missing
-	 * acknowledgment and never reads through the handle again. */
-	meta = osal_timer_meta_find_retiring(handle, &generation);
-	if (meta != NULL) {
-		if (!osal_timer_scheduler_running() ||
-		    osal_timer_on_service_task()) {
-			return OSAL_TIMER_ERR_INTERNAL;
-		}
-		if (!osal_timer_teardown_queue(meta, generation,
-					      portMAX_DELAY)) {
-			return OSAL_TIMER_ERR_INTERNAL;
-		}
-		osal_timer_teardown_wait(meta, generation);
-		return OSAL_SUCCESS;
-	}
 
 	if (!osal_timer_scheduler_running() || osal_timer_on_service_task()) {
 		/* A deletion completed in this call needs the timer service task
@@ -338,41 +374,85 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 		return OSAL_TIMER_ERR_INTERNAL;
 	}
 
+	ticks = osal_timeout_to_ticks(timeout_ms);
+
+	/* Capture the identity of this deletion - the slot the handle
+	 * names and the generation of its current arm - under the pool
+	 * lock, in one piece: the lookup and the owner validation of
+	 * the retirement share this lock hold, so no preemption in
+	 * between can delete the timer, recycle the slot and arm it
+	 * for its next owner behind this call's back. The slot and its
+	 * generation are the identity of the deletion from here on,
+	 * and no lookup, owner check or reclamation decision keys on
+	 * the handle outside this lock hold. */
+	osal_timer_meta_lock();
 	meta = (struct osal_timer_meta *)pvTimerGetTimerID(handle);
-	if (meta == NULL) {
+	retired = (meta != NULL) &&
+		  osal_timer_meta_retire_locked(meta, handle, &generation,
+						&fresh);
+	osal_timer_meta_unlock();
+
+	if (!retired) {
+		/* The slot does not hold a live timer named by this
+		 * id any more: nothing is retired, so nothing is
+		 * queued here. */
 		return OSAL_ERR_INVALID_ID;
 	}
 
-	/* Close the slot for admission before the delete command is queued: a
-	 * callback the service task delivers from here on is rejected, and the
-	 * slot is not allocatable again until the service task acknowledged
-	 * the delete and every admitted callback returned. A slot that
-	 * retires already is a static-stack timer whose delete command is
-	 * queued (its buffer is caller memory that stays readable), so this
-	 * call only owes the acknowledgment. */
-	if (!osal_timer_meta_retire(meta, handle, &generation, &fresh)) {
-		return OSAL_ERR_INVALID_ID;
-	}
-
-	if (fresh) {
-		if (xTimerDelete(handle, ticks) != pdPASS) {
-			/* The delete command could not be queued: the timer is
-			 * alive and stays fully usable. */
-			(void)osal_timer_meta_unretire(meta, generation);
-			return OSAL_TIMER_ERR_INTERNAL;
+	while (!fresh) {
+		/* A concurrent deleter owns the delete command and the
+		 * acknowledgment of this retirement: this call queues neither.
+		 * Every round resolves the captured slot and its generation -
+		 * never the handle, which the timer service task may have
+		 * destroyed already - and a round that finds the retirement
+		 * reopened takes it over in the same lock hold, so no third
+		 * deleter can slip in between the classification and the
+		 * takeover. */
+		switch (osal_timer_meta_resolve(meta, generation)) {
+		case OSAL_TIMER_META_RESULT_RETIRING:
+			osal_timer_teardown_let_service_run(&yields);
+			continue;
+		case OSAL_TIMER_META_RESULT_REOPENED:
+			/* The delete command of this arm was never queued, so
+			 * the timer is alive and this call owns its handle
+			 * again: it queues the delete command below, exactly
+			 * like the deleter that closed admission first. */
+			fresh = true;
+			break;
+		default:
+			/* OSAL_TIMER_META_RESULT_RECLAIMED: the retirement
+			 * this call waited on completed, but this call queued
+			 * neither its delete command nor its acknowledgment,
+			 * so it must not report the deletion - and the timer
+			 * service task has destroyed the handle by now, so
+			 * the id it was called with cannot be re-validated
+			 * either. OSAL_TIMER_META_RESULT_REPLACED: the slot
+			 * was released and armed for another timer, so this
+			 * call can confirm no teardown of the timer it named.
+			 * Either way nothing was queued here, and repeating
+			 * the call with the same id would name that other
+			 * timer, not this one. */
+			return OSAL_ERR_INVALID_ID;
 		}
 	}
 
-	/* The delete command is queued: the acknowledgment is pended behind it
-	 * and waited out, which is what makes the contract of this call hold.
-	 * Waiting for room in the command queue cannot fail here, because the
-	 * service task drains it; if it does anyway, the delete stays queued
-	 * and the retry path above completes it. */
-	if (!osal_timer_teardown_queue(meta, generation, portMAX_DELAY)) {
+	/* This call closed admission: only it may queue the delete command of
+	 * this timer, so nothing could have freed the handle yet, and the
+	 * command queues while admission is closed. */
+	if (xTimerDelete(handle, ticks) != pdPASS) {
+		/* The delete command could not be queued: no acknowledgment
+		 * is owed, so the slot is reopened before this call returns
+		 * an error and the timer stays fully usable. */
+		(void)osal_timer_meta_unretire(meta, generation);
 		return OSAL_TIMER_ERR_INTERNAL;
 	}
-
-	osal_timer_teardown_wait(meta, generation);
+	/* The delete command is queued, and this call owns the only transition
+	 * that makes the acknowledgment owed - only a deleter that closed
+	 * admission may move the slot on to queued, so the mark cannot fail.
+	 * From here on this call never returns an error and never returns
+	 * before the teardown completed. */
+	(void)osal_timer_meta_mark_queued(meta, generation);
+	osal_timer_teardown_complete(meta, generation);
 	return OSAL_SUCCESS;
 }
 

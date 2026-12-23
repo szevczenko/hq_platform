@@ -23,12 +23,15 @@ typedef uint8_t StackType_t;
  * whenever CONFIG_FREERTOS_USE_TIMERS is on. */
 #define INCLUDE_xTimerPendFunctionCall 1
 
-/* The single-threaded host test uses a plain integer as the spinlock; the
- * lock ordering itself is the same as on ESP-IDF. */
+/* The host test double models the spinlock of a critical section with a real
+ * recursive mutex, so a test may drive the backend from two tasks at once; the
+ * lock ordering is the same as on ESP-IDF. */
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define taskENTER_CRITICAL(mux) ((void)(mux))
-#define taskEXIT_CRITICAL(mux) ((void)(mux))
+void freertos_mock_enter_critical(portMUX_TYPE *mux);
+void freertos_mock_exit_critical(portMUX_TYPE *mux);
+#define taskENTER_CRITICAL(mux) freertos_mock_enter_critical(mux)
+#define taskEXIT_CRITICAL(mux) freertos_mock_exit_critical(mux)
 #define portYIELD_FROM_ISR(woken) ((void)(woken))
 
 #endif /* MOCK_FREERTOS_H */

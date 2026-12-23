@@ -19,10 +19,18 @@
  *    does not release the slot's new owner;
  * 4. the single-admission invariant: a second concurrent admission is refused
  *    and a context change only reaches the next admission, never the running
- *    dispatch.
+ *    dispatch;
+ * 5. what a retirement of a generation resolves to is classified in one go:
+ *    reopened (the timer is alive, and the resolving round takes the
+ *    retirement over in the same lock hold), still retiring, exactly
+ *    reclaimed, or a slot that moved on to another timer;
+ * 6. a dispatch that was taken before the slot was retired does not reach the
+ *    slot's next owner, not even when the slot and the owner address are both
+ *    reused by the timer that owns them afterwards.
  */
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -114,6 +122,34 @@ static struct osal_timer_meta *create_timer(const void *owner,
 	return meta;
 }
 
+/** Admit a dispatch the way a timer backend does: snapshot the identity of the
+ * arm the dispatch belongs to, then admit with it. */
+static bool admit(struct osal_timer_meta *meta, const void *owner,
+		  void (**callback)(osal_timer_id_t))
+{
+	uint32_t generation = 0u;
+
+	if (!osal_timer_meta_dispatch_begin(meta, owner, &generation)) {
+		return false;
+	}
+
+	return osal_timer_meta_admit(meta, generation, callback);
+}
+
+/** Retire a slot the way the backend does: under the platform lock, with the
+ * owner validated inside the same lock hold. */
+static bool retire_slot(struct osal_timer_meta *meta, const void *owner,
+			uint32_t *generation, bool *fresh)
+{
+	bool retired;
+
+	osal_timer_meta_lock();
+	retired = osal_timer_meta_retire_locked(meta, owner, generation,
+						 fresh);
+	osal_timer_meta_unlock();
+	return retired;
+}
+
 /** Delete a timer the way the ESP backend does: close the slot, then let the
  * timer service task acknowledge that the delete was processed. */
 static void delete_timer(struct osal_timer_meta *meta, const void *owner)
@@ -122,8 +158,9 @@ static void delete_timer(struct osal_timer_meta *meta, const void *owner)
 	bool fresh = false;
 
 	TEST_ASSERT_TRUE(
-		osal_timer_meta_retire(meta, owner, &generation, &fresh));
+		retire_slot(meta, owner, &generation, &fresh));
 	TEST_ASSERT_TRUE(fresh);
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
 	osal_timer_meta_reclaim(meta, generation);
 }
 
@@ -184,7 +221,7 @@ static void *paused_expiry_task(void *arg)
 	gate_wait(&expiry->resume);
 
 	expiry->admitted =
-		osal_timer_meta_admit(expiry->meta, expiry->owner, &callback);
+		admit(expiry->meta, expiry->owner, &callback);
 	if (expiry->admitted) {
 		callback(NULL);
 		osal_timer_meta_admitted_return(expiry->meta);
@@ -218,8 +255,9 @@ static void test_paused_expiry_does_not_dispatch_after_the_delete(void)
 	/* The other task deletes the timer while the expiry is paused before
 	 * admission: the slot is closed for admission and retired. */
 	TEST_ASSERT_TRUE(
-		osal_timer_meta_retire(meta, &s_owner_a, &generation, &fresh));
+		retire_slot(meta, &s_owner_a, &generation, &fresh));
 	TEST_ASSERT_TRUE(fresh);
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
 	osal_timer_meta_reclaim(meta, generation);
 
 	/* Let the paused expiry resume: it must be refused, and the callback
@@ -255,7 +293,7 @@ static void *running_callback_task(void *arg)
 	void (*callback)(osal_timer_id_t) = NULL;
 
 	run->admit_result =
-		osal_timer_meta_admit(run->meta, run->owner, &callback);
+		admit(run->meta, run->owner, &callback);
 	if (!run->admit_result) {
 		gate_open(&run->admitted);
 		return NULL;
@@ -305,13 +343,14 @@ static void test_delete_waits_for_the_admitted_callback(void)
 	/* The delete is acknowledged while the callback is still running: the
 	 * slot must not be handed to a new timer before that callback returned,
 	 * and the callback must still see the context it was admitted with. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
 	osal_timer_meta_reclaim(meta, generation);
 	/* A retry of the delete re-identifies the retirement whose
 	 * reclamation is still owed, so the slot stays closed either way -
 	 * and reports that its delete command is queued already. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a,
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a,
 					       &retry_generation,
 					       &retry_fresh));
 	TEST_ASSERT_FALSE(retry_fresh);
@@ -347,26 +386,34 @@ static void test_retired_slot_is_not_allocatable_before_the_acknowledgment(void)
 	bool retry_fresh = true;
 
 	fill_pool(fillers, &meta);
-	TEST_ASSERT_TRUE(osal_timer_meta_is_pooled(meta));
 	TEST_ASSERT_TRUE(osal_timer_meta_arm(meta, &s_owner_a, callback_a,
 					     &s_context_a));
 
-	/* The delete command was queued, the timer service task has not
-	 * completed it: the slot stays closed for allocation. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	/* The deleter closed admission but has not queued the delete
+	 * command yet: the slot stays closed for allocation, but no
+	 * acknowledgment is owed - a reclaim before the queueing transition
+	 * must not release it. */
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
 	TEST_ASSERT_TRUE(fresh);
 	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, generation));
 	TEST_ASSERT_NULL(osal_timer_meta_alloc());
+	osal_timer_meta_reclaim(meta, generation);
+	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, generation));
 
-	/* A retry of the delete re-identifies the same retirement instead of
-	 * reporting a completed deletion, and says the delete command is
-	 * queued already. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a,
+	/* A concurrent deleter re-identifies the same retirement, and the
+	 * queueing transition belongs to the first deleter only. */
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a,
 					       &retry_generation,
 					       &retry_fresh));
 	TEST_ASSERT_FALSE(retry_fresh);
 	TEST_ASSERT_EQUAL_UINT32(generation, retry_generation);
+	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, retry_generation));
+
+	/* The delete command is queued: from here on the acknowledgment is
+	 * owed, and only once. */
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
+	TEST_ASSERT_FALSE(osal_timer_meta_mark_queued(meta, generation));
 	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, retry_generation));
 
 	/* The service task acknowledged the deletion: the slot is free. */
@@ -391,10 +438,10 @@ static void test_stale_owner_never_reaches_the_next_owner(void)
 
 	/* A straggler of the deleted timer must neither dispatch nor read the
 	 * context of the timer that owns the slot now. */
-	TEST_ASSERT_FALSE(osal_timer_meta_admit(next, &s_owner_a, &callback));
+	TEST_ASSERT_FALSE(admit(next, &s_owner_a, &callback));
 	TEST_ASSERT_NULL(osal_timer_meta_get_context(next, &s_owner_a));
 
-	TEST_ASSERT_TRUE(osal_timer_meta_admit(next, &s_owner_b, &callback));
+	TEST_ASSERT_TRUE(admit(next, &s_owner_b, &callback));
 	TEST_ASSERT_EQUAL_PTR(callback_b, callback);
 	TEST_ASSERT_EQUAL_PTR(&s_context_b,
 			      osal_timer_meta_get_context(next, &s_owner_b));
@@ -413,8 +460,9 @@ static void test_late_acknowledgment_of_a_recycled_slot_is_ignored(void)
 	bool fresh = false;
 
 	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
 	osal_timer_meta_reclaim(meta, generation);
 
 	/* The pool hands the released slot to the next timer (the scan is
@@ -443,7 +491,7 @@ static void test_context_snapshot_survives_a_concurrent_change_and_delete(void)
 	bool fresh = false;
 
 	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
-	TEST_ASSERT_TRUE(osal_timer_meta_admit(meta, &s_owner_a, &callback));
+	TEST_ASSERT_TRUE(admit(meta, &s_owner_a, &callback));
 
 	/* The application replaces the context while the callback runs. */
 	TEST_ASSERT_TRUE(
@@ -452,8 +500,9 @@ static void test_context_snapshot_survives_a_concurrent_change_and_delete(void)
 			      osal_timer_meta_get_context(meta, &s_owner_a));
 
 	/* And the timer is deleted while it runs. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
 	osal_timer_meta_reclaim(meta, generation);
 	TEST_ASSERT_EQUAL_PTR(&s_context_a,
 			      osal_timer_meta_get_context(meta, &s_owner_a));
@@ -475,13 +524,13 @@ static void test_context_change_applies_to_the_next_admission_only(void)
 	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
 
 	TEST_ASSERT_TRUE(
-		osal_timer_meta_admit(meta, &s_owner_a, &first_callback));
+		admit(meta, &s_owner_a, &first_callback));
 	TEST_ASSERT_EQUAL_PTR(callback_a, first_callback);
 
 	/* Single-admission invariant: a second concurrent dispatch of the same
 	 * slot is refused, so the dispatch asking for the context is known. */
 	TEST_ASSERT_FALSE(
-		osal_timer_meta_admit(meta, &s_owner_a, &second_callback));
+		admit(meta, &s_owner_a, &second_callback));
 
 	/* Changing the context while the admitted callback runs leaves the
 	 * dispatch with the context it was admitted with. */
@@ -494,7 +543,7 @@ static void test_context_change_applies_to_the_next_admission_only(void)
 
 	/* The next admission picks up the changed context. */
 	TEST_ASSERT_TRUE(
-		osal_timer_meta_admit(meta, &s_owner_a, &second_callback));
+		admit(meta, &s_owner_a, &second_callback));
 	TEST_ASSERT_EQUAL_PTR(callback_a, second_callback);
 	TEST_ASSERT_EQUAL_PTR(&s_context_b,
 			      osal_timer_meta_get_context(meta, &s_owner_a));
@@ -504,40 +553,7 @@ static void test_context_change_applies_to_the_next_admission_only(void)
 }
 
 /* ---------------------------------------------------------------------------
- * 5. A slot placed in caller memory is not part of the pool
- * ------------------------------------------------------------------------- */
-
-static void test_placed_slot_is_not_pool_memory(void)
-{
-	struct osal_timer_meta *meta;
-	struct osal_timer_meta *pool_slot;
-	uint8_t arena[128];
-	uint32_t generation = 0u;
-	bool fresh = false;
-
-	TEST_ASSERT_NULL(osal_timer_meta_place(arena, 8u));
-	meta = osal_timer_meta_place(arena + 1u, sizeof(arena) - 1u);
-	TEST_ASSERT_NOT_NULL(meta);
-	/* The placed slot is caller memory, not one of the pool slots whose
-	 * reclamation the timer service task owes. */
-	TEST_ASSERT_FALSE(osal_timer_meta_is_pooled(meta));
-	TEST_ASSERT_TRUE(osal_timer_meta_arm(meta, &s_owner_a, callback_a,
-					     &s_context_a));
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
-					       &fresh));
-	osal_timer_meta_reclaim(meta, generation);
-
-	/* Releasing a placed slot does not hand it to the next timer: the pool
-	 * still has every one of its slots. */
-	pool_slot = osal_timer_meta_alloc();
-	TEST_ASSERT_NOT_NULL(pool_slot);
-	TEST_ASSERT_TRUE(osal_timer_meta_is_pooled(pool_slot));
-	TEST_ASSERT_TRUE(pool_slot != meta);
-	osal_timer_meta_discard(pool_slot);
-}
-
-/* ---------------------------------------------------------------------------
- * 6. The retry helpers of the deleting backend
+ * 5. The retry helpers of the deleting backend
  * ------------------------------------------------------------------------- */
 
 static void test_unretire_reopens_a_slot_whose_delete_was_not_queued(void)
@@ -548,7 +564,7 @@ static void test_unretire_reopens_a_slot_whose_delete_was_not_queued(void)
 	bool fresh = false;
 
 	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
 	TEST_ASSERT_TRUE(fresh);
 	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, generation));
@@ -556,14 +572,19 @@ static void test_unretire_reopens_a_slot_whose_delete_was_not_queued(void)
 	/* The delete command could not be queued: the slot admits its owner
 	 * again, as if no delete had been attempted. */
 	TEST_ASSERT_TRUE(osal_timer_meta_unretire(meta, generation));
-	TEST_ASSERT_TRUE(osal_timer_meta_admit(meta, &s_owner_a, &callback));
+	TEST_ASSERT_TRUE(admit(meta, &s_owner_a, &callback));
 	osal_timer_meta_admitted_return(meta);
 
 	/* A stale generation does not reopen a retirement. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
 	TEST_ASSERT_TRUE(fresh);
 	TEST_ASSERT_FALSE(osal_timer_meta_unretire(meta, generation + 1u));
+
+	/* Once the delete command is queued the retirement cannot be
+	 * reopened: only the pre-queue closing state can. */
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
+	TEST_ASSERT_FALSE(osal_timer_meta_unretire(meta, generation));
 
 	/* A retirement whose reclamation was acknowledged does not reopen
 	 * either. */
@@ -571,59 +592,213 @@ static void test_unretire_reopens_a_slot_whose_delete_was_not_queued(void)
 	TEST_ASSERT_FALSE(osal_timer_meta_unretire(meta, generation));
 }
 
-static void test_find_retiring_locates_a_retirement_without_its_handle(void)
+/* ---------------------------------------------------------------------------
+ * 6. Two concurrent deleters, one parked before queueing the delete command
+ * ------------------------------------------------------------------------- */
+
+struct second_deleter {
+	struct osal_timer_meta *meta;
+	const void *owner;
+	struct gate entered;
+	uint32_t generation;
+	bool retire_ok;
+	bool fresh;
+	osal_timer_meta_result_t result;
+};
+
+static void *second_deleter_task(void *arg)
+{
+	struct second_deleter *second = (struct second_deleter *)arg;
+
+	second->retire_ok = retire_slot(
+		second->meta, second->owner, &second->generation,
+		&second->fresh);
+	gate_open(&second->entered);
+
+	if (second->retire_ok && !second->fresh) {
+		/* Wait for the retirement the first deleter started to
+		 * resolve, then act on what the slot holds: only a completed
+		 * retirement of that generation may be reported as a deletion,
+		 * and a reopened one is taken over in the same lock hold. */
+		do {
+			second->result = osal_timer_meta_resolve(
+				second->meta, second->generation);
+			(void)sched_yield();
+		} while (second->result == OSAL_TIMER_META_RESULT_RETIRING);
+	}
+
+	return NULL;
+}
+
+static void test_concurrent_deleters_serialize(void)
+{
+	struct osal_timer_meta *fillers[OSAL_TIMER_META_POOL_SIZE - 1u];
+	struct osal_timer_meta *meta;
+	struct osal_timer_meta *reused;
+	struct second_deleter second;
+	pthread_t thread;
+	uint32_t generation = 0u;
+	bool fresh = false;
+	uint32_t index;
+
+	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
+	for (index = 0u; index < OSAL_TIMER_META_POOL_SIZE - 1u; index++) {
+		fillers[index] = osal_timer_meta_alloc();
+		TEST_ASSERT_NOT_NULL(fillers[index]);
+	}
+
+	/* The first deleter closed admission and is parked in the window
+	 * before it queues xTimerDelete(): the state is closing, not queued. */
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
+					       &fresh));
+	TEST_ASSERT_TRUE(fresh);
+
+	second.meta = meta;
+	second.owner = &s_owner_a;
+	second.generation = 0u;
+	second.retire_ok = false;
+	second.fresh = true;
+	second.result = OSAL_TIMER_META_RESULT_RETIRING;
+	gate_init(&second.entered);
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&thread, NULL,
+						second_deleter_task, &second));
+	gate_wait(&second.entered);
+	gate_destroy(&second.entered);
+
+	/* The second deleter found the closing retirement: it must not have
+	 * started one of its own, and it waits - the timer is not deleted. */
+	TEST_ASSERT_TRUE(second.retire_ok);
+	TEST_ASSERT_FALSE(second.fresh);
+	TEST_ASSERT_EQUAL_UINT32(generation, second.generation);
+	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, generation));
+	TEST_ASSERT_NULL(osal_timer_meta_alloc());
+
+	/* Exactly one delete command is queued: only the first deleter owns
+	 * the closing -> queued transition. */
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
+	TEST_ASSERT_FALSE(osal_timer_meta_mark_queued(meta, generation));
+	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, generation));
+
+	/* The service acknowledged the deletion once: the slot is reclaimed
+	 * exactly once, and the waiting deleter observes the timer gone. */
+	osal_timer_meta_reclaim(meta, generation);
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(thread, NULL));
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_RECLAIMED, second.result);
+	TEST_ASSERT_FALSE(osal_timer_meta_is_retiring(meta, generation));
+
+	reused = osal_timer_meta_alloc();
+	TEST_ASSERT_EQUAL_PTR(meta, reused);
+	osal_timer_meta_discard(reused);
+	for (index = 0u; index < OSAL_TIMER_META_POOL_SIZE - 1u; index++) {
+		osal_timer_meta_discard(fillers[index]);
+	}
+}
+
+/* ---------------------------------------------------------------------------
+ * 7. A dispatch that was taken before the delete does not reach the slot's next
+ *    owner, not even when the slot and the owner address are reused
+ * ------------------------------------------------------------------------- */
+
+static void test_paused_admission_does_not_dispatch_a_reused_slot(void)
 {
 	struct osal_timer_meta *meta;
-	struct osal_timer_meta *found;
+	struct osal_timer_meta *reused;
+	void (*callback)(osal_timer_id_t) = NULL;
+	uint32_t stale_generation = 0u;
 	uint32_t generation = 0u;
-	uint32_t found_generation = 0u;
 	bool fresh = false;
 
-	/* A live slot is not a retirement, and neither is a foreign owner. */
 	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
-	TEST_ASSERT_NULL(osal_timer_meta_find_retiring(&s_owner_a,
-						       &found_generation));
-	TEST_ASSERT_NULL(osal_timer_meta_find_retiring(&s_owner_b,
-						       &found_generation));
 
-	/* The retirement of a pool timer is found through the owner alone -
-	 * the handle may be released already - with its generation. */
-	TEST_ASSERT_TRUE(osal_timer_meta_retire(meta, &s_owner_a, &generation,
+	/* The expiry began its dispatch and is held there, before it admits:
+	 * the identity it took is the slot and the generation of the arm it
+	 * belongs to. */
+	TEST_ASSERT_TRUE(osal_timer_meta_dispatch_begin(meta, &s_owner_a,
+							&stale_generation));
+
+	/* Another task deletes the timer, the timer service acknowledged the
+	 * delete, and the slot goes to the next timer, armed for the same owner
+	 * address - the allocator handed the freed timer handle out again. */
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
 					       &fresh));
-	found = osal_timer_meta_find_retiring(&s_owner_a, &found_generation);
-	TEST_ASSERT_EQUAL_PTR(meta, found);
-	TEST_ASSERT_EQUAL_UINT32(generation, found_generation);
-
-	/* The reclamation ends the retirement, and a later owner of the same
-	 * slot is not found through the stale handle. */
+	TEST_ASSERT_TRUE(fresh);
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
 	osal_timer_meta_reclaim(meta, generation);
-	TEST_ASSERT_NULL(osal_timer_meta_find_retiring(&s_owner_a,
-						       &found_generation));
+	reused = create_timer(&s_owner_a, callback_b, &s_context_b);
+	TEST_ASSERT_EQUAL_PTR(meta, reused);
 
-	found = create_timer(&s_owner_b, callback_b, &s_context_b);
-	TEST_ASSERT_EQUAL_PTR(meta, found);
-	TEST_ASSERT_NULL(osal_timer_meta_find_retiring(&s_owner_a,
-						       &found_generation));
-	delete_timer(found, &s_owner_b);
+	/* The paused expiry resumes with the arm it began in: it must not
+	 * dispatch the slot's new owner, not even though that owner sits at the
+	 * same address the stale dispatch named. */
+	TEST_ASSERT_FALSE(
+		osal_timer_meta_admit(meta, stale_generation, &callback));
+	TEST_ASSERT_NULL(callback);
+	TEST_ASSERT_EQUAL_UINT32(0u, s_callback_b_calls);
+	TEST_ASSERT_EQUAL_UINT32(0u, s_callback_a_calls);
 
-	/* A slot placed in caller memory is not part of the pool the lookup
-	 * scans. */
-	{
-		uint8_t arena[128];
-		struct osal_timer_meta *placed =
-			osal_timer_meta_place(arena, sizeof(arena));
+	/* The new owner's own dispatch does run, with its own metadata, and it
+	 * is the only admitted dispatch (the refused one took nothing). */
+	TEST_ASSERT_TRUE(admit(meta, &s_owner_a, &callback));
+	TEST_ASSERT_EQUAL_PTR(callback_b, callback);
+	TEST_ASSERT_EQUAL_PTR(&s_context_b,
+			      osal_timer_meta_get_context(meta, &s_owner_a));
+	TEST_ASSERT_EQUAL_UINT32(0u, s_callback_b_calls);
+	osal_timer_meta_admitted_return(meta);
 
-		TEST_ASSERT_NOT_NULL(placed);
-		TEST_ASSERT_TRUE(osal_timer_meta_arm(placed, &s_owner_a,
-						     callback_a,
-						     &s_context_a));
-		TEST_ASSERT_TRUE(osal_timer_meta_retire(placed, &s_owner_a,
-						       &generation, &fresh));
-		TEST_ASSERT_TRUE(fresh);
-		TEST_ASSERT_NULL(osal_timer_meta_find_retiring(&s_owner_a,
-							       &found_generation));
-		osal_timer_meta_reclaim(placed, generation);
-	}
+	delete_timer(meta, &s_owner_a);
+}
+
+static void test_resolve_classifies_what_the_slot_holds(void)
+{
+	struct osal_timer_meta *meta;
+	struct osal_timer_meta *allocated;
+	uint32_t generation = 0u;
+	bool fresh = false;
+
+	meta = create_timer(&s_owner_a, callback_a, &s_context_a);
+
+	/* Closing: the retirement is not resolved yet. */
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
+					       &fresh));
+	TEST_ASSERT_TRUE(fresh);
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_RETIRING,
+			      osal_timer_meta_resolve(meta, generation));
+
+	/* Reopened: the delete command was never queued, so the timer is
+	 * alive - and the resolving round takes the retirement over in the
+	 * same lock hold, closing the slot for admission again. */
+	TEST_ASSERT_TRUE(osal_timer_meta_unretire(meta, generation));
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_REOPENED,
+			      osal_timer_meta_resolve(meta, generation));
+	TEST_ASSERT_TRUE(osal_timer_meta_is_retiring(meta, generation));
+	TEST_ASSERT_TRUE(osal_timer_meta_unretire(meta, generation));
+
+	/* A retirement started again after the reopen is in progress. */
+	TEST_ASSERT_TRUE(retire_slot(meta, &s_owner_a, &generation,
+					       &fresh));
+	TEST_ASSERT_TRUE(fresh);
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_RETIRING,
+			      osal_timer_meta_resolve(meta, generation));
+
+	/* Only the completed retirement of the exact generation proves the
+	 * deletion. */
+	TEST_ASSERT_TRUE(osal_timer_meta_mark_queued(meta, generation));
+	osal_timer_meta_reclaim(meta, generation);
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_RECLAIMED,
+			      osal_timer_meta_resolve(meta, generation));
+
+	/* A slot that is handed to the next timer - armed or not yet - is
+	 * another identity: the generation of the retirement says nothing about
+	 * the timer that owns the slot now. */
+	allocated = osal_timer_meta_alloc();
+	TEST_ASSERT_EQUAL_PTR(meta, allocated);
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_REPLACED,
+			      osal_timer_meta_resolve(meta, generation));
+	TEST_ASSERT_TRUE(osal_timer_meta_arm(allocated, &s_owner_a, callback_b,
+					     &s_context_b));
+	TEST_ASSERT_EQUAL_INT(OSAL_TIMER_META_RESULT_REPLACED,
+			      osal_timer_meta_resolve(meta, generation));
+	delete_timer(allocated, &s_owner_a);
 }
 
 int main(void)
@@ -637,8 +812,9 @@ int main(void)
 	RUN_TEST(test_late_acknowledgment_of_a_recycled_slot_is_ignored);
 	RUN_TEST(test_context_snapshot_survives_a_concurrent_change_and_delete);
 	RUN_TEST(test_context_change_applies_to_the_next_admission_only);
-	RUN_TEST(test_placed_slot_is_not_pool_memory);
 	RUN_TEST(test_unretire_reopens_a_slot_whose_delete_was_not_queued);
-	RUN_TEST(test_find_retiring_locates_a_retirement_without_its_handle);
+	RUN_TEST(test_concurrent_deleters_serialize);
+	RUN_TEST(test_paused_admission_does_not_dispatch_a_reused_slot);
+	RUN_TEST(test_resolve_classifies_what_the_slot_holds);
 	return UNITY_END();
 }

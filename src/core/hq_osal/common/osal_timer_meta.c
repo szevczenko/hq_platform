@@ -5,7 +5,8 @@
 enum {
 	OSAL_TIMER_META_FREE = 0, /* pool slot, allocatable */
 	OSAL_TIMER_META_LIVE, /* armed, admits dispatches of its owner */
-	OSAL_TIMER_META_RETIRING, /* delete queued, closed for admission */
+	OSAL_TIMER_META_CLOSING, /* admission closed, delete not queued yet */
+	OSAL_TIMER_META_QUEUED, /* delete command queued, acknowledgment owed */
 };
 
 struct osal_timer_meta {
@@ -19,7 +20,7 @@ struct osal_timer_meta {
 	bool reclaim_pending;
 };
 
-/** Slots of the timers created without a pre-allocated arena; never freed. */
+/** The metadata slots of the timers; never freed. */
 static struct osal_timer_meta s_pool[OSAL_TIMER_META_POOL_SIZE];
 
 static void meta_clear(struct osal_timer_meta *meta)
@@ -51,38 +52,6 @@ struct osal_timer_meta *osal_timer_meta_alloc(void)
 	return meta;
 }
 
-bool osal_timer_meta_is_pooled(const struct osal_timer_meta *meta)
-{
-	/* The pool is static storage, so the range test needs no lock. */
-	uintptr_t address = (uintptr_t)meta;
-
-	return meta != NULL &&
-	       address >= (uintptr_t)&s_pool[0] &&
-	       address <= (uintptr_t)&s_pool[OSAL_TIMER_META_POOL_SIZE - 1u];
-}
-
-struct osal_timer_meta *osal_timer_meta_place(void *arena, size_t arena_size)
-{
-	uintptr_t addr = (uintptr_t)arena;
-	uintptr_t align = (uintptr_t)sizeof(void *);
-	struct osal_timer_meta *meta;
-
-	if (arena == NULL) {
-		return NULL;
-	}
-
-	addr = (addr + (align - 1u)) & ~(align - 1u);
-	if (addr + sizeof(struct osal_timer_meta) >
-	    (uintptr_t)arena + arena_size) {
-		return NULL;
-	}
-
-	meta = (struct osal_timer_meta *)addr;
-	memset(meta, 0, sizeof(*meta));
-	meta->state = OSAL_TIMER_META_LIVE;
-	return meta;
-}
-
 bool osal_timer_meta_arm(struct osal_timer_meta *meta, const void *owner,
 			 void (*callback)(osal_timer_id_t), void *context)
 {
@@ -108,7 +77,27 @@ bool osal_timer_meta_arm(struct osal_timer_meta *meta, const void *owner,
 	return armed;
 }
 
-bool osal_timer_meta_admit(struct osal_timer_meta *meta, const void *owner,
+bool osal_timer_meta_dispatch_begin(struct osal_timer_meta *meta,
+				    const void *owner, uint32_t *generation)
+{
+	bool begun = false;
+
+	if (meta == NULL || owner == NULL || generation == NULL) {
+		return false;
+	}
+
+	osal_timer_meta_lock();
+	if (meta->state == OSAL_TIMER_META_LIVE && meta->owner == owner &&
+	    meta->callback != NULL) {
+		*generation = meta->generation;
+		begun = true;
+	}
+	osal_timer_meta_unlock();
+
+	return begun;
+}
+
+bool osal_timer_meta_admit(struct osal_timer_meta *meta, uint32_t generation,
 			   void (**callback)(osal_timer_id_t))
 {
 	bool admitted = false;
@@ -118,8 +107,9 @@ bool osal_timer_meta_admit(struct osal_timer_meta *meta, const void *owner,
 	}
 
 	osal_timer_meta_lock();
-	if (meta->state == OSAL_TIMER_META_LIVE && meta->owner == owner &&
-	    meta->callback != NULL && !meta->admitted) {
+	if (meta->state == OSAL_TIMER_META_LIVE &&
+	    meta->generation == generation && meta->callback != NULL &&
+	    !meta->admitted) {
 		meta->admitted = true;
 		meta->dispatch_context = meta->context;
 		*callback = meta->callback;
@@ -149,53 +139,59 @@ void osal_timer_meta_admitted_return(struct osal_timer_meta *meta)
 	osal_timer_meta_unlock();
 }
 
-bool osal_timer_meta_retire(struct osal_timer_meta *meta, const void *owner,
-			    uint32_t *generation, bool *fresh)
+bool osal_timer_meta_retire_locked(struct osal_timer_meta *meta,
+				    const void *owner, uint32_t *generation,
+				    bool *fresh)
 {
 	bool retired = false;
 
-	if (meta == NULL || generation == NULL || fresh == NULL) {
+	if (meta == NULL || generation == NULL || fresh == NULL ||
+	    owner == NULL) {
 		return false;
 	}
 
-	osal_timer_meta_lock();
-	if (meta->owner == owner &&
-	    (meta->state == OSAL_TIMER_META_LIVE ||
-	     /* A retry of a delete whose reclamation is still owed: the same
-	      * retirement is handed back, never a fresh one, and the caller
-	      * learns that its delete command is queued already. */
-	     meta->state == OSAL_TIMER_META_RETIRING)) {
-		*fresh = (meta->state == OSAL_TIMER_META_LIVE);
-		meta->state = OSAL_TIMER_META_RETIRING;
-		*generation = meta->generation;
-		retired = true;
+	/* The platform lock is held by the caller, which looked @p meta up as
+	 * the slot the owner's timer handle names in this same lock hold: the
+	 * owner validation and the generation capture below are therefore
+	 * atomic with that lookup. */
+	if (meta->owner == owner) {
+		if (meta->state == OSAL_TIMER_META_LIVE) {
+			meta->state = OSAL_TIMER_META_CLOSING;
+			*fresh = true;
+			*generation = meta->generation;
+			retired = true;
+		} else if (meta->state == OSAL_TIMER_META_CLOSING ||
+			   meta->state == OSAL_TIMER_META_QUEUED) {
+			/* A concurrent deleter found a retirement in
+			 * progress: it must wait for it and never queue a
+			 * second delete command or acknowledgment. */
+			*fresh = false;
+			*generation = meta->generation;
+			retired = true;
+		}
 	}
-	osal_timer_meta_unlock();
 
 	return retired;
 }
 
-struct osal_timer_meta *osal_timer_meta_find_retiring(const void *owner,
-						      uint32_t *generation)
+bool osal_timer_meta_mark_queued(struct osal_timer_meta *meta,
+				 uint32_t generation)
 {
-	struct osal_timer_meta *meta = NULL;
+	bool queued = false;
 
-	if (owner == NULL || generation == NULL) {
-		return NULL;
+	if (meta == NULL) {
+		return false;
 	}
 
 	osal_timer_meta_lock();
-	for (size_t index = 0u; index < OSAL_TIMER_META_POOL_SIZE; index++) {
-		if (s_pool[index].state == OSAL_TIMER_META_RETIRING &&
-		    s_pool[index].owner == owner) {
-			meta = &s_pool[index];
-			*generation = meta->generation;
-			break;
-		}
+	if (meta->state == OSAL_TIMER_META_CLOSING &&
+	    meta->generation == generation) {
+		meta->state = OSAL_TIMER_META_QUEUED;
+		queued = true;
 	}
 	osal_timer_meta_unlock();
 
-	return meta;
+	return queued;
 }
 
 bool osal_timer_meta_unretire(struct osal_timer_meta *meta,
@@ -208,9 +204,10 @@ bool osal_timer_meta_unretire(struct osal_timer_meta *meta,
 	}
 
 	osal_timer_meta_lock();
-	/* reclaim_pending cannot be set: no reclamation was ever acknowledged
-	 * for a retirement whose delete command was never queued. */
-	if (meta->state == OSAL_TIMER_META_RETIRING &&
+	/* Only a closing retirement can be reopened: a queued delete command
+	 * cannot be withdrawn, and no reclamation was acknowledged for a
+	 * retirement whose command was never queued. */
+	if (meta->state == OSAL_TIMER_META_CLOSING &&
 	    meta->generation == generation && !meta->reclaim_pending) {
 		meta->state = OSAL_TIMER_META_LIVE;
 		restored = true;
@@ -230,11 +227,50 @@ bool osal_timer_meta_is_retiring(struct osal_timer_meta *meta,
 	}
 
 	osal_timer_meta_lock();
-	retiring = (meta->state == OSAL_TIMER_META_RETIRING &&
+	retiring = ((meta->state == OSAL_TIMER_META_CLOSING ||
+		     meta->state == OSAL_TIMER_META_QUEUED) &&
 		    meta->generation == generation);
 	osal_timer_meta_unlock();
 
 	return retiring;
+}
+
+osal_timer_meta_result_t osal_timer_meta_resolve(struct osal_timer_meta *meta,
+						  uint32_t generation)
+{
+	osal_timer_meta_result_t result;
+
+	if (meta == NULL) {
+		return OSAL_TIMER_META_RESULT_REPLACED;
+	}
+
+	osal_timer_meta_lock();
+	if (meta->generation != generation) {
+		/* The slot was released and armed again after @p generation: it
+		 * belongs to another timer now. */
+		result = OSAL_TIMER_META_RESULT_REPLACED;
+	} else if (meta->state == OSAL_TIMER_META_FREE) {
+		result = OSAL_TIMER_META_RESULT_RECLAIMED;
+	} else if (meta->state == OSAL_TIMER_META_CLOSING ||
+		   meta->state == OSAL_TIMER_META_QUEUED) {
+		result = OSAL_TIMER_META_RESULT_RETIRING;
+	} else if (meta->owner != NULL) {
+		/* Live again for the arm of @p generation: the delete command
+		 * was never queued, so the timer is alive. This round closes
+		 * the slot for admission again - in the same lock hold that
+		 * classified it, so no third deleter can slip in between the
+		 * classification and the takeover - and the caller owns
+		 * queueing the delete command from here on. */
+		meta->state = OSAL_TIMER_META_CLOSING;
+		result = OSAL_TIMER_META_RESULT_REOPENED;
+	} else {
+		/* Live without an owner: the slot was handed to the next timer
+		 * and is not armed yet. */
+		result = OSAL_TIMER_META_RESULT_REPLACED;
+	}
+	osal_timer_meta_unlock();
+
+	return result;
 }
 
 void osal_timer_meta_reclaim(struct osal_timer_meta *meta, uint32_t generation)
@@ -244,7 +280,7 @@ void osal_timer_meta_reclaim(struct osal_timer_meta *meta, uint32_t generation)
 	}
 
 	osal_timer_meta_lock();
-	if (meta->state == OSAL_TIMER_META_RETIRING &&
+	if (meta->state == OSAL_TIMER_META_QUEUED &&
 	    meta->generation == generation) {
 		if (!meta->admitted) {
 			meta_clear(meta);

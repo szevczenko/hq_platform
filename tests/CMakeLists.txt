@@ -369,6 +369,7 @@ if(NOT ESP_PLATFORM)
 
   target_link_libraries(osal_timer_esp_tests
     unity
+    pthread
   )
 
   add_test(NAME osal_timer_esp_tests COMMAND osal_timer_esp_tests)

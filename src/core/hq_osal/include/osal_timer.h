@@ -24,15 +24,16 @@
  * @note If stack_pointer is NULL, the system allocates the timer control block dynamically.
  * @note If stack_pointer is non-NULL, the buffer must be large enough to hold the
  *       platform-specific timer structure (e.g., StaticTimer_t on FreeRTOS).
- * @note The ESP (FreeRTOS) backend keeps the per-timer callback metadata in a
- *       static pool of 16 slots when stack_pointer is NULL, because
+ * @note The ESP (FreeRTOS) backend keeps the per-timer callback metadata of every
+ *       timer - static or dynamic - in a static pool of 16 slots, because
  *       xTimerDelete() only queues the delete command and a still running or
  *       pending callback reads the metadata after osal_timer_delete() returns;
- *       the pool bounds how many such timers exist at once, which is 16 timers
- *       created without a static buffer at the same time. A slot stays
- *       allocated to its timer until the timer service task has processed the
- *       deletion and every callback of the timer has returned, and only then
- *       becomes available to the next osal_timer_create().
+ *       the pool bounds how many timers exist at once. A slot stays allocated
+ *       to its timer until the timer service task has processed the deletion
+ *       and every callback of the timer has returned, and only then becomes
+ *       available to the next osal_timer_create(); a create may therefore fail
+ *       with OSAL_ERROR while 16 timers exist. The pool storage is OSAL-owned,
+ *       so nothing about a timer outlives the call that completed its deletion.
  */
 osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 				uint32_t period_ms, bool auto_reload,
@@ -90,24 +91,33 @@ osal_status_t osal_timer_stop(osal_timer_id_t timer_id, uint32_t timeout_ms);
  *       integration does not need a callback admission protocol of its own.
  * @note Contexts that cannot run that completion wait are rejected with
  *       OSAL_TIMER_ERR_INTERNAL before anything is queued, and the timer
- *       stays alive and usable: the callback of a timer on FreeRTOS (the
- *       timer service task must not wait on itself, so no timer may be
- *       deleted from any timer callback), and a caller before the FreeRTOS
- *       scheduler has started. Delete the timer from a task context with
- *       the scheduler running instead. There is no exception to the
- *       OSAL_SUCCESS guarantee, not even for the callback that wants its own
- *       timer gone: it cannot wait for itself, so it must ask a task to
- *       delete the timer.
- * @note OSAL_TIMER_ERR_INTERNAL is also returned when a command could not be
- *       queued. When the delete command itself could not be queued, the timer
- *       stays fully usable. When the delete command was queued but its
- *       completion could not be acknowledged, the timer no longer dispatches
- *       and the deletion completes only once a retry succeeds: the retry
- *       queues only the missing acknowledgment - it never queues a second
- *       delete command - but until then the metadata slot of a FreeRTOS
- *       timer created without @p stack_pointer stays allocated, so retry
- *       promptly, and keep the buffer of a timer created with @p
- *       stack_pointer intact until a call returns OSAL_SUCCESS.
+ *       stays alive and usable: a timer callback (on FreeRTOS the timer
+ *       service task must not wait on itself, so no timer may be deleted from
+ *       any timer callback; on POSIX the timer thread cannot join itself),
+ *       and a caller before the FreeRTOS scheduler has started. Delete the
+ *       timer from a task context with the scheduler running instead. There
+ *       is no exception to the OSAL_SUCCESS guarantee, not even for the
+ *       callback that wants its own timer gone: it cannot wait for itself, so
+ *       it must ask a task to delete the timer.
+ * @note OSAL_TIMER_ERR_INTERNAL is also returned when the delete command
+ *       could not be queued. In that case nothing is committed and the timer
+ *       stays fully usable. Once the backend accepted the delete command the
+ *       call does not return an error any more: it waits for the deletion to
+ *       complete and returns OSAL_SUCCESS.
+ * @note Two tasks deleting the same timer serialize: the one whose call closed
+ *       the timer's callback admission first queues the delete command, waits
+ *       its teardown out and returns OSAL_SUCCESS. The other call queues
+ *       neither a delete command nor an acknowledgment; it waits for that
+ *       retirement to resolve. If the first call could not queue the delete
+ *       command it reopens the timer and the waiting call takes the deletion
+ *       over. If the waited retirement completed, the waiting call returns
+ *       OSAL_ERR_INVALID_ID instead: it did not queue the deletion, so it must
+ *       not report it, and the backend's timer service has destroyed the id's
+ *       handle by then, so it could not be validated any more either. The same
+ *       OSAL_ERR_INVALID_ID is returned when the id stopped naming the timer
+ *       it was created with (the timer was deleted and its slot handed to
+ *       another timer meanwhile): repeating the call with that id would name
+ *       that other timer, not this one.
  * @note Because the call waits for a running callback of the timer to finish,
  *       do not call it from a context that callback can block on, i.e. while
  *       holding a lock that the timer's callback takes.
