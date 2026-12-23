@@ -191,6 +191,43 @@ def test_nodered_command_window_needs_the_bridge(tmp_path):
     assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == ""
 
 
+def test_nodered_health_period_is_visible_and_bounded(tmp_path):
+    """The health period is a documented, served symbol of the bridge; 0 turns it off."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_HEALTH_PERIOD_S"]
+    assert is_prompted(symbol), "HQ_NODERED_HEALTH_PERIOD_S"
+    assert is_documented(symbol), "HQ_NODERED_HEALTH_PERIOD_S"
+    assert symbol.str_value == "30"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    # 0 is offered so a profile can silence the document of an idle device.
+    assert (low.str_value, high.str_value) == ("0", "3600")
+    assert "HQ_NODERED" in expression_names(condition)
+
+
+@pytest.mark.parametrize("value", ("0", "30", "3600"))
+def test_nodered_health_period_accepts_configured_values(tmp_path, value):
+    """A defconfig can shorten, lengthen or switch off the health document."""
+
+    tree = loaded(
+        tmp_path,
+        "CONFIG_HQ_INTEGRATION_NODERED=y\n"
+        f"CONFIG_HQ_NODERED_HEALTH_PERIOD_S={value}\n",
+    )
+    assert tree.syms["HQ_NODERED_HEALTH_PERIOD_S"].str_value == value
+
+
+def test_nodered_health_period_needs_the_bridge(tmp_path):
+    """Without the Node-RED bridge there is no health document to schedule."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_NODERED is not set\n")
+    assert tree.syms["HQ_NODERED_HEALTH_PERIOD_S"].str_value == ""
+
+
 def test_nodered_profile_selects_the_bridge():
     """defconfig/posix_nodered.defconfig builds the Node-RED integration only."""
 

@@ -68,8 +68,24 @@
  * `ts` as the wall clock and delivers it to the registered
  * hq_integration_heartbeat_fn_t.
  *
- * Events and child devices belong to the following work packages of this
- * component: the calls that need them answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
+ * Events
+ * ------
+ * hq_integration_publish_event() publishes an event_payload on
+ * `hq/v1/<site_id>/<device_id>/event` (QoS 1, never retained). The document
+ * carries a sequence number that only ever moves forward and an `event_id` of
+ * `<boot id>-<seq>`, where the boot id identifies this start of the device, so
+ * a consumer can de-duplicate a redelivery and still tell apart an event of
+ * the previous boot.
+ *
+ * Health
+ * ------
+ * The `health` document (QoS 0, not retained) is published every
+ * CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds (0 switches it off) by an OSAL
+ * timer: uptime, the number of reconnects of the session and, when the
+ * platform reports it (osal_task_get_free_heap_bytes()), the free heap.
+ *
+ * Child devices belong to the following work package of this component: the
+ * calls that need them answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
  *
  * The transport is plaintext `mqtt://`: TLS and per-device certificates are
  * outside the POC (docs/ESCAPE_ROOM_POC.md §1.3), so a TLS endpoint is rejected
@@ -79,6 +95,7 @@
 
 #include "hq_integration.h"
 
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,6 +107,7 @@
 #include "mqtt_config.h"
 #include "osal_log.h"
 #include "osal_task.h"
+#include "osal_timer.h"
 
 /* ------------------------------------------------------------------------- */
 /* Bounds and defaults                                                       */
@@ -104,9 +122,22 @@
 /** QoS of the game-controller heartbeat subscription (game_heartbeat: 0). */
 #define NODERED_HEARTBEAT_QOS 0
 
+/** QoS of the event publications (device_event: 1). */
+#define NODERED_EVENT_QOS 1
+
+/** QoS of the health publications (device_health: 0). */
+#define NODERED_HEALTH_QOS 0
+
 #ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
 #define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
 #endif
+
+/**
+ * Longest document the bridge publishes on the wire: one MQTT message
+ * (#CONFIG_MQTT_APP_MESSAGE_MAX_LEN includes the NUL). A larger document is
+ * refused where it is built instead of failing on the publication.
+ */
+#define NODERED_MESSAGE_MAX_BYTES ((size_t)CONFIG_MQTT_APP_MESSAGE_MAX_LEN)
 
 /**
  * Longest command payload accepted from the broker: one MQTT message
@@ -211,6 +242,23 @@
 /** Bound of the `entities` array of the meta payload. */
 #define NODERED_META_ENTITIES_MAX_BYTES 1024u
 
+/** Bound (without NUL) of the event name of an event_payload. */
+#define NODERED_EVENT_NAME_MAX_LEN HQ_INTEGRATION_COMMAND_NAME_MAX_LEN
+
+/**
+ * Bound (without NUL) of the `event_id` of an event_payload: 8 hex digits of
+ * the boot id, a dash and the decimal sequence number.
+ */
+#define NODERED_EVENT_ID_MAX_LEN 32u
+
+/**
+ * Period of the periodic `health` document, in seconds (Kconfig
+ * HQ_NODERED_HEALTH_PERIOD_S, default 30); 0 switches the publication off.
+ */
+#ifndef CONFIG_HQ_NODERED_HEALTH_PERIOD_S
+#define CONFIG_HQ_NODERED_HEALTH_PERIOD_S 30
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* State                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -238,6 +286,19 @@ typedef struct nodered_integration_state {
 	char meta_topic[NODERED_TOPIC_MAX_LEN];
 	char availability_topic[NODERED_TOPIC_MAX_LEN];
 	char state_topic[NODERED_TOPIC_MAX_LEN];
+	char event_topic[NODERED_TOPIC_MAX_LEN];
+	char health_topic[NODERED_TOPIC_MAX_LEN];
+	/**
+	 * Identity of this boot of the device: the uptime in milliseconds at
+	 * hq_integration_init(). It is the first half of the `event_id` of every
+	 * event, so an event of the previous boot is not de-duplicated as this
+	 * one (er_gateway.c keeps the same rule).
+	 */
+	uint32_t boot_id;
+	/** Sequence number of the last event published (monotonic per boot). */
+	uint32_t event_seq;
+	/** Broker sessions established since init(): defines `reconnects`. */
+	uint32_t connects;
 	/** Filter of the device command subscription. */
 	char command_filter[NODERED_TOPIC_MAX_LEN];
 	/** Was the persistent command subscription registered? */
@@ -323,6 +384,38 @@ static void command_window_forget(size_t index)
  * s_integration so it is not cleared with the state of a session.
  */
 static uint32_t (*s_uptime_source)(void) = osal_task_get_time_ms;
+
+/**
+ * Free heap as the platform reports it: osal_task_get_free_heap_bytes() on a
+ * platform that accounts its heap (ESP-IDF), nothing on the host build, where
+ * the capability answers OSAL_ERR_NOT_IMPLEMENTED. A test replaces the source
+ * with nodered_integration_set_free_heap_source(); it lives outside
+ * s_integration like the uptime source.
+ */
+static bool platform_free_heap_bytes(uint32_t *out_bytes)
+{
+	size_t bytes = 0;
+
+	if (osal_task_get_free_heap_bytes(&bytes) != OSAL_SUCCESS) {
+		return false;
+	}
+	*out_bytes = bytes > (size_t)UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
+	return true;
+}
+
+static bool (*s_free_heap_source)(uint32_t *out_bytes) =
+	platform_free_heap_bytes;
+
+/**
+ * Period of the periodic health document in seconds, from Kconfig
+ * (HQ_NODERED_HEALTH_PERIOD_S). A test shortens it with
+ * nodered_integration_set_health_period_s() before hq_integration_init().
+ */
+static uint32_t s_health_period_s = CONFIG_HQ_NODERED_HEALTH_PERIOD_S;
+
+/** The OSAL timer of the health document, when one was created. */
+static osal_timer_id_t s_health_timer;
+static bool s_health_timer_created;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -460,6 +553,39 @@ static bool topic_id_is_valid(const char *value)
 }
 
 /**
+ * Is @p value an identifier of the contract alphabet (`[a-z][a-z0-9_]*`, at
+ * most @p max_len characters)?
+ *
+ * Entity instance ids and event names reach the broker inside a document, and
+ * the catalogue of the Node-RED package keys its entity types and their events
+ * by that alphabet, so a value outside it names nothing a consumer can look
+ * up.
+ */
+static bool identifier_is_valid(const char *value, size_t max_len)
+{
+	size_t length;
+
+	if (is_blank(value)) {
+		return false;
+	}
+
+	length = strlen(value);
+	if (length > max_len || value[0] < 'a' || value[0] > 'z') {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		char c = value[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		      c == '_')) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
  * Is the endpoint a URI this integration can use?
  *
  * The bridge speaks the plaintext MQTT session of the POC (local broker, no
@@ -537,6 +663,24 @@ static bool build_topics(void)
 			   s_integration.integration_id);
 	if (written < 0 ||
 	    (size_t)written >= sizeof(s_integration.command_filter)) {
+		return false;
+	}
+
+	written = snprintf(s_integration.event_topic,
+			   sizeof(s_integration.event_topic),
+			   "hq/v1/%s/%s/event", s_integration.site_id,
+			   s_integration.integration_id);
+	if (written < 0 ||
+	    (size_t)written >= sizeof(s_integration.event_topic)) {
+		return false;
+	}
+
+	written = snprintf(s_integration.health_topic,
+			   sizeof(s_integration.health_topic),
+			   "hq/v1/%s/%s/health", s_integration.site_id,
+			   s_integration.integration_id);
+	if (written < 0 ||
+	    (size_t)written >= sizeof(s_integration.health_topic)) {
 		return false;
 	}
 
@@ -805,6 +949,183 @@ done:
 	cJSON_Delete(entities);
 	cJSON_free(printed);
 	return result;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Events and health                                                         */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Build the `event_id` of the event with sequence number @p seq:
+ * `<boot id>-<seq>`.
+ *
+ * The boot id is the half that tells two boots of the same device apart, the
+ * sequence number the half that orders the events of one boot, so a consumer
+ * that de-duplicates on `event_id` neither drops the first event of a restart
+ * nor delivers a redelivery twice.
+ */
+static bool build_event_id(uint32_t seq, char *out, size_t capacity)
+{
+	int written = snprintf(out, capacity, "%08" PRIx32 "-%" PRIu32,
+			       s_integration.boot_id, seq);
+
+	return written > 0 && (size_t)written < capacity;
+}
+
+/**
+ * Build the `health` document of this session.
+ *
+ * `uptime_ms` is the uptime of the device, `reconnects` the number of times
+ * the broker session was re-established since init() and `free_heap_bytes` the
+ * free heap of the platform, which is left out when the platform reports none
+ * (osal_task_get_free_heap_bytes(): the host build has no heap of its own).
+ *
+ * @param[out] out_payload Heap string of the document; the caller releases it
+ *                         with cJSON_free().
+ *
+ * @return true when the document was built.
+ */
+static bool build_health_payload(char **out_payload)
+{
+	cJSON *root;
+	char *printed;
+	uint32_t free_bytes = 0;
+	uint32_t reconnects;
+
+	root = cJSON_CreateObject();
+	if (root == NULL) {
+		return false;
+	}
+
+	reconnects = s_integration.connects > 0u ? s_integration.connects - 1u :
+						   0u;
+
+	(void)cJSON_AddNumberToObject(root, "v", 1);
+	(void)cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms());
+	(void)cJSON_AddNumberToObject(root, "uptime_ms", (double)uptime_ms());
+	(void)cJSON_AddNumberToObject(root, "reconnects", (double)reconnects);
+	if (s_free_heap_source != NULL && s_free_heap_source(&free_bytes)) {
+		(void)cJSON_AddNumberToObject(root, "free_heap_bytes",
+					      (double)free_bytes);
+	}
+
+	printed = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	if (printed == NULL) {
+		return false;
+	}
+
+	*out_payload = printed;
+	return true;
+}
+
+/**
+ * Publish the `health` document of the device (QoS 0, not retained).
+ *
+ * The component exports no header of its own, so the function is declared
+ * where it is used: the health timer of this component, and the unit tests,
+ * which must not wait CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds for it.
+ */
+hq_integration_result_t nodered_integration_publish_health(void)
+{
+	char *payload = NULL;
+
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	if (!s_integration.connected || !mqtt_app_is_connected()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+
+	if (!build_health_payload(&payload)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
+
+	if (!mqtt_app_publish(s_integration.health_topic, payload,
+			      NODERED_HEALTH_QOS, false)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		cJSON_free(payload);
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	cJSON_free(payload);
+	s_integration.last_error = 0;
+	return HQ_INTEGRATION_OK;
+}
+
+/** OSAL timer callback: one `health` document per configured period. */
+static void health_timer_callback(osal_timer_id_t timer_id)
+{
+	(void)timer_id;
+
+	(void)nodered_integration_publish_health();
+}
+
+/**
+ * Start the periodic health publication when the configured period is not 0.
+ *
+ * The publication is diagnostics, not part of a session: a platform that
+ * cannot give the bridge a timer (the timer table is full) logs it and keeps
+ * the session from init() running instead of failing the integration.
+ */
+static void start_health_timer(void)
+{
+	if (s_health_period_s == 0u) {
+		return;
+	}
+
+	if (osal_timer_create(&s_health_timer, "nodered_health",
+			      s_health_period_s * 1000u, true,
+			      health_timer_callback, NULL, NULL,
+			      0u) != OSAL_SUCCESS) {
+		osal_log_warning("[nodered] health timer not created");
+		return;
+	}
+	if (osal_timer_start(s_health_timer, 0u) != OSAL_SUCCESS) {
+		osal_log_warning("[nodered] health timer not started");
+		(void)osal_timer_delete(s_health_timer, 0u);
+		return;
+	}
+
+	s_health_timer_created = true;
+}
+
+static void stop_health_timer(void)
+{
+	if (!s_health_timer_created) {
+		return;
+	}
+
+	(void)osal_timer_stop(s_health_timer, 0u);
+	(void)osal_timer_delete(s_health_timer, 0u);
+	s_health_timer_created = false;
+}
+
+/**
+ * Replace the free-heap source of the health document (NULL restores the
+ * platform capability, osal_task_get_free_heap_bytes()).
+ *
+ * Only tests use it: the host build has no heap of its own, so a test that
+ * asserts the `free_heap_bytes` member injects a source that reports one.
+ */
+void nodered_integration_set_free_heap_source(bool (*source)(uint32_t *bytes))
+{
+	s_free_heap_source = source != NULL ? source : platform_free_heap_bytes;
+}
+
+/**
+ * Replace the period of the periodic health document in seconds (0 switches
+ * the publication off).
+ *
+ * Only tests use it, and only before hq_integration_init(): the period of
+ * Kconfig (HQ_NODERED_HEALTH_PERIOD_S) is armed when the timer is created.
+ */
+void nodered_integration_set_health_period_s(uint32_t period_s)
+{
+	s_health_period_s = period_s;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1605,6 +1926,7 @@ static void nodered_integration_on_connect(void)
 	s_integration.connected = true;
 	s_integration.meta_published = false;
 	s_integration.last_error = 0;
+	s_integration.connects++;
 
 	osal_log_info("[nodered] connected to %s", s_integration.endpoint);
 
@@ -1816,9 +2138,13 @@ hq_integration_init(const hq_integration_config_t *config)
 	 * already open session), so the state is initialized before the start. */
 	s_integration.initialized = true;
 	s_integration.last_error = 0;
+	/* The boot id of this session: it is the half of the `event_id` that
+	 * tells this start of the device from the previous one. */
+	s_integration.boot_id = uptime_ms();
 	mqtt_app_init();
 	s_integration.mqtt_started = true;
 	s_integration.connected = mqtt_app_is_connected();
+	start_health_timer();
 
 	osal_log_info("[nodered] initialized (id=%s, site=%s, endpoint=%s)",
 		      s_integration.integration_id, s_integration.site_id,
@@ -1828,6 +2154,10 @@ hq_integration_init(const hq_integration_config_t *config)
 
 void hq_integration_deinit(void)
 {
+	/* The timer publishes on its own thread: it goes first, before the
+	 * session it reports on ends. */
+	stop_health_timer();
+
 	if (s_integration.initialized && s_integration.mqtt_started) {
 		/* The clean half of the availability contract: the DISCONNECT the
 		 * transport sends suppresses the will, so the shutdown reports
@@ -1920,11 +2250,95 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 						     const char *name,
 						     const char *data_json)
 {
-	(void)entity;
-	(void)name;
-	(void)data_json;
+	cJSON *root = NULL;
+	cJSON *data = NULL;
+	char event_id[NODERED_EVENT_ID_MAX_LEN];
+	char *printed = NULL;
+	uint32_t seq;
+	hq_integration_result_t result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	if (!identifier_is_valid(entity, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	    !identifier_is_valid(name, NODERED_EVENT_NAME_MAX_LEN)) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (!is_blank(data_json)) {
+		data = cJSON_ParseWithOpts(data_json, NULL, true);
+		if (data == NULL || !cJSON_IsObject(data)) {
+			cJSON_Delete(data);
+			return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		}
+	}
+
+	if (!s_integration.connected || !mqtt_app_is_connected()) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		result = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		goto done;
+	}
+
+	/* The sequence number of the next event: it advances only once the event
+	 * is on the wire, so a publication that failed is retried with the same
+	 * `seq` and `event_id` instead of a gap. */
+	seq = s_integration.event_seq + 1u;
+	if (!build_event_id(seq, event_id, sizeof(event_id))) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+
+	root = cJSON_CreateObject();
+	if (root == NULL) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	(void)cJSON_AddNumberToObject(root, "v", 1);
+	(void)cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms());
+	(void)cJSON_AddNumberToObject(root, "seq", (double)seq);
+	(void)cJSON_AddStringToObject(root, "event_id", event_id);
+	(void)cJSON_AddStringToObject(root, "entity", entity);
+	(void)cJSON_AddStringToObject(root, "name", name);
+	if (data != NULL) {
+		if (cJSON_AddItemToObject(root, "data", data) == 0) {
+			result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+			goto done;
+		}
+		data = NULL; /* the document owns it now. */
+	}
+
+	printed = cJSON_PrintUnformatted(root);
+	if (printed == NULL) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	/* One MQTT message carries the event: a document the transport would
+	 * always refuse is reported as an invalid argument of the publication,
+	 * not as a transport failure that a retry could fix. */
+	if (strlen(printed) >= NODERED_MESSAGE_MAX_BYTES) {
+		result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		goto done;
+	}
+
+	if (!mqtt_app_publish(s_integration.event_topic, printed,
+			      NODERED_EVENT_QOS, false)) {
+		s_integration.last_error = HQ_INTEGRATION_ERR_TRANSPORT;
+		result = HQ_INTEGRATION_ERR_TRANSPORT;
+		goto done;
+	}
+
+	s_integration.event_seq = seq;
+	s_integration.last_error = 0;
+	result = HQ_INTEGRATION_OK;
+
+done:
+	cJSON_Delete(data);
+	cJSON_Delete(root);
+	if (printed != NULL) {
+		cJSON_free(printed);
+	}
+	return result;
 }
 
 hq_integration_result_t

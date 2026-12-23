@@ -1725,6 +1725,111 @@ def test_mqtt_state_payload_is_one_document_per_device():
     assert schema["properties"]["params"]["additionalProperties"] is True
 
 
+def mqtt_payload_validator(name: str) -> jsonschema.Draft202012Validator:
+    """Validator of one payload schema of the repository contract."""
+
+    return jsonschema.Draft202012Validator(mqtt_schema(name))
+
+
+def test_mqtt_event_payload_accepts_the_document_the_bridge_publishes():
+    """An event of `hq_nodered` is one instance of the `event_payload` schema."""
+
+    schema = mqtt_schema("event_payload")
+
+    assert set(schema["required"]) == {"v", "ts", "seq", "event_id", "entity", "name"}
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {
+        "v",
+        "ts",
+        "seq",
+        "event_id",
+        "entity",
+        "name",
+        "data",
+    }
+
+    validator = mqtt_payload_validator("event_payload")
+    validator.validate(
+        {
+            "v": 1,
+            "ts": 1766000000000,
+            "seq": 1,
+            "event_id": "000004d2-1",
+            "entity": "reader",
+            "name": "tag_detected",
+            "data": {"uid": "04a1b2c3"},
+        }
+    )
+    # `data` is optional: an event without data is valid as well.
+    validator.validate(
+        {
+            "v": 1,
+            "ts": 1234,
+            "seq": 2,
+            "event_id": "000004d2-2",
+            "entity": "out1",
+            "name": "activated",
+        }
+    )
+    # The schema is closed: a member the contract does not name is refused.
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(
+            {
+                "v": 1,
+                "ts": 1234,
+                "seq": 2,
+                "event_id": "000004d2-2",
+                "entity": "out1",
+                "name": "activated",
+                "extra": True,
+            }
+        )
+
+
+def test_mqtt_health_payload_accepts_the_document_the_bridge_publishes():
+    """A `health` document carries uptime and reconnects; the heap is optional."""
+
+    schema = mqtt_schema("health_payload")
+
+    assert set(schema["required"]) == {"v", "ts", "uptime_ms", "reconnects"}
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {
+        "v",
+        "ts",
+        "uptime_ms",
+        "reconnects",
+        "free_heap_bytes",
+        "fw_version",
+        "rssi_dbm",
+    }
+
+    validator = mqtt_payload_validator("health_payload")
+    # A platform without a heap statistic publishes no `free_heap_bytes`.
+    validator.validate({"v": 1, "ts": 1234, "uptime_ms": 1234, "reconnects": 0})
+    validator.validate(
+        {
+            "v": 1,
+            "ts": 1766000000000,
+            "uptime_ms": 1234,
+            "reconnects": 3,
+            "free_heap_bytes": 184320,
+        }
+    )
+    # `reconnects` is required: the document always reports the session.
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({"v": 1, "ts": 1234, "uptime_ms": 1234})
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(
+            {
+                "v": 1,
+                "ts": 1234,
+                "uptime_ms": 1234,
+                "reconnects": 0,
+                "extra": True,
+            }
+        )
+
+
 def test_mqtt_contract_documents_entity_scoped_command_names():
     """A command of an entity instance is addressed as <entity>.<command>."""
 

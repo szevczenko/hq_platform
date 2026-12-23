@@ -10,7 +10,7 @@ this one — never two and never none by accident.
 | File | Purpose |
 | --- | --- |
 | `nodered_integration.c` | `hq_integration.h` implementation |
-| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice) and `HQ_NODERED_COMMAND_WINDOW` |
+| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice), `HQ_NODERED_COMMAND_WINDOW` and `HQ_NODERED_HEALTH_PERIOD_S` |
 
 The component exports no header of its own: the contract is `hq_integration.h`,
 the topic layout is the platform MQTT contract
@@ -21,18 +21,19 @@ the topic layout is the platform MQTT contract
 
 The component implements the session half of the contract — the broker session,
 the availability last will, the retained `meta`, `availability` and `state`
-documents, commands and their results, and the readiness reported by
-`hq_integration_status()`. The calls that belong to the following work packages
-answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
+documents, commands and their results, the controller heartbeat, events, the
+periodic health document, and the readiness reported by
+`hq_integration_status()`. The calls of the work packages that follow answer
+`HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
 
 | Operation (`hq_integration.h`) | Result |
 | --- | --- |
-| `hq_integration_init()` | validates the configuration, registers the availability will, connects |
+| `hq_integration_init()` | validates the configuration, registers the availability will, connects, arms the health timer |
 | `hq_integration_publish_state()` | `state_payload` envelope on the state topic, retained |
 | `hq_integration_deinit()` | publishes `offline` (retained), drops the command subscription and sends the MQTT DISCONNECT |
 | `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
 | `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope, rejects an expired command, answers a duplicate from the idempotency window and otherwise publishes the result on `.../cmd/<name>/res` |
-| `hq_integration_publish_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
+| `hq_integration_publish_event()` | `event_payload` on the event topic (QoS 1, not retained) with a monotonic `seq` and `event_id` = `<boot id>-<seq>` |
 | `hq_integration_on_controller_heartbeat()` | registers the handler of the room heartbeat; subscribes to `hq/v1/<site>/<room>/gm/heartbeat` when `room_id` is configured, validates every payload and takes its `ts` as the wall clock |
 | `hq_integration_add_child()` / `remove_child()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_set_child_online()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
@@ -171,6 +172,61 @@ first, so a redelivery of a command that has already been answered — including
 one that arrived after its expiry — repeats that answer. Before the first
 heartbeat `expires_at` is not checked at all.
 
+### Events
+
+`hq_integration_publish_event()` publishes one `event_payload` of the contract
+on `hq/v1/<site_id>/<device_id>/event`, QoS 1 and never retained:
+
+```json
+{ "v": 1, "ts": 1766000000000, "seq": 7, "event_id": "000004d2-7",
+  "entity": "reader", "name": "tag_detected", "data": {"uid": "04a1b2c3"} }
+```
+
+* `entity` and `name` are identifiers of the contract alphabet
+  (`[a-z][a-z0-9_]*`, at most 32 and 48 characters), the alphabet the Node-RED
+  catalogue keys the entity types and their events by;
+* `data` is the optional JSON object of the event data and is left out when the
+  caller passes NULL or an empty string;
+* `seq` only ever moves forward, and it advances only once the event is on the
+  wire, so a publication that failed is retried with the same `seq` and
+  `event_id` instead of a gap;
+* `event_id` is `<boot id>-<seq>`. The boot id is the uptime in milliseconds at
+  `hq_integration_init()` in eight hex digits, the rule `examples/escape_room`
+  keeps for its events: it is the half that keeps the first event of a restart
+  from being de-duplicated as the last event of the previous boot.
+
+A missing or unusable `entity` or `name`, a `data` document that is not a JSON
+object and a document larger than one MQTT message are rejected with
+`HQ_INTEGRATION_ERR_INVALID_ARGUMENT`; a session that is down answers
+`HQ_INTEGRATION_ERR_NOT_CONNECTED`.
+
+### Health
+
+`hq_integration_init()` arms an OSAL timer that publishes the `health` document
+of the device on `hq/v1/<site_id>/<device_id>/health`, QoS 0 and not retained,
+every `CONFIG_HQ_NODERED_HEALTH_PERIOD_S` seconds (`HQ_NODERED_HEALTH_PERIOD_S`,
+default 30, range 0..3600; 0 switches the publication off and a profile that
+keeps the air time of a device for its functions leaves it at 0):
+
+```json
+{ "v": 1, "ts": 1766000000000, "uptime_ms": 95000, "reconnects": 2,
+  "free_heap_bytes": 184320 }
+```
+
+* `ts` is the clock of the documents of the device (see the wall clock above),
+  `uptime_ms` the monotonic uptime;
+* `reconnects` counts the times the broker session was re-established since
+  `hq_integration_init()`: 0 for a session that never dropped, 1 after the first
+  reconnect;
+* `free_heap_bytes` comes from `osal_task_get_free_heap_bytes()` and is left
+  out when the platform reports no heap statistic (the host build has none, so
+  the member is absent there and present on ESP-IDF).
+
+The timer belongs to the session and is deleted by `hq_integration_deinit()`
+before the session ends. A platform that cannot give the bridge a timer logs it
+and keeps the session running: the health document is diagnostics, not part of
+the availability contract.
+
 ## Target mapping
 
 The behaviour the component implements is the `hq/v1` contract of
@@ -181,7 +237,8 @@ The behaviour the component implements is the `hq/v1` contract of
 | `hq/v1/<site_id>/<device_id>/meta` | device contract identity and entity instances (retained) |
 | `hq/v1/<site_id>/<device_id>/availability` | `online` / `offline`, with the MQTT last will (retained) |
 | `hq/v1/<site_id>/<device_id>/state` | the state document (retained) |
-| `hq/v1/<site_id>/<device_id>/event/<entity>` | discrete entity events |
+| `hq/v1/<site_id>/<device_id>/event` | discrete entity events (QoS 1, not retained) |
+| `hq/v1/<site_id>/<device_id>/health` | periodic liveness and diagnostics (QoS 0, not retained) |
 | `hq/v1/<site_id>/<device_id>/cmd/+` and `.../cmd/<name>/res` | commands and their results |
 | `hq/v1/<site_id>/<room_id>/gm/heartbeat` | game-controller heartbeat (`hq_integration_on_controller_heartbeat()`) |
 
