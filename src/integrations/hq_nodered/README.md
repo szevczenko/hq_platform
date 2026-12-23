@@ -19,30 +19,85 @@ the topic layout is the platform MQTT contract
 
 ## State of the component
 
-The component is a skeleton: it establishes the integration in the component
-registry and in the `HQ_INTEGRATION` choice, but it does not speak to the
-broker yet. Every operation of the contract that would need the session
-answers `HQ_INTEGRATION_ERR_UNSUPPORTED`:
+The component implements the session half of the contract — the broker session,
+the availability last will, the retained `meta`, `availability` and `state`
+documents and the readiness reported by `hq_integration_status()`. The calls
+that belong to the following work packages answer
+`HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
 
 | Operation (`hq_integration.h`) | Result |
 | --- | --- |
-| `hq_integration_init()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_publish_state()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_publish_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
+| `hq_integration_init()` | validates the configuration, registers the availability will, connects |
+| `hq_integration_publish_state()` | `state_payload` envelope on the state topic, retained |
+| `hq_integration_deinit()` | publishes `offline` (retained) and sends the MQTT DISCONNECT |
+| `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
 | `hq_integration_on_command()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
+| `hq_integration_publish_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_on_controller_heartbeat()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_add_child()` / `remove_child()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_set_child_online()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_publish_child_state()` / `publish_child_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
 | `hq_integration_on_child_command()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_status()` | `HQ_INTEGRATION_OK`: `OFFLINE`, not initialized, no handler, zero counters |
-| `hq_integration_deinit()` | no-op (nothing was opened) |
 
-`hq_integration_status()` is the one call that never needs the transport: it
-rejects a NULL snapshot with `HQ_INTEGRATION_ERR_INVALID_ARGUMENT` and otherwise
-reports the state of an integration that was never initialized, so an
-application that queries the status of a Node-RED image gets a defined answer
-instead of an error.
+### The session
+
+`hq_integration_init()` accepts a plaintext `mqtt://` endpoint only: TLS and
+per-device certificates are outside the POC (`docs/ESCAPE_ROOM_POC.md` §1.3), so
+an `mqtts://` endpoint and any TLS material on a plaintext endpoint are refused
+with `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`. `integration_id` is the device id of
+the topic namespace and the MQTT client id and user name; `site_id` defaults to
+`default`. Both are validated against the topic alphabet (`a-z`, `0-9`, `_`,
+`-`).
+
+On **every** connect the device publishes, in this order and retained:
+
+1. `meta` — `{v, device_type, contract_rev, fw_version, name, entities}` from
+   the contract identity of the configuration (`meta_entities_json` is the
+   `entities` array, `[]` when absent);
+2. `availability` = `online`;
+3. the last state document of the device, when there is one.
+
+The state is retained by the broker, so a consumer that starts later rebuilds
+the same view from the three documents. The availability topic has the broker
+last will registered before the session starts (`mqtt_app_set_will()`:
+`offline`, retained, QoS 1), which reports a session that ends without an MQTT
+DISCONNECT; `hq_integration_deinit()` publishes `offline` itself, because its
+DISCONNECT suppresses the will.
+
+### The state document
+
+`hq_integration_publish_state()` takes the state of the entity instances, keyed
+by entity instance identifier, and publishes the `state_payload` envelope of the
+contract around it:
+
+```json
+{ "out1": { "on": true }, "in1": { "active": false } }
+```
+
+```json
+{ "v": 1, "ts": 1234, "failsafe": false,
+  "entities": { "out1": { "on": true }, "in1": { "active": false } } }
+```
+
+The two device-wide members of the envelope that the adapter cannot know are
+lifted out of the caller's document when it carries them: a boolean `failsafe`
+and an object `params` (both reserved names). Every other member of the document
+becomes the `entities` object of the envelope. A document that is not a JSON
+object, that carries a malformed `failsafe` or `params`, or that does not fit
+the `state_payload` bound is rejected with `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`;
+the last published document is kept and republished on the next connect, so a
+publication that failed on the wire is not lost on a reconnect.
+
+The bound of the complete `state_payload` envelope is the smaller of
+`HQ_INTEGRATION_STATE_MAX_BYTES` (4096 bytes) plus 128 bytes of envelope and
+one MQTT message: `CONFIG_MQTT_APP_MESSAGE_MAX_LEN` including the NUL (1536 by
+default). The adapter never caches a document the transport would always reject;
+`defconfig/posix_nodered.defconfig` raises the message bound to 4224 so the full
+contract state document fits one publication.
+
+`ts` is the millisecond clock of the device; the wall clock of the contract
+(milliseconds since the Unix epoch, taken from the game-controller heartbeat) is
+added once the heartbeat is consumed.
 
 ## Target mapping
 

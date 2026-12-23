@@ -108,10 +108,12 @@ Consequences visible in the current tree:
   integration contract", and `docs/archive/0002-ha-product-enablement.md`).
 * `hq_nodered` is the Node-RED bridge: it speaks the `hq/v1` topic contract
   (`meta`, `availability`, `state`, `event`, `cmd/+` and the game-controller
-  heartbeat of `hq/v1/<site_id>/<room_id>/gm/heartbeat`). The component is a
-  skeleton today: `hq_integration_status()` reports an uninitialized,
-  `OFFLINE` integration and every other operation of the contract answers
-  `HQ_INTEGRATION_ERR_UNSUPPORTED` (see
+  heartbeat of `hq/v1/<site_id>/<room_id>/gm/heartbeat`). The session half of
+  the contract is implemented — the availability last will, the retained
+  `meta`, `availability` and `state` documents on every connect (the state
+  document wrapped into the `state_payload` envelope) and `READY` once `meta`
+  is published; commands, events, the heartbeat and child devices answer
+  `HQ_INTEGRATION_ERR_UNSUPPORTED` until their work packages land (see
   `src/integrations/hq_nodered/README.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules

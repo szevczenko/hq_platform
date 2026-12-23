@@ -12,21 +12,28 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hq_config.h"
 #include "mqtt_app.h"
 
 /* Track mock state for assertions */
 #define MOCK_MAX_PUBLISHES 32
 #define MOCK_MAX_TOPIC_LEN 256
-/* Kept with the MQTT client's message bound (MQTT_APP_MESSAGE_MAX_LEN in
- * mqtt_app.c) and the discovery payload bound (HA_DISCOVERY_PAYLOAD_MAX_BYTES):
- * a record that were shorter than the client's bound would silently truncate a
- * document the real transport delivers whole. */
-#define MOCK_MAX_MSG_LEN   1536
+/* Same bound as the MQTT client (MQTT_APP_MESSAGE_MAX_LEN in mqtt_app.c):
+ * mqtt_app_publish() rejects a message at or above it, so a record that were
+ * shorter than the client's bound would silently truncate a document the real
+ * transport delivers whole. */
+#ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+#define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
+#endif
+#define MOCK_MAX_MSG_LEN   CONFIG_MQTT_APP_MESSAGE_MAX_LEN
 
 typedef struct {
     char topic[MOCK_MAX_TOPIC_LEN];
     char message[MOCK_MAX_MSG_LEN];
     int  qos;
+    /* Retain flag of the publication (mqtt_app_publish()); false for a
+     * publication through mqtt_app_post_data(). */
+    bool retain;
 } mock_publish_record_t;
 
 typedef struct {
@@ -105,5 +112,10 @@ void mqtt_app_mock_set_auto_puback(bool enabled, uint32_t delay_ms);
 void mqtt_app_mock_set_replay_subscriptions_on_connect(bool enabled);
 void mqtt_app_mock_set_verified_config(bool current);
 void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t status);
+
+/* Inject a rejection of the next mqtt_app_set_will() registrations (NULL still
+ * clears), so a test can verify that a session without its last will is never
+ * started. */
+void mqtt_app_mock_set_will_failure(bool fail);
 
 #endif /* MQTT_APP_MOCK_H */

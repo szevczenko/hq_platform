@@ -38,6 +38,11 @@ CONFIG_HQ_NET=y
 CONFIG_HQ_NET_WIFI=y
 CONFIG_HQ_MQTT=y
 CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+# The state_payload envelope of a contract-maximum state document
+# (HQ_INTEGRATION_STATE_MAX_BYTES plus the envelope) must fit one MQTT
+# message: 4096 + 128 bytes, including the NUL. The Node-RED bridge derives its
+# accepted state bound from this limit.
+CONFIG_MQTT_APP_MESSAGE_MAX_LEN=4224
 
 # --- Node-RED bridge as the integration of the image -----------------------
 CONFIG_HQ_INTEGRATION_NODERED=y

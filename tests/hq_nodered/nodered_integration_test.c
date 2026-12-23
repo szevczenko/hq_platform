@@ -1,0 +1,1035 @@
+/*
+ * hq_nodered integration tests.
+ *
+ * The suite drives the integration contract (hq_integration.h) implemented by
+ * nodered_integration.c against the mqtt_app.h double of the test tree, so the
+ * behaviour of the Node-RED bridge is verified without a broker:
+ *
+ *   - init validates the configuration (endpoint, ids, meta entities), registers
+ *     the availability last will before the session starts and connects,
+ *   - every connect publishes `meta` (retained), then `availability` = `online`
+ *     (retained), then the last state document (retained),
+ *   - publish_state wraps the caller's document into the state_payload envelope
+ *     of the hq/v1 contract and publishes it retained on
+ *     hq/v1/<site>/<id>/state,
+ *   - deinit publishes `offline`, releases the transport and clears the will,
+ *   - status reports READY once the meta document of the session is published.
+ *
+ * The calls of the work packages that follow (commands, events, the controller
+ * heartbeat and child devices) report ERR_UNSUPPORTED.
+ *
+ * The wire behaviour of the whole flow against a real broker is covered by
+ * nodered_broker_test.c.
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "hq_integration.h"
+#include "mqtt_app.h"
+#include "mqtt_app_mock.h"
+#include "mqtt_config.h"
+
+#include "unity.h"
+
+/* ------------------------------------------------------------------------- */
+/* Fixtures and helpers                                                       */
+/* ------------------------------------------------------------------------- */
+
+#define NODERED_DEVICE_ID "multiio01"
+#define NODERED_DEFAULT_SITE "default"
+#define NODERED_META_TOPIC \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/meta"
+#define NODERED_AVAILABILITY_TOPIC \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/availability"
+#define NODERED_STATE_TOPIC \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/state"
+
+#define NODERED_DEVICE_TYPE "er_multi_io"
+#define NODERED_CONTRACT_REV "3f9c1a02"
+#define NODERED_FW_VERSION "0.4.0"
+#define NODERED_DEVICE_NAME "Multi I/O node"
+#define NODERED_META_ENTITIES                                               \
+	"[{\"id\":\"out1\",\"type\":\"output\",\"name\":\"Output 1\"},"    \
+	"{\"id\":\"in1\",\"type\":\"input\",\"name\":\"Input 1\"}]"
+
+/* The state document of the reference multi I/O device: the entity instances
+ * keyed by their contract identifier. */
+#define NODERED_STATE_DOCUMENT                                              \
+	"{\"out1\":{\"on\":true,\"level\":42},\"in1\":{\"active\":false}}"
+
+/* The adapter caps its state_payload envelope by both the public state bound
+ * plus the envelope and the transport message bound. */
+#if CONFIG_MQTT_APP_MESSAGE_MAX_LEN < \
+	(HQ_INTEGRATION_STATE_MAX_BYTES + 128u)
+#define TEST_STATE_PAYLOAD_MAX_BYTES CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+#else
+#define TEST_STATE_PAYLOAD_MAX_BYTES \
+	(HQ_INTEGRATION_STATE_MAX_BYTES + 128u)
+#endif
+
+static const hq_integration_config_t k_config = {
+	.endpoint = "mqtt://broker.local:1883",
+	.integration_id = NODERED_DEVICE_ID,
+	.credential = "secret",
+	.device_name = NODERED_DEVICE_NAME,
+	.device_type = NODERED_DEVICE_TYPE,
+	.contract_rev = NODERED_CONTRACT_REV,
+	.fw_version = NODERED_FW_VERSION,
+	.meta_entities_json = NODERED_META_ENTITIES,
+};
+
+/** Index of the first publication on @p topic, or -1. */
+static int find_publish(const char *topic, int start)
+{
+	for (int index = start; index < mock_publish_count; index++) {
+		if (strcmp(mock_publishes[index].topic, topic) == 0) {
+			return index;
+		}
+	}
+
+	return -1;
+}
+
+static int count_publishes_on(const char *topic)
+{
+	int count = 0;
+
+	for (int index = find_publish(topic, 0); index >= 0;
+	     index = find_publish(topic, index + 1)) {
+		count++;
+	}
+
+	return count;
+}
+
+/** Parse the payload of the first publication on @p topic; the caller deletes
+ * the document. */
+static cJSON *published_document(const char *topic)
+{
+	int index = find_publish(topic, 0);
+	cJSON *document;
+
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index, topic);
+	document = cJSON_Parse(mock_publishes[index].message);
+	TEST_ASSERT_NOT_NULL_MESSAGE(document, mock_publishes[index].message);
+
+	return document;
+}
+
+/** Assert the string member @p key of @p document equals @p expected. */
+static void assert_string_member(const cJSON *document, const char *key,
+				 const char *expected)
+{
+	const cJSON *member = cJSON_GetObjectItemCaseSensitive(document, key);
+
+	TEST_ASSERT_TRUE_MESSAGE(cJSON_IsString(member), key);
+	TEST_ASSERT_EQUAL_STRING(expected, member->valuestring);
+}
+
+static bool init_integration(void)
+{
+	return hq_integration_init(&k_config) == HQ_INTEGRATION_OK;
+}
+
+/** Status of the integration. */
+static hq_integration_status_t status_snapshot(void)
+{
+	hq_integration_status_t status;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_status(&status));
+	return status;
+}
+
+/* ------------------------------------------------------------------------- */
+/* init                                                                      */
+/* ------------------------------------------------------------------------- */
+
+static void test_init_rejects_an_incomplete_configuration(void)
+{
+	hq_integration_config_t config;
+	hq_integration_status_t status;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(NULL));
+
+	config = k_config;
+	config.endpoint = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.endpoint = "";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.integration_id = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.integration_id = "";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* A rejected init must not leave the integration initialized. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_status(&status));
+	TEST_ASSERT_FALSE(status.initialized);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_OFFLINE,
+			      status.connection);
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(0, mock_deinit_count);
+}
+
+static void test_init_rejects_an_unsupported_endpoint(void)
+{
+	hq_integration_config_t config = k_config;
+
+	/* A ThingsBoard HTTP endpoint is not a broker URI of this bridge. */
+	config.endpoint = "https://thingsboard.local";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config.endpoint = "broker.local:1883";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* TLS and per-device certificates are outside the POC: an mqtts://
+	 * endpoint is refused instead of being negotiated unverified. */
+	config = k_config;
+	config.endpoint = "mqtts://broker.local:8883";
+	config.ca_path = "/cert/test_ca.pem";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_FALSE(status_snapshot().initialized);
+}
+
+static void test_tls_material_on_a_plaintext_endpoint_is_rejected(void)
+{
+	hq_integration_config_t config;
+
+	config = k_config;
+	config.ca_path = "/cert/test_ca.pem";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.client_cert_path = "/cert/test_client.crt";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.client_key_path = "/cert/test_client.key";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+}
+
+static void test_init_rejects_an_unusable_topic_id(void)
+{
+	hq_integration_config_t config = k_config;
+
+	/* A space or a wildcard in the id would change the meaning of every topic
+	 * the bridge publishes. */
+	config.integration_id = "Multi I/O";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.integration_id = "multi+";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config = k_config;
+	config.site_id = "site/room";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_FALSE(status_snapshot().initialized);
+}
+
+static void test_init_rejects_malformed_meta_entities(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.meta_entities_json = "{\"out1\":{\"type\":\"output\"}}";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	config.meta_entities_json = "not json";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	/* Trailing content after the array is not part of the document. */
+	config.meta_entities_json = "[] garbage";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+}
+
+static void test_init_registers_the_availability_will(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+
+	/* The will is the unclean half of the availability contract: `offline`,
+	 * retained, on the availability topic of the device. */
+	TEST_ASSERT_EQUAL_STRING(NODERED_AVAILABILITY_TOPIC, mock_will.topic);
+	TEST_ASSERT_EQUAL_STRING("offline", mock_will.payload);
+	TEST_ASSERT_EQUAL_INT(1, mock_will.qos);
+	TEST_ASSERT_TRUE(mock_will.retain);
+	TEST_ASSERT_TRUE(mock_will.active);
+
+	/* It is a CONNECT property, so it was registered before the session
+	 * started. */
+	TEST_ASSERT_TRUE(mock_will_at_init.active);
+	TEST_ASSERT_EQUAL_STRING(NODERED_AVAILABILITY_TOPIC,
+				 mock_will_at_init.topic);
+}
+
+static void test_init_rejects_an_unrepresentable_transport_string(void)
+{
+	char endpoint[MQTT_CONFIG_STR_SIZE + 1u];
+	char credential[MQTT_CONFIG_STR_SIZE + 1u];
+	hq_integration_config_t config = k_config;
+
+	/* MQTT_CONFIG_STR_SIZE includes the NUL: the last representable value is
+	 * one character shorter. */
+	memset(endpoint, 'a', MQTT_CONFIG_STR_SIZE);
+	endpoint[MQTT_CONFIG_STR_SIZE] = '\0';
+	memcpy(endpoint, "mqtt://", strlen("mqtt://"));
+	config.endpoint = endpoint;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	memset(credential, 'p', MQTT_CONFIG_STR_SIZE);
+	credential[MQTT_CONFIG_STR_SIZE] = '\0';
+	config = k_config;
+	config.credential = credential;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_init(&config));
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_FALSE(status_snapshot().initialized);
+}
+
+static void test_init_keeps_a_maximum_length_transport_string(void)
+{
+	char endpoint[MQTT_CONFIG_STR_SIZE];
+	char credential[MQTT_CONFIG_STR_SIZE];
+	hq_integration_config_t config = k_config;
+
+	memset(endpoint, 'a', sizeof(endpoint) - 1u);
+	endpoint[sizeof(endpoint) - 1u] = '\0';
+	memcpy(endpoint, "mqtt://", strlen("mqtt://"));
+	memset(credential, 'p', sizeof(credential) - 1u);
+	credential[sizeof(credential) - 1u] = '\0';
+
+	config.endpoint = endpoint;
+	config.credential = credential;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	/* The transport received the full value, not a truncated prefix. */
+	TEST_ASSERT_EQUAL_STRING(
+		endpoint, mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS));
+	TEST_ASSERT_EQUAL_STRING(
+		NODERED_DEVICE_ID,
+		mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME));
+	TEST_ASSERT_EQUAL_STRING(
+		credential, mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD));
+}
+
+static void test_blank_credential_selects_an_unauthenticated_session(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.credential = "";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_STRING(
+		"", mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME));
+	TEST_ASSERT_EQUAL_STRING(
+		"", mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD));
+	hq_integration_deinit();
+
+	mqtt_app_mock_reset();
+	config.credential = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_STRING(
+		"", mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME));
+	TEST_ASSERT_EQUAL_STRING(
+		"", mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD));
+	hq_integration_deinit();
+
+	mqtt_app_mock_reset();
+	config.credential = "secret";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_STRING(
+		NODERED_DEVICE_ID,
+		mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME));
+	TEST_ASSERT_EQUAL_STRING(
+		"secret", mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD));
+}
+
+static void test_init_fails_when_the_availability_will_is_rejected(void)
+{
+	hq_integration_status_t status;
+
+	mqtt_app_mock_set_will_failure(true);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT,
+			      hq_integration_init(&k_config));
+
+	/* Without the will an unclean loss of the session would leave the device
+	 * online forever, so the session is never started and the integration
+	 * reports neither initialized nor READY. */
+	status = status_snapshot();
+	TEST_ASSERT_FALSE(status.initialized);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_OFFLINE,
+			      status.connection);
+	TEST_ASSERT_FALSE(mock_connected);
+	TEST_ASSERT_FALSE(mock_will.active);
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(0, mock_deinit_count);
+
+	/* The callbacks of the abandoned init are gone too: a transport event
+	 * cannot publish for an integration that failed to start. */
+	mqtt_app_mock_simulate_connect();
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_OFFLINE,
+			      status_snapshot().connection);
+
+	mqtt_app_mock_reset();
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_CONNECTION_READY,
+		status_snapshot().connection);
+}
+
+/* ------------------------------------------------------------------------- */
+/* connect: meta and availability                                            */
+/* ------------------------------------------------------------------------- */
+
+static void test_connect_publishes_meta_then_availability(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+
+	/* Two publications, in the order a consumer needs them: what the device is
+	 * (`meta`) before what it says (`availability`). */
+	TEST_ASSERT_EQUAL_INT(2, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(NODERED_META_TOPIC, mock_publishes[0].topic);
+	TEST_ASSERT_EQUAL_INT(1, mock_publishes[0].qos);
+	TEST_ASSERT_TRUE(mock_publishes[0].retain);
+	TEST_ASSERT_EQUAL_STRING(NODERED_AVAILABILITY_TOPIC,
+				 mock_publishes[1].topic);
+	TEST_ASSERT_EQUAL_STRING("online", mock_publishes[1].message);
+	TEST_ASSERT_EQUAL_INT(1, mock_publishes[1].qos);
+	TEST_ASSERT_TRUE(mock_publishes[1].retain);
+}
+
+static void test_meta_payload_describes_the_device_contract(void)
+{
+	cJSON *document;
+	cJSON *entities;
+	cJSON *first;
+
+	TEST_ASSERT_TRUE(init_integration());
+
+	document = published_document(NODERED_META_TOPIC);
+	TEST_ASSERT_EQUAL_INT(
+		1, cJSON_GetObjectItemCaseSensitive(document, "v")->valueint);
+	assert_string_member(document, "device_type", NODERED_DEVICE_TYPE);
+	assert_string_member(document, "contract_rev", NODERED_CONTRACT_REV);
+	assert_string_member(document, "fw_version", NODERED_FW_VERSION);
+	assert_string_member(document, "name", NODERED_DEVICE_NAME);
+	/* The device talks to the broker itself: no `via`. */
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "via"));
+
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsArray(entities));
+	TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(entities));
+	first = cJSON_GetArrayItem(entities, 0);
+	assert_string_member(first, "id", "out1");
+	assert_string_member(first, "type", "output");
+	assert_string_member(first, "name", "Output 1");
+	cJSON_Delete(document);
+}
+
+static void
+test_a_device_without_a_contract_description_still_has_a_meta(void)
+{
+	hq_integration_config_t config = k_config;
+	cJSON *document;
+	cJSON *entities;
+
+	config.device_name = NULL;
+	config.device_type = NULL;
+	config.contract_rev = NULL;
+	config.fw_version = NULL;
+	config.meta_entities_json = NULL;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	document = published_document(NODERED_META_TOPIC);
+	assert_string_member(document, "name", NODERED_DEVICE_ID);
+	assert_string_member(document, "device_type", "");
+	assert_string_member(document, "contract_rev", "");
+	assert_string_member(document, "fw_version", "");
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsArray(entities));
+	TEST_ASSERT_EQUAL_INT(0, cJSON_GetArraySize(entities));
+	cJSON_Delete(document);
+}
+
+static void test_site_id_namespaces_the_topics(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.site_id = "room1";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+
+	TEST_ASSERT_EQUAL_STRING("hq/v1/room1/" NODERED_DEVICE_ID "/meta",
+				 mock_publishes[0].topic);
+	TEST_ASSERT_EQUAL_STRING("hq/v1/room1/" NODERED_DEVICE_ID "/availability",
+				 mock_will.topic);
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish("hq/v1/room1/" NODERED_DEVICE_ID "/state", 0));
+}
+
+/* ------------------------------------------------------------------------- */
+/* status                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static void test_status_is_offline_before_init(void)
+{
+	hq_integration_status_t status = status_snapshot();
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_OFFLINE,
+			      status.connection);
+	TEST_ASSERT_FALSE(status.initialized);
+	TEST_ASSERT_FALSE(status.command_handler_set);
+	TEST_ASSERT_EQUAL_INT(0, status.last_error);
+	TEST_ASSERT_EQUAL_INT(0, status.published_states);
+	TEST_ASSERT_EQUAL_INT(0, status.received_commands);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_status(NULL));
+}
+
+static void test_status_is_ready_once_the_meta_document_is_published(void)
+{
+	hq_integration_status_t status;
+
+	TEST_ASSERT_TRUE(init_integration());
+
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_READY,
+			      status.connection);
+	TEST_ASSERT_TRUE(status.initialized);
+	TEST_ASSERT_EQUAL_INT(0, status.last_error);
+
+	/* A lost session is not ready: the announcements of the next connect have
+	 * not been sent yet. */
+	mqtt_app_mock_simulate_remote_disconnect();
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_CONNECTING,
+			      status.connection);
+	TEST_ASSERT_TRUE(status.initialized);
+
+	mqtt_app_mock_simulate_connect();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_READY,
+			      status_snapshot().connection);
+}
+
+static void test_a_failed_connect_is_not_ready(void)
+{
+	hq_integration_status_t status;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect_failure(
+		MQTT_CONNECT_FAILURE_REASON_AUTH_REJECTED);
+
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_CONNECTING,
+			      status.connection);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT, status.last_error);
+}
+
+/* ------------------------------------------------------------------------- */
+/* publish_state: the state_payload envelope                                 */
+/* ------------------------------------------------------------------------- */
+
+static void test_publish_state_wraps_the_document_in_the_envelope(void)
+{
+	hq_integration_status_t status;
+	cJSON *document;
+	cJSON *entities;
+	cJSON *member;
+	const char *ts;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	TEST_ASSERT_EQUAL_INT(1, count_publishes_on(NODERED_STATE_TOPIC));
+	TEST_ASSERT_TRUE(mock_publishes[0].retain);
+	TEST_ASSERT_EQUAL_INT(1, mock_publishes[0].qos);
+
+	/* `ts` is an integer of the contract, not a fractional number. */
+	ts = strstr(mock_publishes[0].message, "\"ts\":");
+	TEST_ASSERT_NOT_NULL(ts);
+	ts += strlen("\"ts\":");
+	TEST_ASSERT_TRUE_MESSAGE(ts[0] >= '0' && ts[0] <= '9', ts);
+	while (*ts >= '0' && *ts <= '9') {
+		ts++;
+	}
+	TEST_ASSERT_EQUAL_CHAR_MESSAGE(',', *ts, ts);
+
+	document = published_document(NODERED_STATE_TOPIC);
+	TEST_ASSERT_EQUAL_INT(
+		1, cJSON_GetObjectItemCaseSensitive(document, "v")->valueint);
+	TEST_ASSERT_TRUE(cJSON_IsNumber(
+		cJSON_GetObjectItemCaseSensitive(document, "ts")));
+	TEST_ASSERT_TRUE(cJSON_IsFalse(
+		cJSON_GetObjectItemCaseSensitive(document, "failsafe")));
+	/* No params member when the caller's document carries none. */
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "params"));
+
+	/* The caller's document is the `entities` object of the envelope. */
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsObject(entities));
+	TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(entities));
+	member = cJSON_GetObjectItemCaseSensitive(
+		cJSON_GetObjectItemCaseSensitive(entities, "out1"), "on");
+	TEST_ASSERT_TRUE(cJSON_IsTrue(member));
+	member = cJSON_GetObjectItemCaseSensitive(
+		cJSON_GetObjectItemCaseSensitive(entities, "out1"), "level");
+	TEST_ASSERT_EQUAL_INT(42, member->valueint);
+	member = cJSON_GetObjectItemCaseSensitive(
+		cJSON_GetObjectItemCaseSensitive(entities, "in1"), "active");
+	TEST_ASSERT_TRUE(cJSON_IsFalse(member));
+	cJSON_Delete(document);
+
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(1, status.published_states);
+	TEST_ASSERT_EQUAL_INT(0, status.last_error);
+}
+
+static void test_publish_state_lifts_failsafe_and_params(void)
+{
+	cJSON *document;
+	cJSON *entities;
+	cJSON *params;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_state(
+			"{\"failsafe\":true,\"params\":{\"out1.failsafe\":\"on\","
+			"\"debounce_ms\":20},\"out1\":{\"on\":false}}"));
+
+	document = published_document(NODERED_STATE_TOPIC);
+	TEST_ASSERT_TRUE(cJSON_IsTrue(
+		cJSON_GetObjectItemCaseSensitive(document, "failsafe")));
+	params = cJSON_GetObjectItemCaseSensitive(document, "params");
+	TEST_ASSERT_TRUE(cJSON_IsObject(params));
+	assert_string_member(params, "out1.failsafe", "on");
+	TEST_ASSERT_EQUAL_INT(
+		20,
+		cJSON_GetObjectItemCaseSensitive(params, "debounce_ms")->valueint);
+
+	/* Both device-wide members left the entities object. */
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsObject(entities));
+	TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(entities));
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(entities, "failsafe"));
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(entities, "params"));
+	TEST_ASSERT_TRUE(cJSON_IsObject(
+		cJSON_GetObjectItemCaseSensitive(entities, "out1")));
+	cJSON_Delete(document);
+}
+
+static void test_publish_state_rejects_an_invalid_document(void)
+{
+	static const char *const rejected[] = {
+		"not json",
+		"[]",
+		"42",
+		"\"out1\"",
+		"{\"failsafe\":\"yes\",\"out1\":{\"on\":true}}",
+		"{\"params\":[],\"out1\":{\"on\":true}}",
+		"{\"out1\":{}} garbage",
+		"{\"out1\":{}}[]",
+	};
+	hq_integration_status_t status;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_publish_state(NULL));
+
+	for (size_t attempt = 0;
+	     attempt < sizeof(rejected) / sizeof(rejected[0]); attempt++) {
+		TEST_ASSERT_EQUAL_INT_MESSAGE(
+			HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			hq_integration_publish_state(rejected[attempt]),
+			rejected[attempt]);
+	}
+
+	/* Nothing reached the state topic and no publication was counted. */
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(0, status.published_states);
+}
+
+static void test_publish_state_rejects_a_document_that_does_not_fit(void)
+{
+	static char document[HQ_INTEGRATION_STATE_MAX_BYTES + 512u];
+	const size_t text_length = HQ_INTEGRATION_STATE_MAX_BYTES + 128u;
+	size_t written;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	written = (size_t)snprintf(document, sizeof(document),
+				   "{\"out1\":{\"text\":\"");
+	memset(document + written, 'x', text_length);
+	written += text_length;
+	(void)snprintf(document + written, sizeof(document) - written, "\"}}");
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_publish_state(document));
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(0, status_snapshot().published_states);
+}
+
+static void test_publish_state_respects_the_transport_message_bound(void)
+{
+	static char direct[MOCK_MAX_MSG_LEN + 1u];
+	static char document[TEST_STATE_PAYLOAD_MAX_BYTES + 256u];
+	const size_t text_length = TEST_STATE_PAYLOAD_MAX_BYTES;
+	size_t written;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	/* The double enforces the same boundary as mqtt_app_publish(): a message
+	 * whose length including the NUL reaches the bound is rejected, the
+	 * longest message below it is accepted whole. */
+	memset(direct, 'x', MOCK_MAX_MSG_LEN);
+	direct[MOCK_MAX_MSG_LEN] = '\0';
+	TEST_ASSERT_FALSE(
+		mqtt_app_publish(NODERED_STATE_TOPIC, direct, 1, true));
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	direct[MOCK_MAX_MSG_LEN - 1u] = '\0';
+	TEST_ASSERT_TRUE(
+		mqtt_app_publish(NODERED_STATE_TOPIC, direct, 1, true));
+	TEST_ASSERT_EQUAL_INT(1, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(direct, mock_publishes[0].message);
+	mock_publish_count = 0;
+
+	/* A document whose envelope cannot fit one transport message is rejected
+	 * as an invalid argument, not cached as the last state and not sent. */
+	written = (size_t)snprintf(document, sizeof(document),
+				   "{\"out1\":{\"text\":\"");
+	memset(document + written, 'x', text_length);
+	written += text_length;
+	(void)snprintf(document + written, sizeof(document) - written, "\"}}");
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_publish_state(document));
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(0, status_snapshot().published_states);
+}
+
+static void test_publish_state_requires_a_connection(void)
+{
+	hq_integration_status_t status;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_CONNECTED,
+		hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_CONNECTED,
+			      status.last_error);
+	TEST_ASSERT_EQUAL_INT(0, status.published_states);
+}
+
+/* ------------------------------------------------------------------------- */
+/* reconnect                                                                 */
+/* ------------------------------------------------------------------------- */
+
+static void
+test_reconnect_republishes_meta_availability_and_the_last_state(void)
+{
+	char last_state[MOCK_MAX_MSG_LEN];
+	hq_integration_status_t status;
+	int index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	index = find_publish(NODERED_STATE_TOPIC, 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	(void)snprintf(last_state, sizeof(last_state), "%s",
+		       mock_publishes[index].message);
+
+	/* A broker restart without persistence loses the retained messages; the
+	 * device rebuilds them on its next connect. */
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+
+	TEST_ASSERT_EQUAL_INT(3, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(NODERED_META_TOPIC, mock_publishes[0].topic);
+	TEST_ASSERT_TRUE(mock_publishes[0].retain);
+	TEST_ASSERT_EQUAL_STRING(NODERED_AVAILABILITY_TOPIC,
+				 mock_publishes[1].topic);
+	TEST_ASSERT_EQUAL_STRING("online", mock_publishes[1].message);
+	TEST_ASSERT_EQUAL_STRING(NODERED_STATE_TOPIC, mock_publishes[2].topic);
+	TEST_ASSERT_EQUAL_STRING(last_state, mock_publishes[2].message);
+	TEST_ASSERT_TRUE(mock_publishes[2].retain);
+
+	/* The republished document is the state of the device, not a new
+	 * publication of the application. */
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(1, status.published_states);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_READY,
+			      status.connection);
+}
+
+static void test_a_session_without_a_state_publishes_no_state_on_connect(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+
+	TEST_ASSERT_EQUAL_INT(2, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(NODERED_STATE_TOPIC));
+}
+
+/* ------------------------------------------------------------------------- */
+/* deinit                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static void test_deinit_publishes_offline_and_releases_the_transport(void)
+{
+	hq_integration_status_t status;
+	int index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	hq_integration_deinit();
+
+	/* The DISCONNECT a clean shutdown sends suppresses the will, so deinit
+	 * reports `offline` itself. */
+	index = find_publish(NODERED_AVAILABILITY_TOPIC, 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_EQUAL_STRING("offline", mock_publishes[index].message);
+	TEST_ASSERT_EQUAL_INT(1, mock_publishes[index].qos);
+	TEST_ASSERT_TRUE(mock_publishes[index].retain);
+	TEST_ASSERT_EQUAL_INT(1, count_publishes_on(NODERED_AVAILABILITY_TOPIC));
+
+	TEST_ASSERT_EQUAL_INT(1, mock_deinit_count);
+	/* The will is consumer-owned state that survives mqtt_app_deinit(): it is
+	 * cleared so a later session cannot inherit this availability topic. */
+	TEST_ASSERT_EQUAL_INT(1, mock_will_clear_count);
+	TEST_ASSERT_FALSE(mock_will.active);
+
+	status = status_snapshot();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_OFFLINE,
+			      status.connection);
+	TEST_ASSERT_FALSE(status.initialized);
+}
+
+static void test_deinit_is_idempotent(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+
+	hq_integration_deinit();
+	mock_publish_count = 0;
+	hq_integration_deinit();
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(1, mock_deinit_count);
+	/* The will was registered once, by init(). */
+	TEST_ASSERT_EQUAL_INT(1, mock_will_set_count);
+	TEST_ASSERT_EQUAL_INT(1, mock_will_clear_count);
+}
+
+static void test_reinit_after_deinit_starts_a_new_session(void)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	hq_integration_deinit();
+
+	mock_publish_count = 0;
+	TEST_ASSERT_TRUE(init_integration());
+
+	/* A new session starts from an empty state: the document of the previous
+	 * one is not the state of this device any more. */
+	TEST_ASSERT_EQUAL_INT(2, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(NODERED_META_TOPIC, mock_publishes[0].topic);
+	TEST_ASSERT_EQUAL_STRING(NODERED_AVAILABILITY_TOPIC,
+				 mock_publishes[1].topic);
+	TEST_ASSERT_EQUAL_INT(0, status_snapshot().published_states);
+	TEST_ASSERT_EQUAL_STRING(NODERED_AVAILABILITY_TOPIC, mock_will.topic);
+	TEST_ASSERT_TRUE(mock_will.active);
+}
+
+/* ------------------------------------------------------------------------- */
+/* calls of the following work packages                                      */
+/* ------------------------------------------------------------------------- */
+
+static void record_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
+{
+	(void)ts_ms;
+	(void)seq;
+	(void)user_data;
+}
+
+static hq_integration_command_result_t
+ignore_command(const hq_integration_command_t *command, char *response_json,
+	       size_t response_size, void *user_data)
+{
+	(void)command;
+	(void)response_json;
+	(void)response_size;
+	(void)user_data;
+
+	return HQ_INTEGRATION_COMMAND_UNHANDLED;
+}
+
+static hq_integration_command_result_t
+ignore_child_command(const char *device_id, const hq_integration_command_t *command,
+		     char *response_json, size_t response_size, void *user_data)
+{
+	(void)device_id;
+	(void)command;
+	(void)response_json;
+	(void)response_size;
+	(void)user_data;
+
+	return HQ_INTEGRATION_COMMAND_UNHANDLED;
+}
+
+static void test_calls_of_the_later_packages_report_unsupported(void)
+{
+	static const hq_integration_entity_t k_entities[] = {
+		{ .id = "out1",
+		  .name = "Output 1",
+		  .kind = HQ_INTEGRATION_ENTITY_LIGHT,
+		  .state_path = "out1.on",
+		  .command = "out1.set" },
+	};
+	hq_integration_child_t child = {
+		.id = "node_a",
+		.name = "Node A",
+		.entities = k_entities,
+		.entity_count = 1,
+	};
+
+	TEST_ASSERT_TRUE(init_integration());
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_on_command(ignore_command, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_publish_event("out1", "activated",
+							   "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_on_controller_heartbeat(record_heartbeat, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_remove_child("node_a"));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_set_child_online("node_a", true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_publish_child_state("node_a",
+						   NODERED_STATE_DOCUMENT));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_publish_child_event("node_a", "out1", "activated",
+						   "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_on_child_command(ignore_child_command, NULL));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Fixture and runner                                                        */
+/* ------------------------------------------------------------------------- */
+
+void setUp(void)
+{
+	mqtt_app_mock_reset();
+}
+
+void tearDown(void)
+{
+	hq_integration_deinit();
+}
+
+int main(void)
+{
+	UNITY_BEGIN();
+	RUN_TEST(test_init_rejects_an_incomplete_configuration);
+	RUN_TEST(test_init_rejects_an_unsupported_endpoint);
+	RUN_TEST(test_tls_material_on_a_plaintext_endpoint_is_rejected);
+	RUN_TEST(test_init_rejects_an_unusable_topic_id);
+	RUN_TEST(test_init_rejects_malformed_meta_entities);
+	RUN_TEST(test_init_registers_the_availability_will);
+	RUN_TEST(test_init_rejects_an_unrepresentable_transport_string);
+	RUN_TEST(test_init_keeps_a_maximum_length_transport_string);
+	RUN_TEST(test_blank_credential_selects_an_unauthenticated_session);
+	RUN_TEST(test_init_fails_when_the_availability_will_is_rejected);
+	RUN_TEST(test_connect_publishes_meta_then_availability);
+	RUN_TEST(test_meta_payload_describes_the_device_contract);
+	RUN_TEST(test_a_device_without_a_contract_description_still_has_a_meta);
+	RUN_TEST(test_site_id_namespaces_the_topics);
+	RUN_TEST(test_status_is_offline_before_init);
+	RUN_TEST(test_status_is_ready_once_the_meta_document_is_published);
+	RUN_TEST(test_a_failed_connect_is_not_ready);
+	RUN_TEST(test_publish_state_wraps_the_document_in_the_envelope);
+	RUN_TEST(test_publish_state_lifts_failsafe_and_params);
+	RUN_TEST(test_publish_state_rejects_an_invalid_document);
+	RUN_TEST(test_publish_state_rejects_a_document_that_does_not_fit);
+	RUN_TEST(test_publish_state_respects_the_transport_message_bound);
+	RUN_TEST(test_publish_state_requires_a_connection);
+	RUN_TEST(
+		test_reconnect_republishes_meta_availability_and_the_last_state);
+	RUN_TEST(test_a_session_without_a_state_publishes_no_state_on_connect);
+	RUN_TEST(test_deinit_publishes_offline_and_releases_the_transport);
+	RUN_TEST(test_deinit_is_idempotent);
+	RUN_TEST(test_reinit_after_deinit_starts_a_new_session);
+	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
+	return UNITY_END();
+}

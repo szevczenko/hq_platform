@@ -35,6 +35,8 @@ mock_will_record_t mock_will_at_init;
 mock_verified_record_t mock_verified;
 mqtt_config_validation_callback_t mock_config_validator = NULL;
 
+static bool s_will_failure_enabled = false;
+
 static mqtt_connect_callback_t s_connect_cb = NULL;
 static mqtt_disconnect_callback_t s_disconnect_cb = NULL;
 static mqtt_connect_failure_callback_t s_connect_failure_cb = NULL;
@@ -149,6 +151,7 @@ void mqtt_app_mock_reset(void)
     s_verified_config_current = false;
     mock_will_set_count = 0;
     mock_will_clear_count = 0;
+    s_will_failure_enabled = false;
     memset(&mock_will, 0, sizeof(mock_will));
     memset(&mock_will_at_init, 0, sizeof(mock_will_at_init));
     memset(&mock_verified, 0, sizeof(mock_verified));
@@ -227,7 +230,20 @@ void mqtt_app_deinit(void)
 
 bool mqtt_app_post_data(const char *topic, const char *message, int qos)
 {
-    if (!mock_connected) {
+    return mqtt_app_publish(topic, message, qos, false);
+}
+
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+                      bool retain)
+{
+    if (!mock_connected || topic == NULL || message == NULL) {
+        return false;
+    }
+    if (qos != 0 && qos != 1) {
+        return false;
+    }
+    if (strlen(topic) >= MOCK_MAX_TOPIC_LEN ||
+        strlen(message) >= MOCK_MAX_MSG_LEN) {
         return false;
     }
     if (mock_publish_count >= MOCK_MAX_PUBLISHES) {
@@ -240,6 +256,7 @@ bool mqtt_app_post_data(const char *topic, const char *message, int qos)
     strncpy(rec->message, message, MOCK_MAX_MSG_LEN - 1);
     rec->message[MOCK_MAX_MSG_LEN - 1] = '\0';
     rec->qos = qos;
+    rec->retain = retain;
 
     if (s_auto_puback_enabled) {
         schedule_event(MOCK_EVENT_PUBACK, NULL, NULL, 0,
@@ -321,6 +338,11 @@ void mqtt_app_set_config_validation_callback(
     mock_config_validator = cb;
 }
 
+void mqtt_app_mock_set_will_failure(bool fail)
+{
+    s_will_failure_enabled = fail;
+}
+
 bool mqtt_app_set_will(const mqtt_will_t *will)
 {
     /* Mirrors the contract of the real setter: the strings are copied into
@@ -329,6 +351,9 @@ bool mqtt_app_set_will(const mqtt_will_t *will)
     if (will != NULL) {
         size_t topic_len;
 
+        if (s_will_failure_enabled) {
+            return false;
+        }
         if (will->topic == NULL) {
             return false;
         }

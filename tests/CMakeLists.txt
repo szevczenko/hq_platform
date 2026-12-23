@@ -1852,6 +1852,109 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building Home Assistant mTLS broker test (hq_homeassistant_mtls_broker_tests)")
   endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
+  # ---- Node-RED bridge tests (uses the mqtt_app mock) ----
+  # The component is compiled from source here, so the hq/v1 session behaviour
+  # of the Node-RED bridge (will, meta, availability, state envelope, deinit) is
+  # verified in every profile that ships the MQTT client, whatever integration
+  # the profile selects. The mock is the mqtt_app.h double of the ThingsBoard
+  # suite.
+  if(CONFIG_HQ_MQTT)
+    set(NR_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_nodered)
+    set(NR_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_nodered)
+
+    add_executable(hq_nodered_tests
+      ${NR_TEST_DIR}/nodered_integration_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard/mqtt_app_mock.c
+      ${NR_SRC_DIR}/nodered_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_nodered_tests
+      PRIVATE ${NR_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_nodered_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_nodered_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_nodered_tests
+      hq_osal
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_nodered_tests COMMAND hq_nodered_tests)
+    set_tests_properties(hq_nodered_tests PROPERTIES
+      LABELS "unit;integrations;nodered")
+
+    message(STATUS "Tests: Building Node-RED bridge integration test application (hq_nodered_tests)")
+  endif() # CONFIG_HQ_MQTT
+
+  # ---- Node-RED bridge against a real broker ----
+  # Drives the real component and the real mqtt_app against the plaintext
+  # Mosquitto the broker harness starts on 127.0.0.1:1890: the retained `meta`,
+  # `availability` and `state` documents of a session, their replay to a new
+  # subscriber, and the availability of the session at both ends (the broker
+  # last will on an unclean loss, `offline` published by hq_integration_deinit()
+  # on a clean shutdown).
+  #
+  # The binary is not registered with ctest: it needs a broker, so
+  # scripts/validate_broker_integration_tests.sh runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
+    # Set again here: this block is self-contained, so a profile that ships
+    # Mongoose without the MQTT client never depends on the block above.
+    set(NR_BROKER_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_nodered)
+    set(NR_BROKER_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_nodered)
+
+    add_executable(hq_nodered_broker_tests
+      ${NR_BROKER_TEST_DIR}/nodered_broker_test.c
+      ${NR_BROKER_SRC_DIR}/nodered_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_nodered_broker_tests
+      PRIVATE ${NR_BROKER_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_nodered_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_nodered_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_nodered_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Node-RED bridge broker test (hq_nodered_broker_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
+
   # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
   # The tooling needs the standard library, PyYAML and jsonschema (all declared
   # in pyproject.toml) plus pytest for the suites themselves. The interpreter is

@@ -7,27 +7,44 @@
 # choice, so an image contains exactly one implementation of the contract.
 #
 # nodered_integration.c is the only translation unit and holds the whole
-# contract implementation. The public header is hq_integration.h; the component
-# exports no header of its own.
+# contract implementation on top of the MQTT client (hq_mqtt): the broker
+# session, the availability last will, the retained meta/availability/state
+# documents and, later, the command subscription. The public header is
+# hq_integration.h; the component exports no header of its own.
 
 set(NODERED_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/nodered_integration.c
 )
 
 if(ESP_PLATFORM)
-  # hq_integration is the header-only contract the component implements. The
-  # MQTT client is required by the Kconfig symbol and becomes a build
-  # dependency together with the transport code.
+  # The component uses the MQTT client, the OSAL and cJSON (json) inside its
+  # implementation only, and hq_integration is the header-only contract it
+  # implements.
   idf_component_register(SRCS ${NODERED_SOURCES}
-                         PRIV_REQUIRES hq_integration)
+                         PRIV_REQUIRES hq_osal hq_mqtt json hq_integration)
 else()
   add_library(hq_nodered STATIC ${NODERED_SOURCES})
 
   target_include_directories(hq_nodered
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hq_integration/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../connectivity/hq_mqtt/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/include
+            ${HQ_CJSON_INCLUDE_DIRS}
+            ${HQ_CONFIG_DIR}
   )
+
+  if(CONFIG_HQ_PLATFORM_POSIX)
+    target_include_directories(hq_nodered
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/posix
+    )
+  elseif(CONFIG_HQ_PLATFORM_ESP)
+    target_include_directories(hq_nodered
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../core/hq_osal/esp
+    )
+  endif()
 
   target_link_libraries(hq_nodered
     PUBLIC hq_integration
+    PRIVATE hq_osal hq_mqtt hq_cjson
   )
 endif()

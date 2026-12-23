@@ -44,6 +44,16 @@
 #                                   scripts/generate_mqtt_test_certs.sh plus
 #                                   the harness-generated negative material
 #                                   under the gitignored build/ha_mtls_certs/
+#   * hq_nodered_broker_tests       plaintext Mosquitto on 127.0.0.1:1890;
+#                                   asserts the hq/v1 session of the Node-RED
+#                                   bridge on the wire: `meta` (retained),
+#                                   `availability` = `online` (retained) and the
+#                                   `state_payload` envelope (retained) in that
+#                                   order, their replay to a new subscriber, and
+#                                   the availability of the session at both ends
+#                                   (broker last will on an unclean kill,
+#                                   `offline` published by
+#                                   hq_integration_deinit() on a clean shutdown)
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -188,6 +198,7 @@ FUNC_BIN="$TESTS_DIR/mqtt_functional_tests"
 WILL_BIN="$TESTS_DIR/mqtt_will_broker_tests"
 HA_WILL_BIN="$TESTS_DIR/hq_homeassistant_will_broker_tests"
 HA_BROKER_BIN="$TESTS_DIR/hq_homeassistant_broker_tests"
+NR_BROKER_BIN="$TESTS_DIR/hq_nodered_broker_tests"
 RECON_BIN="$TESTS_DIR/tb_reconnect_integration_tests"
 TLS_BIN="$TESTS_DIR/tb_tls_integration_tests"
 
@@ -577,6 +588,59 @@ EOF
             fi
         fi
         docker rm -f "$HA_MTLS_OK" "$HA_MTLS_BADHOST" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1f) hq_nodered_broker_tests — the hq/v1 session of the Node-RED bridge.
+#
+# The session of the bridge on the wire: `meta`, `availability` = `online` and
+# the `state_payload` envelope are retained on the topics of the device, a new
+# subscriber receives them again, an unclean kill is reported by the broker last
+# will, and a clean hq_integration_deinit() publishes `offline` itself. Its own
+# plaintext listener keeps the suite independent of the generated certificate
+# set. The binary exits 77 when no broker answers, which is reported as NOT RUN
+# and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_nodered_broker_tests — hq/v1 session on 127.0.0.1:1890"
+NR_BROKER="hq_nodered_broker"
+if [ ! -x "$NR_BROKER_BIN" ]; then
+    skip "executable missing: $NR_BROKER_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1890 not started"
+else
+    NRB_WORKDIR="$BUILD_DIR/nodered_broker"
+    mkdir -p "$NRB_WORKDIR"
+    cat > "$NRB_WORKDIR/mosquitto.conf" <<EOF
+listener 1890 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$NR_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$NR_BROKER" \
+        -p 1890:1890 \
+        -v "$NRB_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" > "$NRB_WORKDIR/run.log" 2>&1; then
+        nrbwhy=$(grep -m1 -E '^docker: Error|Bind for' \
+            "$NRB_WORKDIR/run.log" 2>/dev/null)
+        skip "broker container failed to start, port 1890 taken? ${nrbwhy:-see $NRB_WORKDIR/run.log}"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$NR_BROKER"; then
+            skip "broker did not stay up; hq_nodered_broker_tests not run"
+        else
+            nrblog="$BUILD_DIR/nodered.broker.log"
+            (cd "$PROJECT_DIR" && \
+                HQ_NODERED_BROKER_URL="mqtt://127.0.0.1:1890" \
+                timeout 180 "$NR_BROKER_BIN") > "$nrblog" 2>&1
+            nrb_rc=$?
+            if [ "$nrb_rc" -eq 77 ]; then
+                skip "hq_nodered_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_nodered_broker_tests" \
+                    "$NR_BROKER_BIN" "$nrb_rc" "$nrblog" 4
+            fi
+        fi
+        docker rm -f "$NR_BROKER" >/dev/null 2>&1
     fi
 fi
 
