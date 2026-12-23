@@ -130,4 +130,19 @@ void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t statu
  * started. */
 void mqtt_app_mock_set_will_failure(bool fail);
 
+/* Bound how many publications the mock accepts from now on: a negative budget
+ * is unlimited, 0 refuses every publication and a positive value accepts that
+ * many and then refuses the rest. It models the bounded command queue of the
+ * real transport when a callback cannot drain it. */
+void mqtt_app_mock_set_publish_budget(int budget);
+
+/* Park the next successful publication of @p topic: the publish blocks after
+ * its record was written (so a reader sees it) and before it returns, until
+ * mqtt_app_mock_release_publish_park() is called. A test uses this to hold a
+ * component's own publication thread between the publication and the
+ * bookkeeping that follows it, and to interleave an API call with it. */
+void mqtt_app_mock_arm_publish_park(const char *topic);
+bool mqtt_app_mock_publish_parked(void);
+void mqtt_app_mock_release_publish_park(void);
+
 #endif /* MQTT_APP_MOCK_H */

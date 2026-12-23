@@ -16,7 +16,12 @@
  *      view of Node-RED after a restart;
  *   3. the two ends of a session: an unclean loss is reported by the broker
  *      last will (`offline`, retained) and a clean hq_integration_deinit()
- *      publishes `offline` itself, without a will on top of it.
+ *      publishes `offline` itself, without a will on top of it;
+ *   4. child devices: two children behind the gateway with their own meta
+ *      (`via` = gateway id), availability and state topics; a command is
+ *      routed to the addressed child and answered on its result topic;
+ *      removing a child publishes `offline` and clears its retained topics, so
+ *      a new subscription no longer replays them.
  *
  * The device under test always runs in a child process, so this suite keeps a
  * single Mongoose stack per process: the parent owns the observer (its own
@@ -44,6 +49,7 @@
 
 #include "cJSON.h"
 #include "hq_integration.h"
+#include "mqtt_app.h"
 #include "mongoose.h"
 #include "mongoose_process.h"
 #include "osal_task.h"
@@ -115,10 +121,30 @@ static char s_state_topic[192];
 	"[{\"id\":\"out1\",\"type\":\"output\",\"name\":\"Output 1\"},"    \
 	"{\"id\":\"in1\",\"type\":\"input\",\"name\":\"Input 1\"}]"
 
+/* Two children behind the gateway of the child-device case. */
+#define CHILD_A_ID "node_a"
+#define CHILD_B_ID "node_b"
+#define CHILD_A_META_TOPIC \
+	"hq/v1/" SITE_ID "/" CHILD_A_ID "/meta"
+#define CHILD_A_AVAILABILITY_TOPIC \
+	"hq/v1/" SITE_ID "/" CHILD_A_ID "/availability"
+#define CHILD_A_STATE_TOPIC "hq/v1/" SITE_ID "/" CHILD_A_ID "/state"
+#define CHILD_B_META_TOPIC \
+	"hq/v1/" SITE_ID "/" CHILD_B_ID "/meta"
+#define CHILD_B_AVAILABILITY_TOPIC \
+	"hq/v1/" SITE_ID "/" CHILD_B_ID "/availability"
+#define CHILD_B_STATE_TOPIC "hq/v1/" SITE_ID "/" CHILD_B_ID "/state"
+#define CHILD_COMMAND_TOPIC(id, name) \
+	"hq/v1/" SITE_ID "/" id "/cmd/" name
+#define CHILD_COMMAND_RESULT_TOPIC(id, name) \
+	CHILD_COMMAND_TOPIC(id, name) "/res"
+#define CHILD_B_STATE_DOCUMENT \
+	"{\"out1\":{\"on\":false},\"in1\":{\"active\":true}}"
+
 /** Enough for the announcements, the state publications and the replayed
  * retained messages of one case; a full buffer is a test failure, not a silent
  * overwrite. */
-#define OBSERVER_MAX_MESSAGES 64
+#define OBSERVER_MAX_MESSAGES 160
 
 /* ------------------------------------------------------------------------- */
 /* Observer (parent process): its own mg_mgr + poll thread                    */
@@ -155,6 +181,13 @@ static observer_message_t s_messages[OBSERVER_MAX_MESSAGES];
  * (the only thread that touches the manager). */
 static volatile unsigned s_obs_reconnect_requests;
 static volatile unsigned s_obs_reconnect_done;
+
+/* One publish request at a time: the test thread sets it, the poll thread
+ * performs it. */
+static volatile unsigned s_pub_requests;
+static volatile unsigned s_pub_done;
+static char s_pub_topic[192];
+static char s_pub_payload[512];
 
 static void observer_ev_handler(struct mg_connection *nc, int ev,
 				void *ev_data);
@@ -281,6 +314,18 @@ static void *observer_thread_fn(void *arg)
 			s_obs_reconnect_done = s_obs_reconnect_requests;
 		}
 
+		if (s_obs_connected && s_pub_requests != s_pub_done) {
+			struct mg_mqtt_opts opts;
+
+			memset(&opts, 0, sizeof(opts));
+			opts.topic = mg_str(s_pub_topic);
+			opts.message = mg_str(s_pub_payload);
+			opts.qos = 1;
+			opts.version = 4;
+			(void)mg_mqtt_pub(s_obs_nc, &opts);
+			s_pub_done = s_pub_requests;
+		}
+
 		mg_mgr_poll(&s_obs_mgr, 20);
 	}
 
@@ -299,6 +344,8 @@ static void observer_start(void)
 	s_case_base = 0;
 	s_obs_reconnect_requests = 0;
 	s_obs_reconnect_done = 0;
+	s_pub_requests = 0;
+	s_pub_done = 0;
 	memset(s_messages, 0, sizeof(s_messages));
 
 	if (pthread_create(&s_obs_thread, NULL, observer_thread_fn, NULL) != 0) {
@@ -358,6 +405,24 @@ static bool observer_resubscribe(void)
 
 	return s_obs_reconnect_done == s_obs_reconnect_requests &&
 	       s_obs_connected && s_obs_subscribed;
+}
+
+/** Publish from the test thread: the poll thread performs it. */
+static bool observer_publish(const char *topic, const char *payload)
+{
+	uint32_t waited = 0;
+
+	(void)snprintf(s_pub_topic, sizeof(s_pub_topic), "%s", topic);
+	(void)snprintf(s_pub_payload, sizeof(s_pub_payload), "%s", payload);
+	s_pub_requests++;
+	observer_wake();
+
+	while (waited < TEST_WAIT_TOTAL_MS && s_pub_done != s_pub_requests) {
+		(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
+		waited += TEST_WAIT_STEP_MS;
+	}
+
+	return s_pub_done == s_pub_requests;
 }
 
 /** Number of messages recorded so far. */
@@ -490,8 +555,68 @@ static char s_self_path[PATH_MAX];
 
 typedef enum {
 	CLIENT_HOLD = 0, /* keeps the session until the parent kills it */
-	CLIENT_CLEAN /* hq_integration_deinit() on the parent's go-ahead */
+	CLIENT_CLEAN, /* hq_integration_deinit() on the parent's go-ahead */
+	CLIENT_CHILDREN, /* two children; remove the second on the go-ahead */
+	CLIENT_RECONNECT /* two children; reconnect the transport on go-ahead */
 } client_mode_t;
+
+static hq_integration_command_result_t
+broker_child_command(const char *device_id,
+		     const hq_integration_command_t *command,
+		     char *response_json, size_t response_size, void *user_data)
+{
+	(void)user_data;
+
+	(void)snprintf(response_json, response_size,
+		       "{\"device\":\"%s\",\"name\":\"%s\"}", device_id,
+		       command->name);
+	return HQ_INTEGRATION_COMMAND_ACCEPTED;
+}
+
+/** Add the two children of the child-device case and announce them. */
+static bool device_add_children(void)
+{
+	hq_integration_child_t first = {
+		.id = CHILD_A_ID,
+		.name = "Node A",
+		.device_type = DEVICE_DEVICE_TYPE,
+		.contract_rev = DEVICE_CONTRACT_REV,
+		.fw_version = DEVICE_FW_VERSION,
+		.meta_entities_json = DEVICE_META_ENTITIES,
+	};
+	hq_integration_child_t second = {
+		.id = CHILD_B_ID,
+		.name = "Node B",
+		.device_type = DEVICE_DEVICE_TYPE,
+		.contract_rev = DEVICE_CONTRACT_REV,
+		.fw_version = DEVICE_FW_VERSION,
+		.meta_entities_json = DEVICE_META_ENTITIES,
+	};
+
+	if (hq_integration_on_child_command(broker_child_command, NULL) !=
+	    HQ_INTEGRATION_OK) {
+		return false;
+	}
+	if (hq_integration_add_child(&first) != HQ_INTEGRATION_OK ||
+	    hq_integration_add_child(&second) != HQ_INTEGRATION_OK) {
+		return false;
+	}
+	if (hq_integration_set_child_online(CHILD_A_ID, true) !=
+		    HQ_INTEGRATION_OK ||
+	    hq_integration_set_child_online(CHILD_B_ID, true) !=
+		    HQ_INTEGRATION_OK) {
+		return false;
+	}
+	if (hq_integration_publish_child_state(CHILD_A_ID,
+					       DEVICE_STATE_DOCUMENT) !=
+		    HQ_INTEGRATION_OK ||
+	    hq_integration_publish_child_state(CHILD_B_ID,
+					       CHILD_B_STATE_DOCUMENT) !=
+		    HQ_INTEGRATION_OK) {
+		return false;
+	}
+	return true;
+}
 
 /* Child role: run the integration against the broker, publish the state
  * document, report readiness and then end the session as requested. Uses return
@@ -533,6 +658,11 @@ static int device_client_main(const char *device_id, const char *mode)
 		ready = hq_integration_publish_state(DEVICE_STATE_DOCUMENT) ==
 			HQ_INTEGRATION_OK;
 	}
+	if (ready &&
+	    (strcmp(mode, "children") == 0 ||
+	     strcmp(mode, "reconnect") == 0)) {
+		ready = device_add_children();
+	}
 
 	(void)write(CLIENT_READY_FD, ready ? "1" : "0", 1);
 	(void)close(CLIENT_READY_FD);
@@ -544,6 +674,35 @@ static int device_client_main(const char *device_id, const char *mode)
 
 	if (!ready) {
 		return 2;
+	}
+
+	if (strcmp(mode, "children") == 0) {
+		(void)hq_integration_remove_child(CHILD_B_ID);
+	}
+
+	if (strcmp(mode, "reconnect") == 0) {
+		/* Reopen the transport while the integration keeps its children
+		 * and their cached state: every child has to be announced again,
+		 * and the periodic retry timer of the integration flushes what
+		 * the bounded command queue of the connect callback could not
+		 * carry. */
+		mqtt_app_deinit();
+		mqtt_app_init();
+		waited = 0;
+		ready = false;
+		while (waited < TEST_WAIT_TOTAL_MS) {
+			if (hq_integration_status(&status) == HQ_INTEGRATION_OK &&
+			    status.connection ==
+				    HQ_INTEGRATION_CONNECTION_READY) {
+				ready = true;
+				break;
+			}
+			(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
+			waited += TEST_WAIT_STEP_MS;
+		}
+		if (!ready) {
+			return 4;
+		}
 	}
 
 	if (strcmp(mode, "clean") == 0) {
@@ -572,7 +731,10 @@ static pid_t device_spawn(client_mode_t mode, int *go_fd_out)
 	pid_t child;
 	char answer = '0';
 	ssize_t n;
-	const char *mode_arg = mode == CLIENT_CLEAN ? "clean" : "hold";
+	const char *mode_arg = mode == CLIENT_CLEAN ? "clean" :
+			       mode == CLIENT_CHILDREN ? "children" :
+			       mode == CLIENT_RECONNECT ? "reconnect" :
+							  "hold";
 
 	if (pipe(ready_pipe) != 0) {
 		return -1;
@@ -882,6 +1044,239 @@ static void test_clean_shutdown_publishes_offline_itself(void)
 		"a clean shutdown must not make the broker publish the will");
 }
 
+static void command_envelope_for(char *out, size_t out_size,
+				 const char *command_id, const char *corr_id,
+				 const char *params)
+{
+	(void)snprintf(out, out_size,
+		       "{\"v\":1,\"ts\":123,\"command_id\":\"%s\","
+		       "\"corr_id\":\"%s\",\"expires_at\":9999999999,"
+		       "\"params\":%s}",
+		       command_id, corr_id, params != NULL ? params : "{}");
+}
+
+static void test_children_commands_and_removal(void)
+{
+	int go_fd = -1;
+	char envelope[256];
+	int index;
+	int result_index;
+	int removal_base;
+	int from;
+	cJSON *document;
+	const cJSON *member;
+	const cJSON *response;
+
+	start_device(CLIENT_CHILDREN, &go_fd);
+
+	/* Two children announce their retained documents under their own device
+	 * namespace; meta names the gateway (`via`). */
+	index = wait_message(CHILD_A_META_TOPIC, s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the gateway published the meta of node_a");
+	document = message_document(index);
+	assert_string_member(document, "name", "Node A");
+	assert_string_member(document, "via", s_device_id);
+	cJSON_Delete(document);
+
+	index = wait_message_payload(CHILD_A_AVAILABILITY_TOPIC, "online",
+				     s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "node_a announced itself online");
+	index = wait_message(CHILD_B_META_TOPIC, s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the gateway published the meta of node_b");
+	index = wait_message_payload(CHILD_B_AVAILABILITY_TOPIC, "online",
+				     s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "node_b announced itself online");
+	index = wait_message(CHILD_A_STATE_TOPIC, s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the gateway published the state of node_a");
+	document = message_document(index);
+	TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+		cJSON_GetObjectItemCaseSensitive(
+			cJSON_GetObjectItemCaseSensitive(document, "entities"),
+			"out1"),
+		"on")));
+	cJSON_Delete(document);
+	index = wait_message(CHILD_B_STATE_TOPIC, s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the gateway published the state of node_b");
+
+	/* A command for node_a is routed to node_a only and answered on its own
+	 * result topic. */
+	command_envelope_for(envelope, sizeof(envelope), "child-cmd-a",
+			     "corr-a", "{\"on\":true}");
+	TEST_ASSERT_TRUE(observer_publish(
+		CHILD_COMMAND_TOPIC(CHILD_A_ID, "out1.set"), envelope));
+	result_index =
+		wait_message(CHILD_COMMAND_RESULT_TOPIC(CHILD_A_ID, "out1.set"),
+			     s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, result_index, "node_a answered the command");
+	document = message_document(result_index);
+	member = cJSON_GetObjectItemCaseSensitive(document, "corr_id");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING("corr-a", member->valuestring);
+	TEST_ASSERT_TRUE(cJSON_IsTrue(
+		cJSON_GetObjectItemCaseSensitive(document, "ok")));
+	response = cJSON_GetObjectItemCaseSensitive(document, "response");
+	TEST_ASSERT_TRUE(cJSON_IsObject(response));
+	assert_string_member(response, "device", CHILD_A_ID);
+	assert_string_member(response, "name", "out1.set");
+	cJSON_Delete(document);
+	TEST_ASSERT_EQUAL_INT(
+		-1, find_message(CHILD_COMMAND_RESULT_TOPIC(CHILD_B_ID,
+							   "out1.set"),
+				 s_case_base));
+
+	/* The same for node_b. */
+	command_envelope_for(envelope, sizeof(envelope), "child-cmd-b",
+			     "corr-b", "{\"ms\":250}");
+	TEST_ASSERT_TRUE(observer_publish(
+		CHILD_COMMAND_TOPIC(CHILD_B_ID, "out1.pulse"), envelope));
+	result_index = wait_message(
+		CHILD_COMMAND_RESULT_TOPIC(CHILD_B_ID, "out1.pulse"),
+		s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, result_index, "node_b answered the command");
+	document = message_document(result_index);
+	member = cJSON_GetObjectItemCaseSensitive(document, "corr_id");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING("corr-b", member->valuestring);
+	response = cJSON_GetObjectItemCaseSensitive(document, "response");
+	TEST_ASSERT_TRUE(cJSON_IsObject(response));
+	assert_string_member(response, "device", CHILD_B_ID);
+	assert_string_member(response, "name", "out1.pulse");
+	cJSON_Delete(document);
+
+	/* Removing node_b publishes `offline` and clears its retained topics. */
+	removal_base = recorded_messages();
+	device_go(go_fd);
+	go_fd = -1;
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message_payload_ms(CHILD_B_AVAILABILITY_TOPIC, "offline",
+					removal_base, TEST_WAIT_TOTAL_MS),
+		"the removed child was reported offline");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message_payload_ms(CHILD_B_META_TOPIC, "", removal_base,
+					TEST_WAIT_TOTAL_MS),
+		"the meta of the removed child was cleared");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message_payload_ms(CHILD_B_AVAILABILITY_TOPIC, "",
+					removal_base, TEST_WAIT_TOTAL_MS),
+		"the availability of the removed child was cleared");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message_payload_ms(CHILD_B_STATE_TOPIC, "", removal_base,
+					TEST_WAIT_TOTAL_MS),
+		"the state of the removed child was cleared");
+
+	/* A fresh subscription (a Node-RED restart) replays the retained
+	 * documents of the gateway and node_a, and none of node_b's. */
+	from = recorded_messages();
+	TEST_ASSERT_TRUE_MESSAGE(observer_resubscribe(),
+				 "observer subscribed again");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(META_TOPIC, from),
+		"the retained meta of the gateway was replayed");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_A_META_TOPIC, from),
+		"the retained meta of node_a was replayed");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message_payload(CHILD_A_AVAILABILITY_TOPIC, "online",
+				     from),
+		"the retained availability of node_a was replayed");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_A_STATE_TOPIC, from),
+		"the retained state of node_a was replayed");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		-1, wait_message_ms(CHILD_B_META_TOPIC, from, 500u),
+		"the retained meta of node_b was cleared");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		-1,
+		wait_message_ms(CHILD_B_AVAILABILITY_TOPIC, from, 500u),
+		"the retained availability of node_b was cleared");
+	TEST_ASSERT_EQUAL_INT_MESSAGE(
+		-1, wait_message_ms(CHILD_B_STATE_TOPIC, from, 500u),
+		"the retained state of node_b was cleared");
+}
+
+/* A reconnect re-announces the gateway and every child from the connect
+ * callback of the transport poll thread, where the bounded command queue
+ * cannot drain until the callback returns. With two children that have cached
+ * state the announcement needs nine publications (gateway meta, availability
+ * and state plus three documents per child); the pending ones are retried by
+ * the periodic timer of the integration until they fit, instead of being
+ * dropped. */
+static void test_children_are_reannounced_after_a_reconnect(void)
+{
+	int go_fd = -1;
+	int base;
+	int index;
+
+	start_device(CLIENT_RECONNECT, &go_fd);
+
+	/* The initial announcements of both children and their cached state
+	 * are on the broker before the reconnect. */
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(STATE_TOPIC, s_case_base),
+		"the gateway published its state");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_A_META_TOPIC, s_case_base),
+		"node_a announced its meta");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_A_STATE_TOPIC, s_case_base),
+		"node_a published its state");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_B_META_TOPIC, s_case_base),
+		"node_b announced its meta");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_B_STATE_TOPIC, s_case_base),
+		"node_b published its state");
+
+	base = recorded_messages();
+	device_go(go_fd);
+	go_fd = -1;
+
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(META_TOPIC, base),
+		"the gateway re-announced its meta");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message_payload_ms(AVAILABILITY_TOPIC, "online", base,
+					   TEST_WAIT_TOTAL_MS),
+		"the gateway re-announced its availability");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(STATE_TOPIC, base),
+		"the gateway re-announced its state");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_A_META_TOPIC, base),
+		"node_a re-announced its meta");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message_payload_ms(CHILD_A_AVAILABILITY_TOPIC, "online",
+					   base, TEST_WAIT_TOTAL_MS),
+		"node_a re-announced its availability");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_A_STATE_TOPIC, base),
+		"node_a re-announced its state");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message(CHILD_B_META_TOPIC, base),
+		"node_b re-announced its meta");
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, wait_message_payload_ms(CHILD_B_AVAILABILITY_TOPIC, "online",
+					   base, TEST_WAIT_TOTAL_MS),
+		"node_b re-announced its availability");
+	index = wait_message(CHILD_B_STATE_TOPIC, base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index,
+		"node_b re-announced the state that did not fit the first queue");
+}
+
 /* ------------------------------------------------------------------------- */
 /* Skip when no broker is available                                           */
 /* ------------------------------------------------------------------------- */
@@ -961,5 +1356,7 @@ int main(int argc, char *argv[])
 	RUN_TEST(test_the_documents_are_retained_for_a_new_subscriber);
 	RUN_TEST(test_unclean_loss_reports_offline_through_the_will);
 	RUN_TEST(test_clean_shutdown_publishes_offline_itself);
+	RUN_TEST(test_children_commands_and_removal);
+	RUN_TEST(test_children_are_reannounced_after_a_reconnect);
 	return UNITY_END();
 }

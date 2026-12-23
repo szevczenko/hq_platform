@@ -32,8 +32,10 @@
  * documents themselves are validated against the schema by
  * tests/tools/test_codegen.py, which reads them from `--dump-payloads <dir>`.
  *
- * The calls of the work package that follows (child devices) report
- * ERR_UNSUPPORTED.
+ * Child devices are driven through the same contract: a child has its own
+ * retained meta (with `via` = gateway id), availability, state and event
+ * topics, is announced again after a reconnect, and every child command
+ * arrives through the one wildcard subscription of the site.
  *
  * The wall clock and the uptime are injected (nodered_integration_set_uptime_source(),
  * nodered_integration_note_controller_heartbeat()), so the expiry of a command
@@ -2755,8 +2757,8 @@ static osal_status_t fake_timer_delete(osal_timer_id_t timer_id,
 static bool deinit_from_callback_free_heap(uint32_t *out_bytes)
 {
 	if (s_callback_deinit_armed && !s_callback_deinit_called) {
-
 		hq_integration_deinit();
+		s_callback_deinit_called = true;
 	}
 	*out_bytes = 4096u;
 	return true;
@@ -3205,57 +3207,981 @@ test_deinit_from_the_health_callback_is_refused_and_keeps_the_session(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* calls of the following work packages                                      */
+/* Child devices                                                             */
 /* ------------------------------------------------------------------------- */
 
-static hq_integration_command_result_t
-ignore_child_command(const char *device_id, const hq_integration_command_t *command,
-		     char *response_json, size_t response_size, void *user_data)
-{
-	(void)device_id;
-	(void)command;
-	(void)response_json;
-	(void)response_size;
-	(void)user_data;
+#define NODERED_CHILD_ID "node_a"
+#define NODERED_SECOND_CHILD_ID "node_b"
+#define NODERED_CHILD_META_TOPIC(id) \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/meta"
+#define NODERED_CHILD_AVAILABILITY_TOPIC(id) \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/availability"
+#define NODERED_CHILD_STATE_TOPIC(id) \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/state"
+#define NODERED_CHILD_EVENT_TOPIC(id) \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/event"
+#define NODERED_CHILD_COMMAND_FILTER \
+	"hq/v1/" NODERED_DEFAULT_SITE "/+/cmd/+"
+#define NODERED_CHILD_COMMAND_TOPIC(id, name) \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/cmd/" name
+#define NODERED_CHILD_COMMAND_RESULT_TOPIC(id, name) \
+	NODERED_CHILD_COMMAND_TOPIC(id, name) "/res"
+#define NODERED_CHILD_META_ENTITIES                                         \
+	"[{\"id\":\"out1\",\"type\":\"output\",\"name\":\"Output 1\"}]"
 
-	return HQ_INTEGRATION_COMMAND_UNHANDLED;
+/* How long a case waits for the deferred retry timer to hand a pending
+ * document over: the timer retries every fraction of a second, so this only
+ * has to cover a scheduler hiccup of the host. */
+#define NODERED_RETRY_WAIT_MS 5000u
+
+static const hq_integration_entity_t k_child_entities[] = {
+	{ .id = "out1",
+	  .name = "Output 1",
+	  .kind = HQ_INTEGRATION_ENTITY_LIGHT,
+	  .state_path = "out1.on",
+	  .command = "out1.set" },
+};
+
+static hq_integration_child_t make_child(const char *id, const char *name)
+{
+	hq_integration_child_t child;
+
+	memset(&child, 0, sizeof(child));
+	child.id = id;
+	child.name = name;
+	child.entities = k_child_entities;
+	child.entity_count = 1;
+	child.device_type = NODERED_DEVICE_TYPE;
+	child.contract_rev = NODERED_CONTRACT_REV;
+	child.fw_version = NODERED_FW_VERSION;
+	child.meta_entities_json = NODERED_CHILD_META_ENTITIES;
+	return child;
 }
 
-static void test_calls_of_the_later_packages_report_unsupported(void)
+/** Index of the first publication on @p topic with exactly @p payload. */
+static int find_publish_payload(const char *topic, const char *payload,
+				int start)
 {
-	static const hq_integration_entity_t k_entities[] = {
-		{ .id = "out1",
-		  .name = "Output 1",
-		  .kind = HQ_INTEGRATION_ENTITY_LIGHT,
-		  .state_path = "out1.on",
-		  .command = "out1.set" },
-	};
-	hq_integration_child_t child = {
-		.id = "node_a",
-		.name = "Node A",
-		.entities = k_entities,
-		.entity_count = 1,
-	};
+	mock_publish_record_t record;
+
+	for (int index = start; index < mock_publish_count; index++) {
+		if (!mqtt_app_mock_publish_at(index, &record)) {
+			break;
+		}
+		if (strcmp(record.topic, topic) == 0 &&
+		    strcmp(record.message, payload) == 0) {
+			return index;
+		}
+	}
+
+	return -1;
+}
+
+static void deliver_child_command(const char *device_id, const char *name,
+				  const char *payload)
+{
+	char topic[160];
+
+	(void)snprintf(topic, sizeof(topic), "hq/v1/" NODERED_DEFAULT_SITE
+		       "/%s/cmd/%s",
+		       device_id, name);
+	mqtt_app_mock_deliver_message(topic, payload, strlen(payload));
+}
+
+typedef struct {
+	unsigned calls;
+	char device_id[48];
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1u];
+	char payload[256];
+	hq_integration_command_result_t result;
+	const char *response;
+} child_command_recorder_t;
+
+static child_command_recorder_t s_child_command;
+
+static hq_integration_command_result_t
+record_child_command(const char *device_id,
+		     const hq_integration_command_t *command,
+		     char *response_json, size_t response_size, void *user_data)
+{
+	child_command_recorder_t *recorder = user_data;
+
+	recorder->calls++;
+	(void)snprintf(recorder->device_id, sizeof(recorder->device_id), "%s",
+		       device_id);
+	(void)snprintf(recorder->name, sizeof(recorder->name), "%s",
+		       command->name);
+	(void)snprintf(recorder->payload, sizeof(recorder->payload), "%s",
+		       command->payload_json);
+	if (recorder->result != HQ_INTEGRATION_COMMAND_UNHANDLED &&
+	    recorder->response != NULL) {
+		(void)snprintf(response_json, response_size, "%s",
+			       recorder->response);
+	}
+
+	return recorder->result;
+}
+
+static void test_child_calls_require_initialization(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+		hq_integration_publish_child_event(NODERED_CHILD_ID, "out1",
+						   "activated", "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_INITIALIZED,
+		hq_integration_on_child_command(record_child_command, NULL));
+}
+
+static void test_child_registration_is_validated_and_bounded(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	hq_integration_child_t other;
+	char id[16];
 
 	TEST_ASSERT_TRUE(init_integration());
 
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
-			      hq_integration_add_child(&child));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
-			      hq_integration_remove_child("node_a"));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
-			      hq_integration_set_child_online("node_a", true));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(NULL));
+	other = child;
+	other.id = NODERED_DEVICE_ID; /* the gateway's own id */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other = child;
+	other.id = "Bad Id";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other = child;
+	other.name = "";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other = child;
+	other.entities = NULL;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+	other = child;
+	other.meta_entities_json = "not json";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&other));
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&child)); /* duplicate */
 	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_ERR_UNSUPPORTED,
-		hq_integration_publish_child_state("node_a",
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_remove_child("nobody"));
+
+	for (unsigned i = 1; i < HQ_INTEGRATION_CHILDREN_MAX; i++) {
+		(void)snprintf(id, sizeof(id), "node_%u", i);
+		other = child;
+		other.id = id;
+		TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+				      hq_integration_add_child(&other));
+	}
+	other.id = "one_too_many";
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
+			      hq_integration_add_child(&other));
+
+	/* Removing one frees the slot for another child. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child("node_1"));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&other));
+}
+
+static void test_child_is_its_own_device_with_meta_availability_and_state(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	cJSON *document;
+	cJSON *entities;
+	int meta_index;
+	int availability_index;
+	int availability_next;
+	int state_index;
+	int event_index;
+	mock_publish_record_t record;
+
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	meta_index = find_publish(NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID),
+				  0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, meta_index, "the child published its meta document");
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_mock_publish_at(meta_index, &record),
+				 "child meta record");
+	TEST_ASSERT_TRUE_MESSAGE(record.retain, "child meta is retained");
+	TEST_ASSERT_EQUAL_INT(1, record.qos);
+
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "v", 1);
+	assert_string_member(document, "device_type", NODERED_DEVICE_TYPE);
+	assert_string_member(document, "contract_rev", NODERED_CONTRACT_REV);
+	assert_string_member(document, "fw_version", NODERED_FW_VERSION);
+	assert_string_member(document, "name", "Node A");
+	assert_string_member(document, "via", NODERED_DEVICE_ID);
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsArray(entities));
+	TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(entities));
+	cJSON_Delete(document);
+
+	/* A fresh child starts offline, until the fieldbus says otherwise. */
+	availability_index =
+		find_publish(NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			     0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, availability_index,
+		"the child published its availability document");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(availability_index,
+						  &record));
+	TEST_ASSERT_EQUAL_STRING("offline", record.message);
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_LESS_THAN_MESSAGE(availability_index, meta_index,
+				      "child meta comes before availability");
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	availability_next =
+		find_publish(NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			     availability_index + 1);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, availability_next);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(availability_next, &record));
+	TEST_ASSERT_EQUAL_STRING("online", record.message);
+	TEST_ASSERT_TRUE(record.retain);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+	state_index =
+		find_publish(NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, state_index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(state_index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "v", 1);
+	assert_number_member(document, "ts", 1000);
+	TEST_ASSERT_TRUE(cJSON_IsFalse(
+		cJSON_GetObjectItemCaseSensitive(document, "failsafe")));
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsObject(entities));
+	TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+		cJSON_GetObjectItemCaseSensitive(entities, "out1"), "on")));
+	cJSON_Delete(document);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_event(NODERED_CHILD_ID, "out1",
+						   "activated",
+						   "{\"level\":42}"));
+	event_index =
+		find_publish(NODERED_CHILD_EVENT_TOPIC(NODERED_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, event_index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(event_index, &record));
+	TEST_ASSERT_EQUAL_INT(1, record.qos);
+	TEST_ASSERT_FALSE(record.retain);
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "seq", 1);
+	assert_string_member(document, "event_id", "000003e8-1");
+	assert_string_member(document, "entity", "out1");
+	assert_string_member(document, "name", "activated");
+	cJSON_Delete(document);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_set_child_online("nobody", true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_child_state("nobody", "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_child_event("nobody", "out1", "activated",
+						   NULL));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_child_state(NODERED_CHILD_ID, "[]"));
+}
+
+static void test_children_are_reannounced_after_a_reconnect(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	hq_integration_child_t second =
+		make_child(NODERED_SECOND_CHILD_ID, "Node B");
+	mock_publish_record_t record;
+	int index;
+
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	/* A child added while the session is down is announced on the next
+	 * connect, still offline. */
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_remote_disconnect();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&second));
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+	mqtt_app_mock_simulate_connect();
+
+	index = find_publish(NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "online", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	index = find_publish(NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+
+	index = find_publish(NODERED_CHILD_META_TOPIC(NODERED_SECOND_CHILD_ID),
+			     0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_SECOND_CHILD_ID),
+		"offline", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+}
+
+/* A reconnect announces the gateway and every child from the transport poll
+ * thread; the bounded command queue cannot drain until the callback returns.
+ * The documents that did not fit stay pending, and the periodic retry timer of
+ * the integration hands them over without any API call - verified here with
+ * the health publication switched off, which would otherwise flush them
+ * periodically too. */
+static void
+test_reconnect_announcements_survive_a_full_transport_queue(void)
+{
+	hq_integration_child_t first =
+		make_child(NODERED_CHILD_ID, "Node A");
+	hq_integration_child_t second =
+		make_child(NODERED_SECOND_CHILD_ID, "Node B");
+	mock_publish_record_t record;
+	int index;
+	uint32_t waited_ms = 0u;
+
+	/* The health publication is the other deferred publisher; switching it
+	 * off leaves the retry timer as the only one. */
+	nodered_integration_set_health_period_s(0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&first));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&second));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_SECOND_CHILD_ID,
+						true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_SECOND_CHILD_ID,
 						   NODERED_STATE_DOCUMENT));
 	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_ERR_UNSUPPORTED,
-		hq_integration_publish_child_event("node_a", "out1", "activated",
-						   "{}"));
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	mock_publish_count = 0;
+
+	/* The transport queue holds eight commands: gateway meta, availability
+	 * and state plus two children of three documents need nine. */
+	mqtt_app_mock_set_publish_budget(8);
+	mqtt_app_mock_simulate_connect();
+	TEST_ASSERT_EQUAL_INT(8, mock_publish_count);
 	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_ERR_UNSUPPORTED,
-		hq_integration_on_child_command(ignore_child_command, NULL));
+		-1,
+		find_publish(
+			NODERED_CHILD_STATE_TOPIC(NODERED_SECOND_CHILD_ID),
+			0));
+
+	/* The queue is still full and the status is a snapshot: polling it
+	 * cannot hand the rest over either. */
+	(void)status_snapshot();
+	TEST_ASSERT_EQUAL_INT(8, mqtt_app_mock_publish_count());
+
+	/* Once the queue has drained, the retry timer publishes the pending
+	 * child state document - with no API call at all. */
+	mqtt_app_mock_set_publish_budget(-1);
+	while (find_publish(
+			NODERED_CHILD_STATE_TOPIC(NODERED_SECOND_CHILD_ID),
+			0) < 0 &&
+	       waited_ms < NODERED_RETRY_WAIT_MS) {
+		(void)osal_task_delay_ms(25u);
+		waited_ms += 25u;
+	}
+
+	/* Every document of the reconnect arrived: the gateway meta,
+	 * availability and state, and the meta, availability and state of both
+	 * children. */
+	index = find_publish(NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the first child meta was re-announced");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish_payload(
+			   NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			   "online", 0));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish(NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID),
+				0));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish(
+			   NODERED_CHILD_META_TOPIC(NODERED_SECOND_CHILD_ID),
+			   0));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish_payload(
+			   NODERED_CHILD_AVAILABILITY_TOPIC(
+				   NODERED_SECOND_CHILD_ID),
+			   "online", 0));
+	index = find_publish(
+		NODERED_CHILD_STATE_TOPIC(NODERED_SECOND_CHILD_ID), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the pending child state was published");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_EQUAL_INT(9, mqtt_app_mock_publish_count());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_CONNECTION_READY,
+			      status_snapshot().connection);
+}
+
+static void test_removal_while_disconnected_is_finished_on_reconnect(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	mock_publish_record_t record;
+	int index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	mock_publish_count = 0;
+
+	/* Nothing can be published while the session is down, but the removal
+	 * is kept as a tombstone for the next connect. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_CONNECTED,
+		hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(0, mock_publish_count);
+
+	/* The child is logically removed already. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+
+	mqtt_app_mock_simulate_connect();
+
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "offline",
+		0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the removed child was reported offline");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+
+	index = find_publish_payload(
+		NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index,
+					     "the child meta was cleared");
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the child availability was cleared");
+	index = find_publish_payload(
+		NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index,
+					     "the child state was cleared");
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+}
+
+/* Only two of the four cleanup publications fit the bounded transport queue:
+ * `offline` and the meta clear are accepted, the availability and state clears
+ * fail. The ordered cleanup stops there, so the retry starts over from the
+ * availability clear and never repeats `offline`. */
+static void test_removal_cleanup_retries_a_partial_publish_failure(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	mock_publish_record_t record;
+	int index;
+	uint32_t waited_ms = 0u;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	mock_publish_count = 0;
+	mqtt_app_mock_set_publish_budget(2);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(2, mock_publish_count);
+
+	/* The tombstone still holds the remaining clears: the child is gone and
+	 * its slot cannot be reused yet. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+
+	/* The deferred retry timer finishes the cleanup with no API call. */
+	mqtt_app_mock_set_publish_budget(-1);
+	while (mqtt_app_mock_publish_count() < 4 &&
+	       waited_ms < NODERED_RETRY_WAIT_MS) {
+		(void)osal_task_delay_ms(25u);
+		waited_ms += 25u;
+	}
+	TEST_ASSERT_EQUAL_INT(4, mqtt_app_mock_publish_count());
+
+	/* The two remaining clears were published; offline was not repeated. */
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the child availability was cleared");
+	index = find_publish_payload(
+		NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index,
+					     "the child state was cleared");
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "offline",
+		0);
+	TEST_ASSERT_GREATER_OR_EQUAL_INT_MESSAGE(0, index,
+						 "offline was published");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_EQUAL_INT(
+		-1,
+		find_publish_payload(
+			NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			"offline", index + 1));
+
+	/* The cleanup completed, so the slot can be used again. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+}
+
+/* The offline publication is the prerequisite of the ordered removal cleanup:
+ * when the transport refuses it, no retained topic is cleared - nothing is
+ * published at all - so the retry starts over with `offline` and the final
+ * publication of the availability topic is the empty clear, not the offline
+ * marker. */
+static void
+test_removal_cleanup_retries_a_refused_offline_publication(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	mock_publish_record_t record;
+	int index;
+	uint32_t waited_ms = 0u;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	mock_publish_count = 0;
+	/* The transport refuses every publication: the offline marker cannot be
+	 * queued, so no clear may be attempted and every flag stays pending. */
+	mqtt_app_mock_set_publish_budget(0);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(0, mqtt_app_mock_publish_count());
+
+	/* The tombstone holds the whole cleanup: the child is gone and its
+	 * slot cannot be reused yet. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+
+	/* The deferred retry timer completes the ordered cleanup with no API
+	 * call: offline first, then the empty retained clears. */
+	mqtt_app_mock_set_publish_budget(-1);
+	while (mqtt_app_mock_publish_count() < 4 &&
+	       waited_ms < NODERED_RETRY_WAIT_MS) {
+		(void)osal_task_delay_ms(25u);
+		waited_ms += 25u;
+	}
+	TEST_ASSERT_EQUAL_INT(4, mqtt_app_mock_publish_count());
+
+	/* The offline marker was published, and no clear came before it: it is
+	 * the first publication of the availability topic in this window. */
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "offline",
+		0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the removed child was reported offline");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_EQUAL_INT(
+		index,
+		find_publish(NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			     0));
+
+	/* The final publication of the availability topic is the empty clear:
+	 * the clear of the retained availability came after the offline marker
+	 * that explains it, and nothing was published after the clear. */
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0, index, "the child availability was cleared");
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish_payload(NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID),
+					"", 0));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish_payload(NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID),
+					"", 0));
+	TEST_ASSERT_EQUAL_INT(
+		-1,
+		find_publish(NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			     index + 1));
+
+	/* The cleanup completed, so the slot can be used again. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+}
+
+static void test_child_commands_are_routed_by_device(void)
+{
+	hq_integration_child_t first =
+		make_child(NODERED_CHILD_ID, "Node A");
+	hq_integration_child_t second =
+		make_child(NODERED_SECOND_CHILD_ID, "Node B");
+	cJSON *document;
+	const cJSON *member;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&first));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&second));
+
+	memset(&s_command, 0, sizeof(s_command));
+	s_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	memset(&s_child_command, 0, sizeof(s_child_command));
+	s_child_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	s_child_command.response = "{\"done\":true}";
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command,
+						&s_child_command));
+
+	/* One wildcard subscription covers every child, next to the gateway's
+	 * own filter. */
+	TEST_ASSERT_EQUAL_INT(2, mock_subscribe_count);
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribes[0].qos);
+	TEST_ASSERT_EQUAL_INT(1, mock_subscribes[1].qos);
+	TEST_ASSERT_TRUE(
+		strcmp(mock_subscribes[0].topic,
+		       NODERED_CHILD_COMMAND_FILTER) == 0 ||
+		strcmp(mock_subscribes[1].topic,
+		       NODERED_CHILD_COMMAND_FILTER) == 0);
+
+	base = mock_publish_count;
+	deliver_child_command(NODERED_CHILD_ID, "out1.set",
+			      command_envelope("c1", "r1", "{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(1, s_child_command.calls);
+	TEST_ASSERT_EQUAL_STRING(NODERED_CHILD_ID,
+				 s_child_command.device_id);
+	TEST_ASSERT_EQUAL_STRING("out1.set", s_child_command.name);
+	TEST_ASSERT_EQUAL_STRING("{\"on\":true}", s_child_command.payload);
+	TEST_ASSERT_EQUAL_INT(0, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(
+		NODERED_CHILD_COMMAND_RESULT_TOPIC(NODERED_CHILD_ID, "out1.set"),
+		mock_publishes[base].topic);
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	member = cJSON_GetObjectItemCaseSensitive(document, "corr_id");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	TEST_ASSERT_EQUAL_STRING("r1", member->valuestring);
+	TEST_ASSERT_TRUE(cJSON_IsTrue(
+		cJSON_GetObjectItemCaseSensitive(document, "ok")));
+	cJSON_Delete(document);
+
+	/* The same command_id addressed to another child is a command of that
+	 * device: each child owns its idempotency window. */
+	base = mock_publish_count;
+	deliver_child_command(NODERED_SECOND_CHILD_ID, "out1.pulse",
+			      command_envelope("c1", "r2", "{}"));
+	TEST_ASSERT_EQUAL_INT(2, s_child_command.calls);
+	TEST_ASSERT_EQUAL_STRING(NODERED_SECOND_CHILD_ID,
+				 s_child_command.device_id);
+	TEST_ASSERT_EQUAL_STRING("out1.pulse", s_child_command.name);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(
+		NODERED_CHILD_COMMAND_RESULT_TOPIC(NODERED_SECOND_CHILD_ID,
+						   "out1.pulse"),
+		mock_publishes[base].topic);
+
+	/* A redelivery of the first command is answered from the window and
+	 * never reaches the handler again. */
+	base = mock_publish_count;
+	deliver_child_command(NODERED_CHILD_ID, "out1.set",
+			      command_envelope("c1", "r3", "{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(2, s_child_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(
+		NODERED_CHILD_COMMAND_RESULT_TOPIC(NODERED_CHILD_ID, "out1.set"),
+		mock_publishes[base].topic);
+
+	/* The gateway's own commands still reach the gateway handler, even
+	 * though the child wildcard also matches the gateway topic. */
+	base = mock_publish_count;
+	deliver_command("out1.set", command_envelope("c1", "r4", "{}"));
+	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(2, s_child_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	TEST_ASSERT_EQUAL_STRING(NODERED_COMMAND_RESULT_TOPIC("out1.set"),
+				 mock_publishes[base].topic);
+
+	/* A command for a device that is not a child of this gateway is
+	 * ignored. */
+	base = mock_publish_count;
+	deliver_child_command("nobody", "out1.set",
+			      command_envelope("c9", "r9", "{}"));
+	TEST_ASSERT_EQUAL_INT(2, s_child_command.calls);
+	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+
+	/* Unregistering drops the wildcard subscription. */
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_child_command(NULL, NULL));
+	deliver_child_command(NODERED_CHILD_ID, "out1.set",
+			      command_envelope("c10", "r10", "{}"));
+	TEST_ASSERT_EQUAL_INT(2, s_child_command.calls);
+}
+
+static void test_removing_a_child_publishes_offline_and_clears_retained(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	mock_publish_record_t record;
+	int index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+
+	/* `offline` first, then every retained topic of the child cleared with
+	 * an empty retained payload. */
+	index = find_publish(NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			     0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_EQUAL_STRING("offline", record.message);
+	TEST_ASSERT_TRUE(record.retain);
+	TEST_ASSERT_EQUAL_INT(1, record.qos);
+
+	index = find_publish_payload(
+		NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+
+	index = find_publish_payload(
+		NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID), "", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_child_state(NODERED_CHILD_ID, "{}"));
+}
+
+static void test_deinit_marks_children_offline(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	mock_publish_record_t record;
+	int index;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+	mock_publish_count = 0;
+	hq_integration_deinit();
+
+	index = find_publish_payload(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID), "offline", 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	TEST_ASSERT_TRUE(record.retain);
+}
+
+static volatile bool s_child_call_done;
+static volatile hq_integration_result_t s_child_call_result;
+
+static void set_child_offline_from_task(void *arg)
+{
+	(void)arg;
+	s_child_call_result =
+		hq_integration_set_child_online(NODERED_CHILD_ID, false);
+	s_child_call_done = true;
+}
+
+static void test_a_child_update_waits_for_the_flush_of_the_retry_timer(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	osal_task_id_t task;
+	uint32_t waited_ms = 0u;
+
+	/* The health publication is the other deferred publisher; switching it
+	 * off leaves the retry timer as the only one. */
+	nodered_integration_set_health_period_s(0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_set_child_online(NODERED_CHILD_ID, true));
+
+	/* A reconnect that cannot publish anything leaves every document
+	 * pending; the retry timer owns the flush that follows. */
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_set_publish_budget(0);
+	mqtt_app_mock_simulate_connect();
+	mock_publish_count = 0;
+
+	/* The park is armed before the queue accepts publications again, so the
+	 * timer cannot flush everything first: it parks inside the child
+	 * availability publication, between the `online` the transport accepted
+	 * and the pending flag it clears afterwards. */
+	mqtt_app_mock_arm_publish_park(
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID));
+	mqtt_app_mock_set_publish_budget(-1);
+	for (waited_ms = 0; !mqtt_app_mock_publish_parked() &&
+			     waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(mqtt_app_mock_publish_parked(),
+				 "the retry timer never published");
+
+	/* The availability update runs beside the parked pump: it must wait for
+	 * the pump instead of updating the child under it - the update that
+	 * returned beside the pump would leave the retained availability at
+	 * `online` with no pending retry. */
+	s_child_call_done = false;
+	s_child_call_result = HQ_INTEGRATION_ERR_TRANSPORT;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&task, "child_offline",
+				 set_child_offline_from_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	(void)osal_task_delay_ms(150u);
+	TEST_ASSERT_FALSE_MESSAGE(
+		s_child_call_done,
+		"the availability update returned while the retry timer still "
+		"owned the child");
+	TEST_ASSERT_EQUAL_INT(
+		-1,
+		find_publish_payload(
+			NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			"offline", 0));
+
+	/* Once the pump is released the update runs and publishes its own
+	 * `offline`, so the call reports success and the retained availability
+	 * of the child ends `offline`. */
+	mqtt_app_mock_release_publish_park();
+	for (waited_ms = 0; !s_child_call_done && waited_ms < NODERED_RETRY_WAIT_MS;
+	     waited_ms += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_child_call_done, "the update never finished");
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, s_child_call_result);
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(task));
+
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0,
+		find_publish_payload(
+			NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+			"offline", 0));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3283,6 +4209,8 @@ void setUp(void)
 	s_timer_delete_calls = 0;
 	s_timer_delete_failures_left = 0;
 	s_timer_delete_fault = false;
+	s_child_call_done = false;
+	s_child_call_result = HQ_INTEGRATION_OK;
 	s_callback_deinit_armed = false;
 	s_callback_deinit_called = false;
 	nodered_integration_set_health_timer_start_source(NULL);
@@ -3513,6 +4441,18 @@ int main(int argc, char **argv)
 		test_start_failure_followed_by_a_delete_failure_keeps_the_timer_for_deinit);
 	RUN_TEST(
 		test_deinit_from_the_health_callback_is_refused_and_keeps_the_session);
-	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
+	RUN_TEST(test_child_calls_require_initialization);
+	RUN_TEST(test_child_registration_is_validated_and_bounded);
+	RUN_TEST(
+		test_child_is_its_own_device_with_meta_availability_and_state);
+	RUN_TEST(test_children_are_reannounced_after_a_reconnect);
+	RUN_TEST(test_reconnect_announcements_survive_a_full_transport_queue);
+	RUN_TEST(test_removal_while_disconnected_is_finished_on_reconnect);
+	RUN_TEST(test_removal_cleanup_retries_a_partial_publish_failure);
+	RUN_TEST(test_removal_cleanup_retries_a_refused_offline_publication);
+	RUN_TEST(test_child_commands_are_routed_by_device);
+	RUN_TEST(test_removing_a_child_publishes_offline_and_clears_retained);
+	RUN_TEST(test_deinit_marks_children_offline);
+	RUN_TEST(test_a_child_update_waits_for_the_flush_of_the_retry_timer);
 	return UNITY_END();
 }

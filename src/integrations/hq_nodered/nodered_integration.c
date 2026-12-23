@@ -92,8 +92,17 @@
  * snapshot is taken under the state lock in one piece, so the uptime and the
  * clock fields always describe the same point in time.
  *
- * Child devices belong to the following work package of this component: the
- * calls that need them answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
+ * Child devices
+ * --------------
+ * A child behind the gateway is its own device in the hq/v1 namespace
+ * (`hq/v1/<site>/<child id>/...`): its own retained `meta` (with `via` = the
+ * gateway id), `availability` and `state`, its event topic and its command
+ * topic. Children start offline when added and are re-announced on every
+ * reconnect; the broker last will covers the gateway only, so every child's
+ * availability is republished with its meta as well. One persistent wildcard
+ * subscription (`hq/v1/<site>/+/cmd/+`) carries the commands of every child;
+ * hq_integration_remove_child() publishes `offline` and clears the child's
+ * retained meta, availability and state topics with empty retained payloads.
  *
  * The transport is plaintext `mqtt://`: TLS and per-device certificates are
  * outside the POC (docs/ESCAPE_ROOM_POC.md §1.3), so a TLS endpoint is rejected
@@ -193,6 +202,18 @@
 #define NODERED_OFFLINE_FLUSH_MS 100u
 
 /**
+ * Period of the timer that retries the announcements the bounded transport
+ * command queue refused.
+ *
+ * The queue cannot drain while the connect callback runs on the transport poll
+ * thread, so the documents that did not fit stay pending. Nothing else is
+ * guaranteed to call an API function afterwards (the health publication may be
+ * switched off and the application idle), so this timer hands the rest over on
+ * its own until nothing is pending or the session is down.
+ */
+#define NODERED_PENDING_RETRY_PERIOD_MS 20u
+
+/**
  * Length of one topic of the device namespace (`hq/v1/<site>/<id>/...`),
  * including the command result topic with maximum-length ids and command name.
  * Matches the topic bound of the MQTT transport.
@@ -272,6 +293,39 @@
 /* State                                                                     */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * Pending publications of one child. The transport command queue is bounded,
+ * so a reconnect announcement of a gateway with several children can exceed
+ * it; the documents that could not be queued stay flagged and are retried by
+ * the next flush of pending work.
+ */
+enum nodered_child_pending {
+	NODERED_CHILD_PENDING_META = 1u << 0,
+	NODERED_CHILD_PENDING_AVAILABILITY = 1u << 1,
+	NODERED_CHILD_PENDING_STATE = 1u << 2,
+	/** Tombstone removal: `offline` before the retained topics are cleared. */
+	NODERED_CHILD_PENDING_REMOVE_OFFLINE = 1u << 3,
+	NODERED_CHILD_PENDING_CLEAR_META = 1u << 4,
+	NODERED_CHILD_PENDING_CLEAR_AVAILABILITY = 1u << 5,
+	NODERED_CHILD_PENDING_CLEAR_STATE = 1u << 6
+};
+
+typedef struct nodered_child {
+	bool used;
+	/** The child is removed and waits for its retained cleanup to be queued. */
+	bool removing;
+	uint8_t pending;
+	bool online;
+	uint32_t event_seq;
+	char id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	char name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
+	char device_type[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
+	char contract_rev[NODERED_CONTRACT_REV_MAX_LEN + 1u];
+	char fw_version[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
+	char meta_entities_json[NODERED_META_ENTITIES_MAX_BYTES];
+	char last_state[NODERED_STATE_PAYLOAD_MAX_BYTES];
+} nodered_child_t;
+
 typedef struct nodered_integration_state {
 	bool initialized;
 	bool mqtt_started;
@@ -314,6 +368,17 @@ typedef struct nodered_integration_state {
 	bool command_subscribed;
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
+	/** Filter of the child command subscription (`...+` wildcard). */
+	char child_command_filter[NODERED_TOPIC_MAX_LEN];
+	/** Was the persistent child command subscription registered? */
+	bool child_command_subscribed;
+	hq_integration_child_command_fn_t child_handler;
+	void *child_user_data;
+	nodered_child_t children[HQ_INTEGRATION_CHILDREN_MAX];
+	/** Announcement documents of the gateway waiting for transport room. */
+	bool pending_gateway_meta;
+	bool pending_gateway_availability;
+	bool pending_gateway_state;
 	/** Topic of the game-controller heartbeat, empty without room_id. */
 	char heartbeat_topic[NODERED_TOPIC_MAX_LEN];
 	/** Was the persistent heartbeat subscription registered? */
@@ -367,6 +432,35 @@ static void state_unlock(void)
 	}
 }
 
+/**
+ * Lock that serializes the pending pump with every call that feeds it: an API
+ * call, the connect callback or the retry timer updates the announcement state
+ * of the gateway or a child (the online flag, the last state document, the
+ * pending checklist) and flushes it as one operation, so no flush can publish
+ * beside a call that is halfway through an update - or clear a pending flag of
+ * a document it never published. It is held across transport calls, which
+ * never block: the bounded command queue refuses a publication instead.
+ *
+ * Created with the state lock and kept for the lifetime of the component for
+ * the same reason (a callback preempted on its way into the lock).
+ */
+static osal_mutex_id_t s_pump_lock;
+static bool s_pump_lock_created;
+
+static void pump_lock(void)
+{
+	if (s_pump_lock_created) {
+		(void)osal_mutex_take(s_pump_lock);
+	}
+}
+
+static void pump_unlock(void)
+{
+	if (s_pump_lock_created) {
+		(void)osal_mutex_give(s_pump_lock);
+	}
+}
+
 /** Note the result of the last call of the integration (locked: the
  *  transport callbacks report on their own thread). */
 static void set_last_error(int32_t error)
@@ -394,6 +488,8 @@ typedef enum nodered_command_outcome {
 typedef struct nodered_command_record {
 	bool used;
 	nodered_command_outcome_t outcome;
+	/** Device (gateway or child) the command was addressed to. */
+	char device_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 	/** The command_id when it fits #NODERED_COMMAND_ID_MAX_LEN. */
 	char command_id[NODERED_COMMAND_ID_MAX_LEN + 1u];
 	/** The command_id of a longer id, owned by the record, NULL otherwise. */
@@ -480,6 +576,20 @@ static osal_status_t (*s_health_timer_start_source)(osal_timer_id_t,
 static osal_status_t (*s_health_timer_delete_source)(osal_timer_id_t,
 						     uint32_t) =
 	osal_timer_delete;
+
+/**
+ * The periodic timer that retries the announcements the bounded transport
+ * command queue refused (NODERED_PENDING_RETRY_PERIOD_MS).
+ *
+ * It is allocated and started by hq_integration_init() and deleted by
+ * hq_integration_deinit(); nothing starts or stops it anywhere else, so no
+ * arming races the creation and no callback queues a command for a handle a
+ * concurrent delete may already be destroying. A platform without a free
+ * timer slot (the bounded ESP timer table is full) runs without it: the
+ * API-call flush of flush_pending_announcements() stays the only retry then.
+ */
+static osal_timer_id_t s_pending_retry_timer;
+static bool s_pending_retry_timer_allocated;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -780,6 +890,14 @@ static bool build_topics(void)
 		return false;
 	}
 
+	written = snprintf(s_integration.child_command_filter,
+			   sizeof(s_integration.child_command_filter),
+			   "hq/v1/%s/+/cmd/+", s_integration.site_id);
+	if (written < 0 ||
+	    (size_t)written >= sizeof(s_integration.child_command_filter)) {
+		return false;
+	}
+
 	written = snprintf(s_integration.event_topic,
 			   sizeof(s_integration.event_topic),
 			   "hq/v1/%s/%s/event", s_integration.site_id,
@@ -866,7 +984,7 @@ static bool publish_retained(const char *topic, const char *payload)
  * The connection is read under the state lock: the transport reports it from
  * its own thread.
  */
-static void publish_availability(const char *message)
+static bool publish_availability(const char *message)
 {
 	bool connected;
 
@@ -875,13 +993,15 @@ static void publish_availability(const char *message)
 	state_unlock();
 
 	if (!connected || s_integration.availability_topic[0] == '\0') {
-		return;
+		return false;
 	}
 
 	if (!mqtt_app_publish(s_integration.availability_topic, message,
 			      NODERED_PUBLISH_QOS, true)) {
 		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+		return false;
 	}
+	return true;
 }
 
 /**
@@ -924,17 +1044,22 @@ static bool register_availability_will(void)
 }
 
 /**
- * Build the `meta` document of this firmware variant.
+ * Build the `meta` document of one device variant.
  *
  * `meta` describes the device contract, not its run time, so it carries no
- * timestamp and is the same document on every connect.
+ * timestamp and is the same document on every connect. @p via is the gateway
+ * id of a child device and is left out when NULL or empty (the gateway talks
+ * to the broker itself).
  *
  * @param[out] out_payload Heap string of the document; the caller releases it
  *                         with cJSON_free().
  *
  * @return true when the document was built.
  */
-static bool build_meta_payload(char **out_payload)
+static bool build_meta_document(const char *device_type,
+				const char *contract_rev, const char *fw_version,
+				const char *name, const char *via,
+				const char *entities_json, char **out_payload)
 {
 	cJSON *root;
 	cJSON *entities;
@@ -946,17 +1071,16 @@ static bool build_meta_payload(char **out_payload)
 	}
 
 	(void)cJSON_AddNumberToObject(root, "v", 1);
-	(void)cJSON_AddStringToObject(root, "device_type",
-				      s_integration.device_type);
-	(void)cJSON_AddStringToObject(root, "contract_rev",
-				      s_integration.contract_rev);
-	(void)cJSON_AddStringToObject(root, "fw_version",
-				      s_integration.fw_version);
-	(void)cJSON_AddStringToObject(root, "name", s_integration.device_name);
+	(void)cJSON_AddStringToObject(root, "device_type", device_type);
+	(void)cJSON_AddStringToObject(root, "contract_rev", contract_rev);
+	(void)cJSON_AddStringToObject(root, "fw_version", fw_version);
+	(void)cJSON_AddStringToObject(root, "name", name);
+	if (!is_blank(via)) {
+		(void)cJSON_AddStringToObject(root, "via", via);
+	}
 
-	entities = s_integration.meta_entities_json[0] != '\0' ?
-			   cJSON_ParseWithOpts(s_integration.meta_entities_json,
-					       NULL, true) :
+	entities = !is_blank(entities_json) ?
+			   cJSON_ParseWithOpts(entities_json, NULL, true) :
 			   cJSON_CreateArray();
 	if (entities == NULL) {
 		cJSON_Delete(root);
@@ -976,6 +1100,16 @@ static bool build_meta_payload(char **out_payload)
 
 	*out_payload = printed;
 	return true;
+}
+
+static bool build_meta_payload(char **out_payload)
+{
+	return build_meta_document(s_integration.device_type,
+				   s_integration.contract_rev,
+				   s_integration.fw_version,
+				   s_integration.device_name, NULL,
+				   s_integration.meta_entities_json,
+				   out_payload);
 }
 
 /**
@@ -1074,6 +1208,522 @@ done:
 }
 
 /* ------------------------------------------------------------------------- */
+/* Child devices                                                             */
+/* ------------------------------------------------------------------------- */
+
+static bool integration_is_connected(void)
+{
+	bool connected;
+
+	state_lock();
+	connected = s_integration.connected;
+	state_unlock();
+	return connected;
+}
+
+/** Child slot with @p device_id, including a pending-removal tombstone. */
+static nodered_child_t *find_child_slot(const char *device_id)
+{
+	if (is_blank(device_id)) {
+		return NULL;
+	}
+
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		if (s_integration.children[index].used &&
+		    strcmp(s_integration.children[index].id, device_id) == 0) {
+			return &s_integration.children[index];
+		}
+	}
+
+	return NULL;
+}
+
+/** Active child with @p device_id; a removed tombstone is no longer a child. */
+static nodered_child_t *find_child(const char *device_id)
+{
+	nodered_child_t *child = find_child_slot(device_id);
+
+	return (child != NULL && !child->removing) ? child : NULL;
+}
+
+/** Build one topic of the namespace of @p child_id: `.../<channel>`. */
+static bool build_child_topic(const char *child_id, const char *channel,
+			      char *out, size_t capacity)
+{
+	int written;
+
+	if (is_blank(child_id) || is_blank(channel) || out == NULL ||
+	    capacity == 0u) {
+		return false;
+	}
+
+	written = snprintf(out, capacity, "hq/v1/%s/%s/%s",
+			   s_integration.site_id, child_id, channel);
+	return written > 0 && (size_t)written < capacity;
+}
+
+static bool build_child_meta_payload(const nodered_child_t *child,
+				     char **out_payload)
+{
+	return build_meta_document(child->device_type, child->contract_rev,
+				   child->fw_version, child->name,
+				   s_integration.integration_id,
+				   child->meta_entities_json, out_payload);
+}
+
+static bool publish_child_availability_message(const nodered_child_t *child,
+					       const char *message)
+{
+	char topic[NODERED_TOPIC_MAX_LEN];
+
+	if (!integration_is_connected() ||
+	    !build_child_topic(child->id, "availability", topic,
+			       sizeof(topic))) {
+		return false;
+	}
+	if (!mqtt_app_publish(topic, message, NODERED_PUBLISH_QOS, true)) {
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+		return false;
+	}
+	return true;
+}
+
+static bool clear_child_retained_topic(const char *child_id,
+				       const char *channel)
+{
+	char topic[NODERED_TOPIC_MAX_LEN];
+
+	if (!build_child_topic(child_id, channel, topic, sizeof(topic))) {
+		return false;
+	}
+	if (!mqtt_app_publish(topic, "", NODERED_PUBLISH_QOS, true)) {
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+		return false;
+	}
+	return true;
+}
+
+/** Queue the announcement documents of one child for the pending pump. */
+static void queue_child_announcement(nodered_child_t *child)
+{
+	state_lock();
+	if (!child->removing) {
+		child->pending |= NODERED_CHILD_PENDING_META |
+				  NODERED_CHILD_PENDING_AVAILABILITY;
+		if (child->last_state[0] != '\0') {
+			child->pending |= NODERED_CHILD_PENDING_STATE;
+		}
+	}
+	state_unlock();
+}
+
+/** Queue the announcement documents of every active child (on connect). */
+static void queue_children_announcements(void)
+{
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		nodered_child_t *child = &s_integration.children[index];
+
+		if (child->used && !child->removing) {
+			queue_child_announcement(child);
+		}
+	}
+}
+
+static bool has_pending_work(void)
+{
+	bool pending;
+
+	state_lock();
+	pending = s_integration.pending_gateway_meta ||
+		  s_integration.pending_gateway_availability ||
+		  s_integration.pending_gateway_state;
+	for (size_t index = 0;
+	     index < HQ_INTEGRATION_CHILDREN_MAX && !pending; index++) {
+		const nodered_child_t *child = &s_integration.children[index];
+
+		if (child->used && child->pending != 0u) {
+			pending = true;
+		}
+	}
+	state_unlock();
+
+	return pending;
+}
+
+/**
+ * Publish the removal cleanup of one child tombstone, in order: `offline`
+ * first, then the clears of the retained topics.
+ *
+ * The offline publication is the prerequisite of every clear: a clear that
+ * was accepted before the offline publication would leave a consumer that
+ * reconnects in between with a cleared topic and no `offline` that explains
+ * it. The sequence therefore stops at the first refusal - all remaining flags
+ * stay pending - and a retry starts over with `offline`, so the final
+ * publication of the availability topic is always the empty clear.
+ *
+ * @return true when the whole cleanup was accepted and the tombstone is gone.
+ */
+static bool flush_child_removal(nodered_child_t *child)
+{
+	uint8_t pending;
+
+	state_lock();
+	pending = child->pending;
+	state_unlock();
+
+	if ((pending & NODERED_CHILD_PENDING_REMOVE_OFFLINE) != 0u) {
+		if (!publish_child_availability_message(
+			    child, NODERED_AVAILABILITY_OFFLINE)) {
+			return false;
+		}
+		state_lock();
+		child->pending &=
+			(uint8_t)~NODERED_CHILD_PENDING_REMOVE_OFFLINE;
+		state_unlock();
+	}
+
+	if ((pending & NODERED_CHILD_PENDING_CLEAR_META) != 0u) {
+		if (!clear_child_retained_topic(child->id, "meta")) {
+			return false;
+		}
+		state_lock();
+		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_CLEAR_META;
+		state_unlock();
+	}
+
+	if ((pending & NODERED_CHILD_PENDING_CLEAR_AVAILABILITY) != 0u) {
+		if (!clear_child_retained_topic(child->id, "availability")) {
+			return false;
+		}
+		state_lock();
+		child->pending &=
+			(uint8_t)~NODERED_CHILD_PENDING_CLEAR_AVAILABILITY;
+		state_unlock();
+	}
+
+	if ((pending & NODERED_CHILD_PENDING_CLEAR_STATE) != 0u) {
+		if (!clear_child_retained_topic(child->id, "state")) {
+			return false;
+		}
+		state_lock();
+		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_CLEAR_STATE;
+		state_unlock();
+	}
+
+	/* The checklist is empty: the tombstone has nothing left to wait for.
+	 * The slot is cleared under the state lock, so a reader of the table
+	 * never sees a half-cleared slot. */
+	state_lock();
+	if (child->pending == 0u) {
+		memset(child, 0, sizeof(*child));
+		state_unlock();
+		return true;
+	}
+	state_unlock();
+	return false;
+}
+
+/** Publish the pending announcement documents of one active child. */
+static bool flush_child_announcement(nodered_child_t *child,
+				     bool *out_failed)
+{
+	char topic[NODERED_TOPIC_MAX_LEN];
+	char *meta = NULL;
+	uint8_t pending;
+
+	*out_failed = false;
+	state_lock();
+	pending = child->pending;
+	state_unlock();
+
+	if ((pending & NODERED_CHILD_PENDING_META) != 0u) {
+		if (!build_child_meta_payload(child, &meta)) {
+			set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
+			*out_failed = true;
+			return false;
+		}
+		if (!build_child_topic(child->id, "meta", topic,
+				       sizeof(topic)) ||
+		    !publish_retained(topic, meta)) {
+			cJSON_free(meta);
+			*out_failed = true;
+			return false;
+		}
+		cJSON_free(meta);
+		state_lock();
+		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_META;
+		state_unlock();
+	}
+
+	if ((pending & NODERED_CHILD_PENDING_AVAILABILITY) != 0u) {
+		if (!publish_child_availability_message(
+			    child, child->online ?
+					  NODERED_AVAILABILITY_ONLINE :
+					  NODERED_AVAILABILITY_OFFLINE)) {
+			*out_failed = true;
+			return false;
+		}
+		state_lock();
+		child->pending &=
+			(uint8_t)~NODERED_CHILD_PENDING_AVAILABILITY;
+		state_unlock();
+	}
+
+	if ((pending & NODERED_CHILD_PENDING_STATE) != 0u &&
+	    child->last_state[0] != '\0') {
+		if (!build_child_topic(child->id, "state", topic,
+				       sizeof(topic)) ||
+		    !publish_retained(topic, child->last_state)) {
+			*out_failed = true;
+			return false;
+		}
+		state_lock();
+		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_STATE;
+		state_unlock();
+	} else if ((pending & NODERED_CHILD_PENDING_STATE) != 0u) {
+		state_lock();
+		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_STATE;
+		state_unlock();
+	}
+
+	return true;
+}
+
+/**
+ * Hand every pending announcement and removal cleanup to the transport until
+ * its bounded command queue is full or the work is done.
+ *
+ * A reconnect announces the gateway and every child in one callback that runs
+ * on the transport poll thread; the queue that carries the publications cannot
+ * drain until the callback returns. Documents that did not fit stay flagged;
+ * the deferred retry timer (pending_retry_timer_callback()) and the next API
+ * call flush them again.
+ *
+ * The pump lock is held for the whole walk, and every caller that mutates the
+ * announcement state of the gateway or a child holds it across its mutation
+ * and this flush, so a publication is never built beside an update of the
+ * state it was built from.
+ *
+ * @return true when nothing is left pending.
+ */
+static bool flush_pending_announcements_locked(void)
+{
+	bool connected;
+	bool meta_pending;
+	bool availability_pending;
+	bool state_pending;
+	bool failed = false;
+
+	if (!s_integration.initialized) {
+		return !has_pending_work();
+	}
+
+	state_lock();
+	connected = s_integration.connected;
+	meta_pending = s_integration.pending_gateway_meta;
+	availability_pending = s_integration.pending_gateway_availability;
+	state_pending = s_integration.pending_gateway_state;
+	state_unlock();
+
+	if (!connected || !mqtt_app_is_connected()) {
+		goto done;
+	}
+
+	/* Removals first: offline and every clear are attempted even when one
+	 * of them cannot be queued, so the tombstone never loses checklist
+	 * information. */
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		nodered_child_t *child = &s_integration.children[index];
+
+		if (child->used && child->removing) {
+			if (!flush_child_removal(child)) {
+				failed = true;
+			}
+		}
+	}
+
+	if (meta_pending) {
+		char *meta = NULL;
+
+		if (!build_meta_payload(&meta)) {
+			set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
+			failed = true;
+			goto done;
+		}
+		if (!publish_retained(s_integration.meta_topic, meta)) {
+			cJSON_free(meta);
+			failed = true;
+			goto done;
+		}
+		cJSON_free(meta);
+		state_lock();
+		s_integration.pending_gateway_meta = false;
+		s_integration.meta_published = true;
+		state_unlock();
+	}
+
+	if (availability_pending) {
+		if (!publish_availability(NODERED_AVAILABILITY_ONLINE)) {
+			failed = true;
+			goto done;
+		}
+		state_lock();
+		s_integration.pending_gateway_availability = false;
+		state_unlock();
+	}
+
+	if (state_pending) {
+		if (s_integration.last_state[0] != '\0' &&
+		    !publish_retained(s_integration.state_topic,
+				      s_integration.last_state)) {
+			failed = true;
+			goto done;
+		}
+		state_lock();
+		s_integration.pending_gateway_state = false;
+		state_unlock();
+	}
+
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		nodered_child_t *child = &s_integration.children[index];
+		bool child_failed = false;
+
+		if (child->used && !child->removing &&
+		    !flush_child_announcement(child, &child_failed)) {
+			failed = true;
+			if (child_failed) {
+				goto done;
+			}
+		}
+	}
+
+done:
+	return (failed ? false : true) && !has_pending_work();
+}
+
+/** Flush the pending announcements (see flush_pending_announcements_locked())
+ *  without holding the pump lock across a mutation. */
+static bool flush_pending_announcements(void)
+{
+	bool done;
+
+	pump_lock();
+	done = flush_pending_announcements_locked();
+	pump_unlock();
+	return done;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Deferred retry of the pending announcements                                */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * OSAL timer callback: hand the pending announcements to the transport.
+ *
+ * The callback never touches its own timer: a start or stop of a timer from
+ * its own callback only queues a command for the timer service, which a
+ * concurrent osal_timer_delete() (hq_integration_deinit()) could order behind
+ * its delete command - after the handle was already destroyed. The timer is
+ * therefore periodic and runs for the whole session; a tick with nothing
+ * pending costs the pending scan alone, and a disconnected session is left
+ * alone (the next connect republishes everything anyway).
+ */
+static void pending_retry_timer_callback(osal_timer_id_t timer_id)
+{
+	bool connected;
+
+	(void)timer_id;
+
+	state_lock();
+	connected = s_integration.initialized && s_integration.connected;
+	state_unlock();
+	if (!connected || !has_pending_work()) {
+		return;
+	}
+
+	/* The API functions flush synchronously before their own publication
+	 * too; this is the retry that needs no further call: an idle
+	 * application (and the health publication switched off) still gets
+	 * every pending document handed over. */
+	(void)flush_pending_announcements();
+}
+
+/**
+ * Delete the allocated pending-retry timer.
+ *
+ * Same contract as delete_health_timer(): only OSAL_SUCCESS forgets the
+ * timer, a context the OSAL refuses (osal_timer_delete_can_complete() is
+ * false) keeps the handle for a later deinit, and every other failure is
+ * retried until it succeeds.
+ *
+ * @return true when the timer is gone (or was never allocated).
+ */
+static bool delete_pending_retry_timer(void)
+{
+	if (!s_pending_retry_timer_allocated) {
+		return true;
+	}
+
+	if (!osal_timer_delete_can_complete(s_pending_retry_timer)) {
+		osal_log_error(
+			"[nodered] pending retry timer cannot be deleted from "
+			"this context; keeping it");
+		return false;
+	}
+
+	for (;;) {
+		osal_status_t status =
+			osal_timer_delete(s_pending_retry_timer,
+					  OSAL_MAX_DELAY);
+
+		if (status == OSAL_SUCCESS) {
+			s_pending_retry_timer = NULL;
+			s_pending_retry_timer_allocated = false;
+			return true;
+		}
+
+		osal_log_warning(
+			"[nodered] pending retry timer not deleted (status=%d)",
+			(int)status);
+		(void)osal_task_delay_ms(1u);
+	}
+}
+
+/**
+ * Allocate and start the periodic timer of the deferred retry
+ * (hq_integration_init()).
+ *
+ * A platform that cannot give the session the timer (the bounded ESP timer
+ * table is full) keeps the API-call flush as the only retry: the session
+ * runs, and a pending document just waits for the next API call instead of
+ * the timer.
+ */
+static void start_pending_retry_timer(void)
+{
+	if (s_pending_retry_timer_allocated) {
+		return;
+	}
+	if (osal_timer_create(&s_pending_retry_timer, "nodered_pending",
+			     NODERED_PENDING_RETRY_PERIOD_MS, true,
+			     pending_retry_timer_callback, NULL, NULL,
+			     0u) != OSAL_SUCCESS) {
+		s_pending_retry_timer = NULL;
+		osal_log_warning("[nodered] pending retry timer not created");
+		return;
+	}
+	s_pending_retry_timer_allocated = true;
+
+	if (osal_timer_start(s_pending_retry_timer, OSAL_MAX_DELAY) !=
+	    OSAL_SUCCESS) {
+		osal_log_warning("[nodered] pending retry timer not started");
+		/* A failed delete keeps the handle and the allocated flag, so the
+		 * hq_integration_deinit() of this session finishes it instead of
+		 * leaking the bounded timer slot. */
+		(void)delete_pending_retry_timer();
+	}
+}
+
+/* ------------------------------------------------------------------------- */
 /* Events                                                                    */
 /* ------------------------------------------------------------------------- */
 
@@ -1104,6 +1754,123 @@ static bool build_event_id(uint32_t seq, char *out, size_t capacity)
 void nodered_integration_set_event_seq(uint32_t seq)
 {
 	s_integration.event_seq = seq;
+}
+
+/**
+ * Publish one event_payload on @p topic, numbering it from @p *seq_field.
+ *
+ * The document is built whole or not at all: a member that cannot be
+ * allocated fails the publication instead of putting a document the schema
+ * refuses on the wire, and a refused event does not spend its sequence
+ * number.
+ */
+static hq_integration_result_t publish_event_document(const char *topic,
+						      uint32_t *seq_field,
+						      const char *entity,
+						      const char *name,
+						      const char *data_json)
+{
+	cJSON *root = NULL;
+	cJSON *data = NULL;
+	char event_id[NODERED_EVENT_ID_MAX_LEN];
+	char *printed = NULL;
+	uint32_t seq;
+	bool connected;
+	hq_integration_result_t result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+
+	if (!is_blank(data_json)) {
+		data = cJSON_ParseWithOpts(data_json, NULL, true);
+		if (data == NULL || !cJSON_IsObject(data)) {
+			cJSON_Delete(data);
+			return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		}
+	}
+
+	/* A snapshot of the connection, not a read beside it: the transport
+	 * reports it from its own thread. */
+	state_lock();
+	connected = s_integration.connected;
+	state_unlock();
+	if (!connected || !mqtt_app_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
+		result = HQ_INTEGRATION_ERR_NOT_CONNECTED;
+		goto done;
+	}
+
+	/* The sequence number of the next event: it advances only once the event
+	 * is on the wire, so a publication that failed is retried with the same
+	 * `seq` and `event_id` instead of a gap. It never wraps back to 1: a
+	 * consumer that de-duplicates on `event_id` would take the event of a
+	 * wrapped counter for the first event of this boot. */
+	if (*seq_field == UINT32_MAX) {
+		osal_log_error("[nodered] event sequence number exhausted");
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	seq = *seq_field + 1u;
+	if (!build_event_id(seq, event_id, sizeof(event_id))) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+
+	root = cJSON_CreateObject();
+	if (root == NULL) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	/* Every member but `data` is required by the event_payload schema: a
+	 * document that lost one to an allocation failure would be published as a
+	 * schema-invalid event, and its `seq` would be spent, so the publication
+	 * is refused here and the sequence number is left untouched. */
+	if (cJSON_AddNumberToObject(root, "v", 1) == NULL ||
+	    cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms()) ==
+		    NULL ||
+	    cJSON_AddNumberToObject(root, "seq", (double)seq) == NULL ||
+	    cJSON_AddStringToObject(root, "event_id", event_id) == NULL ||
+	    cJSON_AddStringToObject(root, "entity", entity) == NULL ||
+	    cJSON_AddStringToObject(root, "name", name) == NULL) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	if (data != NULL) {
+		if (cJSON_AddItemToObject(root, "data", data) == 0) {
+			result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+			goto done;
+		}
+		data = NULL; /* the document owns it now. */
+	}
+
+	printed = cJSON_PrintUnformatted(root);
+	if (printed == NULL) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	/* One MQTT message carries the event: a document the transport would
+	 * always refuse is reported as an invalid argument of the publication,
+	 * not as a transport failure that a retry could fix. */
+	if (strlen(printed) >= NODERED_MESSAGE_MAX_BYTES) {
+		result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		goto done;
+	}
+
+	if (!mqtt_app_publish(topic, printed, NODERED_EVENT_QOS, false)) {
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+		result = HQ_INTEGRATION_ERR_TRANSPORT;
+		goto done;
+	}
+
+	*seq_field = seq;
+	set_last_error(0);
+	result = HQ_INTEGRATION_OK;
+
+done:
+	cJSON_Delete(data);
+	cJSON_Delete(root);
+	if (printed != NULL) {
+		cJSON_free(printed);
+	}
+	return result;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1221,6 +1988,7 @@ hq_integration_result_t nodered_integration_publish_health(void)
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
+	(void)flush_pending_announcements();
 	if (!snapshot.connected || !mqtt_app_is_connected()) {
 		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
 		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
@@ -1469,6 +2237,60 @@ static bool match_command_topic(const char *topic, const char **name)
 	return true;
 }
 
+/**
+ * Match @p topic against the child command wildcard
+ * (`hq/v1/<site>/+/cmd/+`) and return the child id and the command name.
+ *
+ * The wildcard covers every child of the site (and the gateway device id,
+ * which the caller ignores because it is not in the child table).
+ */
+static bool match_child_command_topic(const char *topic, char *child_id,
+				      size_t child_id_size,
+				      const char **name)
+{
+	char prefix[sizeof("hq/v1/") + HQ_INTEGRATION_SITE_MAX_LEN + 1u];
+	const char *rest;
+	const char *slash;
+	size_t id_length;
+	size_t prefix_length;
+	int written;
+
+	if (topic == NULL || child_id == NULL || child_id_size == 0u ||
+	    name == NULL) {
+		return false;
+	}
+
+	written = snprintf(prefix, sizeof(prefix), "hq/v1/%s/",
+			   s_integration.site_id);
+	if (written <= 0 || (size_t)written >= sizeof(prefix)) {
+		return false;
+	}
+	prefix_length = (size_t)written;
+	if (strncmp(topic, prefix, prefix_length) != 0) {
+		return false;
+	}
+
+	rest = topic + prefix_length;
+	slash = strchr(rest, '/');
+	if (slash == NULL || slash == rest) {
+		return false;
+	}
+	id_length = (size_t)(slash - rest);
+	if (id_length >= child_id_size ||
+	    strncmp(slash, "/cmd/", strlen("/cmd/")) != 0) {
+		return false;
+	}
+	rest = slash + strlen("/cmd/");
+	if (rest[0] == '\0' || strchr(rest, '/') != NULL) {
+		return false;
+	}
+
+	memcpy(child_id, topic + prefix_length, id_length);
+	child_id[id_length] = '\0';
+	*name = rest;
+	return true;
+}
+
 static bool copy_command_payload(const char *message, size_t message_len,
 				 char *buffer, size_t buffer_size)
 {
@@ -1640,8 +2462,9 @@ static const char *validate_command_envelope(const cJSON *root,
  * call on. A string `code` in an object response takes precedence over the
  * default @p code and a string `error` over @p error.
  */
-static void publish_command_result(const char *name, const char *corr_id,
-				   bool ok, const char *code, const char *error,
+static void publish_command_result(const char *device_id, const char *name,
+				   const char *corr_id, bool ok,
+				   const char *code, const char *error,
 				   cJSON *response)
 {
 	char topic[NODERED_TOPIC_MAX_LEN];
@@ -1652,8 +2475,7 @@ static void publish_command_result(const char *name, const char *corr_id,
 	int written;
 
 	written = snprintf(topic, sizeof(topic), "hq/v1/%s/%s/cmd/%s/res",
-			   s_integration.site_id,
-			   s_integration.integration_id, name);
+			   s_integration.site_id, device_id, name);
 	if (written < 0 || (size_t)written >= sizeof(topic)) {
 		set_last_error(HQ_INTEGRATION_ERR_INVALID_ARGUMENT);
 		cJSON_Delete(response);
@@ -1776,8 +2598,8 @@ static void outcome_result(nodered_command_outcome_t outcome, bool *ok_out,
  *         answered. #NODERED_COMMAND_OUTCOME_SILENT publishes nothing.
  */
 static nodered_command_outcome_t
-publish_command_outcome(const char *name, const char *corr_id,
-			nodered_command_outcome_t outcome,
+publish_command_outcome(const char *device_id, const char *name,
+			const char *corr_id, nodered_command_outcome_t outcome,
 			const char *response_text)
 {
 	cJSON *response = NULL;
@@ -1803,7 +2625,8 @@ publish_command_outcome(const char *name, const char *corr_id,
 	}
 
 	outcome_result(outcome, &ok, &code, &error);
-	publish_command_result(name, corr_id, ok, code, error, response);
+	publish_command_result(device_id, name, corr_id, ok, code, error,
+			       response);
 
 	return outcome;
 }
@@ -1814,13 +2637,14 @@ publish_command_outcome(const char *name, const char *corr_id,
  * @return The record of the command, or NULL when the id is not in the window.
  */
 static const nodered_command_record_t *
-command_window_find(const char *command_id)
+command_window_find(const char *device_id, const char *command_id)
 {
 	for (size_t index = 0; index < NODERED_COMMAND_WINDOW; index++) {
 		const nodered_command_record_t *record =
 			&s_command_window[index];
 
 		if (record->used &&
+		    strcmp(record->device_id, device_id) == 0 &&
 		    strcmp(record_command_id(record), command_id) == 0) {
 			return record;
 		}
@@ -1839,7 +2663,8 @@ command_window_find(const char *command_id)
  * allocated at all — the heap is exhausted — is dropped from the window, and
  * that is logged; the command itself is still answered.
  */
-static void command_window_store(const char *command_id,
+static void command_window_store(const char *device_id,
+				 const char *command_id,
 				 nodered_command_outcome_t outcome,
 				 const char *response_text)
 {
@@ -1863,6 +2688,8 @@ static void command_window_store(const char *command_id,
 	command_window_forget(s_command_window_next);
 	record->used = true;
 	record->outcome = outcome;
+	(void)copy_string(record->device_id, sizeof(record->device_id),
+			  device_id);
 	if (long_id != NULL) {
 		record->long_command_id = long_id;
 	} else {
@@ -1900,9 +2727,9 @@ static bool command_is_expired(const cJSON *expires_at)
 	return expires_at->valuedouble < (double)snapshot_clock_ms(&clock);
 }
 
-static void nodered_integration_on_message(const char *topic,
-					   const char *message,
-					   size_t message_len)
+static void handle_command_message(const char *device_id, const char *name,
+				   bool child_owner, const char *message,
+				   size_t message_len)
 {
 	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
 	hq_integration_command_t command;
@@ -1913,16 +2740,12 @@ static void nodered_integration_on_message(const char *topic,
 	const char *params_json = "{}";
 	const char *command_id = NULL;
 	const char *response_text = NULL;
-	const char *name = NULL;
 	const char *error;
 	const nodered_command_record_t *record;
 	cJSON *root = NULL;
 	char *params_printed = NULL;
 	size_t name_length;
 
-	if (!match_command_topic(topic, &name)) {
-		return;
-	}
 	name_length = strlen(name);
 	if (name_length == 0u ||
 	    name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) {
@@ -1935,14 +2758,14 @@ static void nodered_integration_on_message(const char *topic,
 	/* See the heartbeat callback: an embedded NUL would make the JSON parser
 	 * validate the prefix of the payload and drop the rest. */
 	if (message != NULL && memchr(message, '\0', message_len) != NULL) {
-		publish_command_result(name, s_command_corr_id, false,
+		publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "malformed command envelope",
 				       NULL);
 		return;
 	}
 	if (!copy_command_payload(message, message_len, s_command_payload,
 				  sizeof(s_command_payload))) {
-		publish_command_result(name, s_command_corr_id, false,
+		publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "command payload too large",
 				       NULL);
 		return;
@@ -1951,7 +2774,7 @@ static void nodered_integration_on_message(const char *topic,
 	root = cJSON_ParseWithOpts(s_command_payload, NULL, true);
 	if (root == NULL || !cJSON_IsObject(root)) {
 		cJSON_Delete(root);
-		publish_command_result(name, s_command_corr_id, false,
+		publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "malformed command envelope",
 				       NULL);
 		return;
@@ -1959,7 +2782,7 @@ static void nodered_integration_on_message(const char *topic,
 	if (!extract_corr_id(root, s_command_corr_id,
 			    sizeof(s_command_corr_id))) {
 		cJSON_Delete(root);
-		publish_command_result(name, s_command_corr_id, false,
+		publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "corr_id too long", NULL);
 		return;
 	}
@@ -1968,7 +2791,7 @@ static void nodered_integration_on_message(const char *topic,
 					  &expires_at);
 	if (error != NULL) {
 		cJSON_Delete(root);
-		publish_command_result(name, s_command_corr_id, false,
+		publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", error, NULL);
 		return;
 	}
@@ -1976,10 +2799,11 @@ static void nodered_integration_on_message(const char *topic,
 	/* A command the window still holds is answered from the stored result
 	 * and never reaches the handler again: QoS 1 delivers a command twice.
 	 * The duplicate is checked before the expiry, so a redelivery of a
-	 * command that has run is answered with what the device did. */
-	record = command_window_find(command_id);
+	 * command that has run is answered with what the device did. The window
+	 * is keyed by device too: a child is its own device. */
+	record = command_window_find(device_id, command_id);
 	if (record != NULL) {
-		(void)publish_command_outcome(name, s_command_corr_id,
+		(void)publish_command_outcome(device_id, name, s_command_corr_id,
 					      record->outcome,
 					      record->response);
 		cJSON_Delete(root);
@@ -1991,9 +2815,9 @@ static void nodered_integration_on_message(const char *topic,
 				 "expires_at",
 				 command_id);
 		outcome = publish_command_outcome(
-			name, s_command_corr_id,
+			device_id, name, s_command_corr_id,
 			NODERED_COMMAND_OUTCOME_EXPIRED, NULL);
-		command_window_store(command_id, outcome, NULL);
+		command_window_store(device_id, command_id, outcome, NULL);
 		cJSON_Delete(root);
 		return;
 	}
@@ -2002,7 +2826,8 @@ static void nodered_integration_on_message(const char *topic,
 		params_printed = cJSON_PrintUnformatted(params);
 		if (params_printed == NULL) {
 			cJSON_Delete(root);
-			publish_command_result(name, s_command_corr_id, false,
+			publish_command_result(device_id, name,
+					       s_command_corr_id, false,
 					       "malformed",
 					       "command params unavailable",
 					       NULL);
@@ -2011,7 +2836,8 @@ static void nodered_integration_on_message(const char *topic,
 		params_json = params_printed;
 	}
 
-	if (s_integration.command_handler == NULL) {
+	if (child_owner ? s_integration.child_handler == NULL :
+			  s_integration.command_handler == NULL) {
 		cJSON_free(params_printed);
 		cJSON_Delete(root);
 		return;
@@ -2024,9 +2850,15 @@ static void nodered_integration_on_message(const char *topic,
 	memset(response, 0, sizeof(response));
 
 	s_integration.received_commands++;
-	result = s_integration.command_handler(
-		&command, response, sizeof(response),
-		s_integration.command_user_data);
+	if (child_owner) {
+		result = s_integration.child_handler(
+			device_id, &command, response, sizeof(response),
+			s_integration.child_user_data);
+	} else {
+		result = s_integration.command_handler(
+			&command, response, sizeof(response),
+			s_integration.command_user_data);
+	}
 
 	outcome = NODERED_COMMAND_OUTCOME_SILENT;
 	if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
@@ -2037,12 +2869,44 @@ static void nodered_integration_on_message(const char *topic,
 		response_text = response;
 	}
 
-	outcome = publish_command_outcome(name, s_command_corr_id, outcome,
-					  response_text);
-	command_window_store(command_id, outcome, response_text);
+	outcome = publish_command_outcome(device_id, name, s_command_corr_id,
+					  outcome, response_text);
+	command_window_store(device_id, command_id, outcome, response_text);
 
 	cJSON_free(params_printed);
 	cJSON_Delete(root);
+}
+
+static void nodered_integration_on_message(const char *topic,
+					   const char *message,
+					   size_t message_len)
+{
+	const char *name = NULL;
+
+	if (!match_command_topic(topic, &name)) {
+		return;
+	}
+	handle_command_message(s_integration.integration_id, name, false,
+			       message, message_len);
+}
+
+static void nodered_integration_on_child_message(const char *topic,
+						 const char *message,
+						 size_t message_len)
+{
+	char child_id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	const char *name = NULL;
+	nodered_child_t *child;
+
+	if (!match_child_command_topic(topic, child_id, sizeof(child_id),
+				       &name)) {
+		return;
+	}
+	child = find_child(child_id);
+	if (child == NULL) {
+		return;
+	}
+	handle_command_message(child->id, name, true, message, message_len);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2214,6 +3078,35 @@ static void drop_command_subscription(void)
 	s_integration.command_subscribed = false;
 }
 
+static bool ensure_child_command_subscription(void)
+{
+	if (s_integration.child_command_subscribed) {
+		return true;
+	}
+	if (s_integration.child_command_filter[0] == '\0') {
+		return false;
+	}
+	if (!mqtt_app_subscribe_persistent(s_integration.child_command_filter,
+					   NODERED_COMMAND_QOS,
+					   nodered_integration_on_child_message)) {
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+		osal_log_warning("[nodered] child command subscription failed");
+		return false;
+	}
+	s_integration.child_command_subscribed = true;
+	return true;
+}
+
+static void drop_child_command_subscription(void)
+{
+	if (!s_integration.child_command_subscribed) {
+		return;
+	}
+	(void)mqtt_app_unsubscribe_persistent(
+		s_integration.child_command_filter);
+	s_integration.child_command_subscribed = false;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Transport callbacks                                                       */
 /* ------------------------------------------------------------------------- */
@@ -2223,12 +3116,13 @@ static void drop_command_subscription(void)
  * the device is before anything it says changes), then `availability` = online,
  * then the last state document, so a consumer that was not listening during the
  * session rebuilds its view from the retained messages
- * (docs/ESCAPE_ROOM_POC.md §5.1).
+ * (docs/ESCAPE_ROOM_POC.md §5.1). Every child is announced after the device
+ * with the same documents and its own availability: the broker last will marks
+ * the gateway offline only, so the children's availability has to be
+ * republished here.
  */
 static void nodered_integration_on_connect(void)
 {
-	char *meta = NULL;
-
 	/* The session starts here: the transport callbacks read this state under
 	 * the same lock. */
 	state_lock();
@@ -2236,27 +3130,25 @@ static void nodered_integration_on_connect(void)
 	s_integration.meta_published = false;
 	s_integration.last_error = 0;
 	s_integration.connects++;
+	s_integration.pending_gateway_meta = true;
+	s_integration.pending_gateway_availability = true;
+	s_integration.pending_gateway_state =
+		s_integration.last_state[0] != '\0';
 	state_unlock();
 
 	osal_log_info("[nodered] connected to %s", s_integration.endpoint);
 
-	if (build_meta_payload(&meta)) {
-		if (publish_retained(s_integration.meta_topic, meta)) {
-			state_lock();
-			s_integration.meta_published = true;
-			state_unlock();
-		}
-		cJSON_free(meta);
-	} else {
-		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
-	}
-
-	publish_availability(NODERED_AVAILABILITY_ONLINE);
-
-	if (s_integration.last_state[0] != '\0') {
-		(void)publish_retained(s_integration.state_topic,
-				       s_integration.last_state);
-	}
+	/* The announcements are posted through the pending pump: every publish
+	 * is queued on the transport poll thread this callback runs on, and its
+	 * bounded command queue cannot drain until the callback returns. What
+	 * did not fit stays pending and is retried by the periodic retry timer
+	 * (and the next API call), so no document waits for another reconnect.
+	 * The queueing and the flush run under the pump lock like every other
+	 * mutation plus flush of the announcement state. */
+	pump_lock();
+	queue_children_announcements();
+	(void)flush_pending_announcements_locked();
+	pump_unlock();
 
 	/* A persistent subscription is replayed by the transport on every
 	 * connect; this retries a registration that failed while the handler was
@@ -2264,6 +3156,10 @@ static void nodered_integration_on_connect(void)
 	if (s_integration.command_handler != NULL &&
 	    !s_integration.command_subscribed) {
 		(void)ensure_command_subscription();
+	}
+	if (s_integration.child_handler != NULL &&
+	    !s_integration.child_command_subscribed) {
+		(void)ensure_child_command_subscription();
 	}
 	if (s_integration.room_id[0] != '\0' &&
 	    !s_integration.heartbeat_subscribed) {
@@ -2371,6 +3267,17 @@ hq_integration_init(const hq_integration_config_t *config)
 		s_state_lock_created = true;
 	}
 
+	/* The pump lock exists before the transport can report a connection too:
+	 * the connect callback flushes through it (see s_pump_lock). */
+	if (!s_pump_lock_created) {
+		if (osal_mutex_create(&s_pump_lock, "nodered_pump") !=
+		    OSAL_SUCCESS) {
+			osal_log_error("[nodered] pump lock not created");
+			return HQ_INTEGRATION_ERR_NO_RESOURCE;
+		}
+		s_pump_lock_created = true;
+	}
+
 	reset_state();
 
 	device_name = is_blank(config->device_name) ? config->integration_id :
@@ -2476,6 +3383,7 @@ hq_integration_init(const hq_integration_config_t *config)
 	s_integration.connected = mqtt_app_is_connected();
 	state_unlock();
 	start_health_timer();
+	start_pending_retry_timer();
 
 	osal_log_info("[nodered] initialized (id=%s, site=%s, endpoint=%s)",
 		      s_integration.integration_id, s_integration.site_id,
@@ -2496,11 +3404,34 @@ void hq_integration_deinit(void)
 		return;
 	}
 
+	/* Same for the deferred retry of the pending announcements: it hands
+	 * publications to the transport on its own thread. */
+	if (!delete_pending_retry_timer()) {
+		return;
+	}
+
 	if (s_integration.initialized && s_integration.mqtt_started) {
+		/* A pending removal still has to put its cleanup on the wire before
+		 * the session ends; this last flush is not deferred - the retry
+		 * timer is already deleted and the session is ending. */
+		(void)flush_pending_announcements();
 		/* The clean half of the availability contract: the DISCONNECT the
 		 * transport sends suppresses the will, so the shutdown reports
 		 * `offline` itself. */
-		publish_availability(NODERED_AVAILABILITY_OFFLINE);
+		(void)publish_availability(NODERED_AVAILABILITY_OFFLINE);
+		/* The children have no broker last will of their own: the clean
+		 * shutdown marks every child offline so none stays available
+		 * after the gateway is gone. */
+		for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX;
+		     index++) {
+			nodered_child_t *child = &s_integration.children[index];
+
+			if (child->used && !child->removing) {
+				child->online = false;
+				(void)publish_child_availability_message(
+					child, NODERED_AVAILABILITY_OFFLINE);
+			}
+		}
 		/* The connection is read under the state lock: a disconnect the
 		 * transport reports from its own thread moves it. */
 		state_lock();
@@ -2516,6 +3447,7 @@ void hq_integration_deinit(void)
 		 * session ends so a later session never inherits the command
 		 * filter or the room heartbeat topic. */
 		drop_command_subscription();
+		drop_child_command_subscription();
 		drop_heartbeat_subscription();
 		/* The will is consumer-owned state that survives mqtt_app_deinit(),
 		 * so it is cleared here: a later session must not inherit this
@@ -2556,19 +3488,32 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json)
 		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
 	}
 
+	/* The last state document and its publication are one pump operation,
+	 * like the child state: the retry timer must not republish the document
+	 * beside the rewrite of it here. */
+	pump_lock();
+	(void)flush_pending_announcements_locked();
+
 	built = build_state_payload(state_json, s_integration.last_state,
 				    sizeof(s_integration.last_state));
 	if (built != HQ_INTEGRATION_OK) {
+		pump_unlock();
 		set_last_error(built);
 		return built;
 	}
 
 	/* The document is the state of the device even when the publication
-	 * failed: the reconnect that follows sends it again. */
+	 * failed: the reconnect that follows sends it again, and a later API
+	 * call flushes it while the session is still up. */
 	if (!publish_retained(s_integration.state_topic,
 			      s_integration.last_state)) {
+		state_lock();
+		s_integration.pending_gateway_state = true;
+		state_unlock();
+		pump_unlock();
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
+	pump_unlock();
 
 	s_integration.published_states++;
 	set_last_error(0);
@@ -2582,6 +3527,7 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
+	(void)flush_pending_announcements();
 	if (handler == NULL) {
 		s_integration.command_handler = NULL;
 		s_integration.command_user_data = NULL;
@@ -2606,117 +3552,19 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 						     const char *name,
 						     const char *data_json)
 {
-	cJSON *root = NULL;
-	cJSON *data = NULL;
-	char event_id[NODERED_EVENT_ID_MAX_LEN];
-	char *printed = NULL;
-	uint32_t seq;
-	bool connected;
-	hq_integration_result_t result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
-
 	if (!s_integration.initialized) {
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
+	(void)flush_pending_announcements();
 	if (!identifier_is_valid(entity, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
 	    !identifier_is_valid(name, NODERED_EVENT_NAME_MAX_LEN)) {
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
-	if (!is_blank(data_json)) {
-		data = cJSON_ParseWithOpts(data_json, NULL, true);
-		if (data == NULL || !cJSON_IsObject(data)) {
-			cJSON_Delete(data);
-			return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
-		}
-	}
-
-	/* A snapshot of the connection, not a read beside it: the transport
-	 * reports it from its own thread. */
-	state_lock();
-	connected = s_integration.connected;
-	state_unlock();
-	if (!connected || !mqtt_app_is_connected()) {
-		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
-		result = HQ_INTEGRATION_ERR_NOT_CONNECTED;
-		goto done;
-	}
-
-	/* The sequence number of the next event: it advances only once the event
-	 * is on the wire, so a publication that failed is retried with the same
-	 * `seq` and `event_id` instead of a gap. It never wraps back to 1: a
-	 * consumer that de-duplicates on `event_id` would take the event of a
-	 * wrapped counter for the first event of this boot. */
-	if (s_integration.event_seq == UINT32_MAX) {
-		osal_log_error("[nodered] event sequence number exhausted");
-		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
-		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
-		goto done;
-	}
-	seq = s_integration.event_seq + 1u;
-	if (!build_event_id(seq, event_id, sizeof(event_id))) {
-		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
-		goto done;
-	}
-
-	root = cJSON_CreateObject();
-	if (root == NULL) {
-		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
-		goto done;
-	}
-	/* Every member but `data` is required by the event_payload schema: a
-	 * document that lost one to an allocation failure would be published as a
-	 * schema-invalid event, and its `seq` would be spent, so the publication
-	 * is refused here and the sequence number is left untouched. */
-	if (cJSON_AddNumberToObject(root, "v", 1) == NULL ||
-	    cJSON_AddNumberToObject(root, "ts", (double)device_clock_ms()) ==
-		    NULL ||
-	    cJSON_AddNumberToObject(root, "seq", (double)seq) == NULL ||
-	    cJSON_AddStringToObject(root, "event_id", event_id) == NULL ||
-	    cJSON_AddStringToObject(root, "entity", entity) == NULL ||
-	    cJSON_AddStringToObject(root, "name", name) == NULL) {
-		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
-		goto done;
-	}
-	if (data != NULL) {
-		if (cJSON_AddItemToObject(root, "data", data) == 0) {
-			result = HQ_INTEGRATION_ERR_NO_RESOURCE;
-			goto done;
-		}
-		data = NULL; /* the document owns it now. */
-	}
-
-	printed = cJSON_PrintUnformatted(root);
-	if (printed == NULL) {
-		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
-		goto done;
-	}
-	/* One MQTT message carries the event: a document the transport would
-	 * always refuse is reported as an invalid argument of the publication,
-	 * not as a transport failure that a retry could fix. */
-	if (strlen(printed) >= NODERED_MESSAGE_MAX_BYTES) {
-		result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
-		goto done;
-	}
-
-	if (!mqtt_app_publish(s_integration.event_topic, printed,
-			      NODERED_EVENT_QOS, false)) {
-		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
-		result = HQ_INTEGRATION_ERR_TRANSPORT;
-		goto done;
-	}
-
-	s_integration.event_seq = seq;
-	set_last_error(0);
-	result = HQ_INTEGRATION_OK;
-
-done:
-	cJSON_Delete(data);
-	cJSON_Delete(root);
-	if (printed != NULL) {
-		cJSON_free(printed);
-	}
-	return result;
+	return publish_event_document(s_integration.event_topic,
+				      &s_integration.event_seq, entity, name,
+				      data_json);
 }
 
 hq_integration_result_t
@@ -2727,6 +3575,7 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
+	(void)flush_pending_announcements();
 	if (handler == NULL) {
 		s_integration.heartbeat_handler = NULL;
 		s_integration.heartbeat_user_data = NULL;
@@ -2748,57 +3597,275 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 hq_integration_result_t
 hq_integration_add_child(const hq_integration_child_t *child)
 {
-	(void)child;
+	nodered_child_t *slot = NULL;
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	if (child == NULL ||
+	    !identifier_is_valid(child->id, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	    strcmp(child->id, s_integration.integration_id) == 0 ||
+	    is_blank(child->name) ||
+	    strlen(child->name) > HQ_INTEGRATION_NAME_MAX_LEN ||
+	    child->entity_count > HQ_INTEGRATION_ENTITIES_MAX ||
+	    (child->entity_count > 0u && child->entities == NULL) ||
+	    find_child_slot(child->id) != NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if ((child->device_type != NULL &&
+	     strlen(child->device_type) > HQ_INTEGRATION_NAME_MAX_LEN) ||
+	    (child->contract_rev != NULL &&
+	     strlen(child->contract_rev) > NODERED_CONTRACT_REV_MAX_LEN) ||
+	    (child->fw_version != NULL &&
+	     strlen(child->fw_version) > HQ_INTEGRATION_NAME_MAX_LEN) ||
+	    (child->meta_entities_json != NULL &&
+	     strlen(child->meta_entities_json) >=
+		     NODERED_META_ENTITIES_MAX_BYTES) ||
+	    !meta_entities_are_valid(child->meta_entities_json)) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (s_integration.child_handler != NULL &&
+	    !s_integration.child_command_subscribed) {
+		(void)ensure_child_command_subscription();
+	}
+
+	/* The slot search, the initialization and the announcement run under the
+	 * pump lock: the retry timer neither flushes a half-initialized slot nor
+	 * completes a removal that frees this slot in between. */
+	pump_lock();
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		if (!s_integration.children[index].used) {
+			slot = &s_integration.children[index];
+			break;
+		}
+	}
+	if (slot == NULL) {
+		pump_unlock();
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
+
+	memset(slot, 0, sizeof(*slot));
+	(void)copy_string(slot->id, sizeof(slot->id), child->id);
+	(void)copy_string(slot->name, sizeof(slot->name), child->name);
+	(void)copy_string(slot->device_type, sizeof(slot->device_type),
+			  child->device_type);
+	(void)copy_string(slot->contract_rev, sizeof(slot->contract_rev),
+			  child->contract_rev);
+	(void)copy_string(slot->fw_version, sizeof(slot->fw_version),
+			  child->fw_version);
+	(void)copy_string(slot->meta_entities_json,
+			  sizeof(slot->meta_entities_json),
+			  child->meta_entities_json);
+	slot->used = true;
+	slot->online = false;
+
+	set_last_error(0);
+	/* The announcement may not fit the bounded transport queue; it stays
+	 * pending and is retried by the periodic retry timer (and the next API
+	 * call or reconnect). */
+	queue_child_announcement(slot);
+	(void)flush_pending_announcements_locked();
+	pump_unlock();
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t hq_integration_remove_child(const char *device_id)
 {
-	(void)device_id;
+	nodered_child_t *child;
+	bool complete;
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	/* The child is logically gone at once, but its record stays as a
+	 * tombstone until `offline` and every retained clear were accepted by
+	 * the transport. A removal during a disconnect (or when the command
+	 * queue is full) is finished by the retry timer, the next connect or
+	 * the next API call. The tombstone and its cleanup flush are one pump
+	 * operation, so the retry timer cannot publish the cleanup beside the
+	 * marking or clear a flag of the cleanup it never ran. */
+	pump_lock();
+	state_lock();
+	child->removing = true;
+	child->online = false;
+	child->pending = NODERED_CHILD_PENDING_REMOVE_OFFLINE |
+			 NODERED_CHILD_PENDING_CLEAR_META |
+			 NODERED_CHILD_PENDING_CLEAR_AVAILABILITY |
+			 NODERED_CHILD_PENDING_CLEAR_STATE;
+	state_unlock();
+
+	set_last_error(0);
+	(void)flush_pending_announcements_locked();
+
+	complete = !(child->used && child->removing);
+	pump_unlock();
+	if (complete) {
+		set_last_error(0);
+		return HQ_INTEGRATION_OK;
+	}
+	if (!integration_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+	set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+	return HQ_INTEGRATION_ERR_TRANSPORT;
 }
 
 hq_integration_result_t hq_integration_set_child_online(const char *device_id,
 							bool online)
 {
-	(void)device_id;
-	(void)online;
+	nodered_child_t *child;
+	bool availability_pending;
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	/* The availability update and its flush are one pump operation: the
+	 * retry timer must neither publish `online` beside this update nor clear
+	 * the pending flag of an `offline` it never published. */
+	pump_lock();
+	state_lock();
+	child->online = online;
+	child->pending |= NODERED_CHILD_PENDING_AVAILABILITY;
+	state_unlock();
+	(void)flush_pending_announcements_locked();
+
+	state_lock();
+	availability_pending =
+		(child->pending & NODERED_CHILD_PENDING_AVAILABILITY) != 0u;
+	state_unlock();
+	pump_unlock();
+	if (integration_is_connected() && availability_pending) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	set_last_error(0);
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t
 hq_integration_publish_child_state(const char *device_id,
 				   const char *state_json)
 {
-	(void)device_id;
-	(void)state_json;
+	nodered_child_t *child;
+	hq_integration_result_t built;
+	char topic[NODERED_TOPIC_MAX_LEN];
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	child = find_child(device_id);
+	if (child == NULL || state_json == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	if (!integration_is_connected() || !mqtt_app_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+
+	/* The last state document and its publication are one pump operation:
+	 * the retry timer must not publish the old document beside the rewrite
+	 * of it here. */
+	pump_lock();
+	(void)flush_pending_announcements_locked();
+
+	built = build_state_payload(state_json, child->last_state,
+				    sizeof(child->last_state));
+	if (built != HQ_INTEGRATION_OK) {
+		pump_unlock();
+		set_last_error(built);
+		return built;
+	}
+
+	if (!build_child_topic(child->id, "state", topic, sizeof(topic))) {
+		pump_unlock();
+		set_last_error(HQ_INTEGRATION_ERR_INVALID_ARGUMENT);
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	if (!publish_retained(topic, child->last_state)) {
+		state_lock();
+		child->pending |= NODERED_CHILD_PENDING_STATE;
+		state_unlock();
+		pump_unlock();
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+	pump_unlock();
+
+	s_integration.published_states++;
+	set_last_error(0);
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t
 hq_integration_publish_child_event(const char *device_id, const char *entity,
 				   const char *name, const char *data_json)
 {
-	(void)device_id;
-	(void)entity;
-	(void)name;
-	(void)data_json;
+	nodered_child_t *child;
+	char topic[NODERED_TOPIC_MAX_LEN];
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	child = find_child(device_id);
+	if (child == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	(void)flush_pending_announcements();
+	if (!identifier_is_valid(entity, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	    !identifier_is_valid(name, NODERED_EVENT_NAME_MAX_LEN)) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	if (!build_child_topic(child->id, "event", topic, sizeof(topic))) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	return publish_event_document(topic, &child->event_seq, entity, name,
+				      data_json);
 }
 
 hq_integration_result_t
 hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
 				void *user_data)
 {
-	(void)handler;
-	(void)user_data;
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
 
-	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+	(void)flush_pending_announcements();
+	if (handler == NULL) {
+		s_integration.child_handler = NULL;
+		s_integration.child_user_data = NULL;
+		drop_child_command_subscription();
+		set_last_error(0);
+		return HQ_INTEGRATION_OK;
+	}
+
+	s_integration.child_handler = handler;
+	s_integration.child_user_data = user_data;
+	if (!ensure_child_command_subscription()) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	set_last_error(0);
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t

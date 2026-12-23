@@ -19,26 +19,25 @@ the topic layout is the platform MQTT contract
 
 ## State of the component
 
-The component implements the session half of the contract — the broker session,
-the availability last will, the retained `meta`, `availability` and `state`
+The component implements the whole contract — the broker session, the
+availability last will, the retained `meta`, `availability` and `state`
 documents, commands and their results, the controller heartbeat, events, the
-periodic health document, and the readiness reported by
-`hq_integration_status()`. The calls of the work packages that follow answer
-`HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
+periodic health document, child devices, and the readiness reported by
+`hq_integration_status()`:
 
 | Operation (`hq_integration.h`) | Result |
 | --- | --- |
 | `hq_integration_init()` | validates the configuration, registers the availability will, connects, arms the health timer |
 | `hq_integration_publish_state()` | `state_payload` envelope on the state topic, retained |
-| `hq_integration_deinit()` | stops and deletes the health timer, publishes `offline` (retained), drops the command subscription and sends the MQTT DISCONNECT |
+| `hq_integration_deinit()` | stops and deletes the health timer, publishes `offline` (retained), drops the command subscriptions and sends the MQTT DISCONNECT |
 | `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
 | `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope, rejects an expired command, answers a duplicate from the idempotency window and otherwise publishes the result on `.../cmd/<name>/res` |
 | `hq_integration_publish_event()` | `event_payload` on the event topic (QoS 1, not retained) with a monotonic `seq` and `event_id` = `<boot id>-<seq>` |
 | `hq_integration_on_controller_heartbeat()` | registers the handler of the room heartbeat; subscribes to `hq/v1/<site>/<room>/gm/heartbeat` when `room_id` is configured, validates every payload and takes its `ts` as the wall clock |
-| `hq_integration_add_child()` / `remove_child()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_set_child_online()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_publish_child_state()` / `publish_child_event()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
-| `hq_integration_on_child_command()` | `HQ_INTEGRATION_ERR_UNSUPPORTED` |
+| `hq_integration_add_child()` / `remove_child()` | announces a child under `hq/v1/<site>/<child id>/...` and, when removed, publishes `offline` and clears its retained topics with empty retained payloads |
+| `hq_integration_set_child_online()` | retained `online` / `offline` on the availability topic of the child |
+| `hq_integration_publish_child_state()` / `publish_child_event()` | retained `state_payload` envelope and event document of the child |
+| `hq_integration_on_child_command()` | one persistent wildcard subscription `hq/v1/<site>/+/cmd/+`; validates and answers the command on the result topic of the addressed child |
 
 ### The session
 
@@ -208,6 +207,37 @@ The `event_payload` is built whole or not at all: a member that could not be
 allocated fails the publication with `HQ_INTEGRATION_ERR_NO_RESOURCE` instead
 of putting a document the schema refuses on the wire, and a refused event does
 not spend its sequence number.
+
+### Child devices
+
+A child behind the gateway (`hq_integration_add_child()`) is its own device in
+the `hq/v1` namespace: `hq/v1/<site_id>/<child id>/{meta,availability,state,event}`
+and `hq/v1/<site_id>/<child id>/cmd/<name>`. Its retained `meta` carries the
+contract identity of the child and `via` = the gateway id; its `availability`,
+`state` and `event` documents use the same envelopes as the gateway, with the
+child's own event sequence. A child is announced as soon as it is added (when
+the session is up) and again on every reconnect, starting offline until
+`hq_integration_set_child_online()` says otherwise. The broker last will covers
+the gateway only, so the reconnect republishes each child's availability itself.
+The transport command queue is bounded and cannot drain while the connect
+callback runs on its poll thread: announcements that did not fit stay pending
+and a periodic OSAL timer of the integration retries them (as does the next
+API call), so no child document waits for another reconnect to arrive.
+
+One persistent wildcard subscription (`hq/v1/<site_id>/+/cmd/+`) carries the
+commands of every child: the device id of the topic selects the child, the
+`command_payload` envelope is validated exactly like a gateway command, and the
+result is published on `hq/v1/<site_id>/<child id>/cmd/<name>/res`. The
+idempotency window is keyed by device and `command_id`, so a child is its own
+device for duplicates too. `hq_integration_remove_child()` publishes `offline`
+on the child availability topic and clears the retained `meta`, `availability`
+and `state` topics with empty retained payloads; the clean
+`hq_integration_deinit()` marks every child offline, because the gateway's
+DISCONNECT suppresses its will and the children have none. A removal whose
+cleanup cannot be queued (a disconnect, or a full transport command queue)
+keeps a tombstone with the remaining publications and finishes them on the next
+connect or API call, reporting `NOT_CONNECTED` / `TRANSPORT` instead of a
+success that would lose the retained cleanup.
 
 ### Health
 

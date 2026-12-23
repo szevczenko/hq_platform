@@ -37,6 +37,66 @@ mock_verified_record_t mock_verified;
 mqtt_config_validation_callback_t mock_config_validator = NULL;
 
 static bool s_will_failure_enabled = false;
+static int s_publish_budget = -1;
+
+/* Publish park: a test that must observe a publication in flight arms a park
+ * on one topic, and the next successful publish of that topic blocks (after
+ * its record was written, before it returns) until the test releases it. It
+ * parks exactly once, so the publications that follow run freely. Used to
+ * interleave a component's API call with a publication of its own timer or
+ * transport thread deterministically. */
+static pthread_mutex_t s_park_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_park_cond = PTHREAD_COND_INITIALIZER;
+static bool s_park_armed = false;
+static bool s_park_active = false;
+static bool s_park_release = false;
+static char s_park_topic[MOCK_MAX_TOPIC_LEN];
+
+void mqtt_app_mock_arm_publish_park(const char *topic)
+{
+    if (topic == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&s_park_lock);
+    s_park_armed = true;
+    s_park_active = false;
+    s_park_release = false;
+    strncpy(s_park_topic, topic, sizeof(s_park_topic) - 1);
+    s_park_topic[sizeof(s_park_topic) - 1] = '\0';
+    pthread_mutex_unlock(&s_park_lock);
+}
+
+bool mqtt_app_mock_publish_parked(void)
+{
+    bool active;
+
+    pthread_mutex_lock(&s_park_lock);
+    active = s_park_active;
+    pthread_mutex_unlock(&s_park_lock);
+    return active;
+}
+
+void mqtt_app_mock_release_publish_park(void)
+{
+    pthread_mutex_lock(&s_park_lock);
+    s_park_release = true;
+    pthread_cond_broadcast(&s_park_cond);
+    pthread_mutex_unlock(&s_park_lock);
+}
+
+static void park_publish_if_armed(const char *topic)
+{
+    pthread_mutex_lock(&s_park_lock);
+    if (s_park_armed && strcmp(topic, s_park_topic) == 0) {
+        s_park_armed = false;
+        s_park_active = true;
+        while (!s_park_release) {
+            pthread_cond_wait(&s_park_cond, &s_park_lock);
+        }
+        s_park_active = false;
+    }
+    pthread_mutex_unlock(&s_park_lock);
+}
 
 /* A component under test may publish from a thread of its own, so the
  * publication log is guarded: the record is filled in before the count that
@@ -165,6 +225,16 @@ void mqtt_app_mock_reset(void)
     mock_will_set_count = 0;
     mock_will_clear_count = 0;
     s_will_failure_enabled = false;
+    pthread_mutex_lock(&s_publish_lock);
+    s_publish_budget = -1;
+    pthread_mutex_unlock(&s_publish_lock);
+    /* A park that is still armed or held would block the next test's
+     * publications, so it is disarmed and a parked one is released. */
+    pthread_mutex_lock(&s_park_lock);
+    s_park_armed = false;
+    s_park_release = true;
+    pthread_cond_broadcast(&s_park_cond);
+    pthread_mutex_unlock(&s_park_lock);
     memset(&mock_will, 0, sizeof(mock_will));
     memset(&mock_will_at_init, 0, sizeof(mock_will_at_init));
     memset(&mock_verified, 0, sizeof(mock_verified));
@@ -260,6 +330,13 @@ bool mqtt_app_publish(const char *topic, const char *message, int qos,
     }
     pthread_mutex_lock(&s_publish_lock);
 
+    if (s_publish_budget == 0) {
+        pthread_mutex_unlock(&s_publish_lock);
+        return false;
+    }
+    if (s_publish_budget > 0) {
+        s_publish_budget--;
+    }
     if (mock_publish_count >= MOCK_MAX_PUBLISHES) {
         pthread_mutex_unlock(&s_publish_lock);
         return false;
@@ -278,6 +355,10 @@ bool mqtt_app_publish(const char *topic, const char *message, int qos,
     mock_publish_count++;
 
     pthread_mutex_unlock(&s_publish_lock);
+
+    /* The park blocks after the record was published, so a test can hold the
+     * caller between its publication and the bookkeeping that follows. */
+    park_publish_if_armed(topic);
 
     if (s_auto_puback_enabled) {
         schedule_event(MOCK_EVENT_PUBACK, NULL, NULL, 0,
@@ -455,6 +536,13 @@ void mqtt_app_set_config_validation_callback(
 void mqtt_app_mock_set_will_failure(bool fail)
 {
     s_will_failure_enabled = fail;
+}
+
+void mqtt_app_mock_set_publish_budget(int budget)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    s_publish_budget = budget;
+    pthread_mutex_unlock(&s_publish_lock);
 }
 
 bool mqtt_app_set_will(const mqtt_will_t *will)

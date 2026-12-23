@@ -765,13 +765,15 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
  * application (hq_integration_set_child_online(), typically from the node
  * heartbeat on the field bus), never by the MQTT last will, which covers the
  * gateway only (so children stay "available" in Home Assistant if the gateway
- * dies; the application should mark them offline when it can). Announcement
- * runs from the application thread: discovery and availability are posted on
- * the next calls of this API when the transport queue is full, so a burst of
- * children completes over a few calls. Child calls and add/remove must come
- * from one application thread. In Home Assistant the child is its own device
- * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX children; each
- * costs one command subscription of the shared MQTT session.
+ * dies; the application should mark them offline when it can). The
+ * announcement documents are posted from the calling thread and from the
+ * reconnect callback of the transport; one that does not fit the bounded
+ * transport queue stays pending and is retried by a periodic OSAL timer (and
+ * the next API call) until it fits. Child calls and add/remove must come from
+ * one application thread. In Home Assistant the child is its own device
+ * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX
+ * children; every child shares the one wildcard command subscription of the
+ * session (see hq_integration_on_child_command()).
  *
  * @return #HQ_INTEGRATION_OK, #HQ_INTEGRATION_ERR_NOT_INITIALIZED,
  *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT (bad or duplicate id or
@@ -783,17 +785,27 @@ hq_integration_result_t
 hq_integration_add_child(const hq_integration_child_t *child);
 
 /**
- * @brief Remove a child: publishes `offline`, clears its discovery documents
- *        and drops its command subscription.
+ * @brief Remove a child: publishes `offline`, then clears its retained `meta`,
+ *        `availability` and `state` topics with empty retained payloads.
+ *
+ * The offline publication is the prerequisite of every clear: a clear that was
+ * accepted before the offline marker would leave a consumer that reconnects in
+ * between with the cleared topic and no `offline` that explains it, so the
+ * ordered cleanup stops at the first refused publication and a retry starts
+ * over with `offline`. The cleanup is retried autonomously (a periodic timer)
+ * and from the next reconnect or API call when the session is down or the
+ * transport queue is full; the child is logically removed at once, and the
+ * call reports `HQ_INTEGRATION_ERR_NOT_CONNECTED` or
+ * `HQ_INTEGRATION_ERR_TRANSPORT` while cleanup publications are still pending.
  */
 hq_integration_result_t hq_integration_remove_child(const char *device_id);
 
 /**
  * @brief Mark a child online or offline (availability message).
  *
- * Published when connected, and republished with the discovery after a
- * reconnect. The message is not retained (mqtt_app cannot retain), so after a
- * Home Assistant restart children stay unavailable until the next call or
+ * Published when connected, retained, and republished with the discovery
+ * after a reconnect: the broker last will covers the gateway only, so the
+ * availability of every child belongs to the re-announcement of each
  * reconnect.
  */
 hq_integration_result_t
@@ -826,7 +838,9 @@ hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
  *
  * Safe to call before init() and after deinit(); in both cases the snapshot
  * reports #HQ_INTEGRATION_CONNECTION_OFFLINE and initialized=false. The call
- * never blocks and never changes the integration state.
+ * never blocks and only reads a snapshot: it does not flush announcements that
+ * were left pending by a full transport queue - a periodic timer of the
+ * integration retries those without any API call.
  *
  * @param[out] out_status Non-NULL snapshot to fill.
  *
