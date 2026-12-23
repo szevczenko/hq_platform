@@ -484,6 +484,75 @@ static hq_entity_status_t init_device(hq_entity_t *dev,
 	return hq_entity_init(dev, &device_desc, storage, capacity);
 }
 
+typedef struct {
+	unsigned calls;
+	hq_entity_t *dev;
+	const hq_entity_desc_t *entity;
+	bool flag_during_call;
+} failsafe_recorder_t;
+
+static void record_failsafe(hq_entity_t *dev, const hq_entity_desc_t *entity,
+			    void *user)
+{
+	failsafe_recorder_t *recorder = (failsafe_recorder_t *)user;
+
+	recorder->calls++;
+	recorder->dev = dev;
+	recorder->entity = entity;
+	recorder->flag_during_call = hq_entity_is_failsafe(dev);
+}
+
+static void test_game_active_and_failsafe(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_STATE_COUNT];
+	failsafe_recorder_t lamp_recorder = { 0 };
+	failsafe_recorder_t meter_recorder = { 0 };
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_device(&dev, storage, TEST_STATE_COUNT));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_game_active(&dev, true));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_game_active(&dev, false));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_failsafe(&dev, "lamp", record_failsafe,
+						    &lamp_recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_failsafe(&dev, "meter", record_failsafe,
+						    &meter_recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_EQUAL_UINT(1u, lamp_recorder.calls);
+	TEST_ASSERT_EQUAL_UINT(1u, meter_recorder.calls);
+	TEST_ASSERT_EQUAL_PTR(&dev, lamp_recorder.dev);
+	TEST_ASSERT_EQUAL_PTR(&dev, meter_recorder.dev);
+	TEST_ASSERT_EQUAL_STRING("lamp", lamp_recorder.entity->id);
+	TEST_ASSERT_EQUAL_STRING("meter", meter_recorder.entity->id);
+	TEST_ASSERT_TRUE(lamp_recorder.flag_during_call);
+	TEST_ASSERT_TRUE(meter_recorder.flag_during_call);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+	TEST_ASSERT_EQUAL_UINT(1u, lamp_recorder.calls);
+	TEST_ASSERT_EQUAL_UINT(1u, meter_recorder.calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_clear_failsafe(&dev));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_EQUAL_UINT(1u, lamp_recorder.calls);
+	TEST_ASSERT_EQUAL_UINT(1u, meter_recorder.calls);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_EQUAL_UINT(2u, lamp_recorder.calls);
+	TEST_ASSERT_EQUAL_UINT(2u, meter_recorder.calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_clear_failsafe(&dev));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
+}
+
 static void test_defaults_and_caller_storage_layout(void)
 {
 	hq_entity_t dev;
@@ -1206,6 +1275,7 @@ void tearDown(void)
 int main(void)
 {
 	UNITY_BEGIN();
+	RUN_TEST(test_game_active_and_failsafe);
 	RUN_TEST(test_defaults_and_caller_storage_layout);
 	RUN_TEST(test_typed_setters_and_getters);
 	RUN_TEST(test_callback_only_for_real_changes);

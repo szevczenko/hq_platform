@@ -103,7 +103,8 @@ hq_entity_find_handler_slot(hq_entity_t *dev, const hq_entity_desc_t *entity)
 
 	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
 		if ((dev->handlers[index].fn != NULL ||
-		     dev->handlers[index].on_param_changed != NULL) &&
+		     dev->handlers[index].on_param_changed != NULL ||
+		     dev->handlers[index].on_failsafe != NULL) &&
 		    dev->handlers[index].entity == entity) {
 			return &dev->handlers[index];
 		}
@@ -756,7 +757,8 @@ hq_entity_status_t hq_entity_on_param_changed(
 		}
 		for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
 			if (dev->handlers[index].fn == NULL &&
-			    dev->handlers[index].on_param_changed == NULL) {
+			    dev->handlers[index].on_param_changed == NULL &&
+			    dev->handlers[index].on_failsafe == NULL) {
 				free_slot = &dev->handlers[index];
 				break;
 			}
@@ -769,10 +771,107 @@ hq_entity_status_t hq_entity_on_param_changed(
 	}
 	slot->on_param_changed = fn;
 	slot->on_param_changed_user = fn != NULL ? user : NULL;
-	if (slot->fn == NULL && slot->on_param_changed == NULL) {
+	if (slot->fn == NULL && slot->on_param_changed == NULL &&
+	    slot->on_failsafe == NULL) {
 		memset(slot, 0, sizeof(*slot));
 	}
 	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_on_failsafe(hq_entity_t *dev, const char *entity,
+					 hq_entity_failsafe_fn_t fn, void *user)
+{
+	const hq_entity_desc_t *desc;
+	hq_entity_handler_slot_t *slot;
+	hq_entity_handler_slot_t *free_slot = NULL;
+	hq_entity_status_t status;
+	size_t index;
+
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (entity == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = hq_entity_find_entity(dev, entity, &desc);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	slot = hq_entity_find_handler_slot(dev, desc);
+	if (slot == NULL) {
+		if (fn == NULL) {
+			return HQ_ENTITY_OK;
+		}
+		for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
+			if (dev->handlers[index].fn == NULL &&
+			    dev->handlers[index].on_param_changed == NULL &&
+			    dev->handlers[index].on_failsafe == NULL) {
+				free_slot = &dev->handlers[index];
+				break;
+			}
+		}
+		if (free_slot == NULL) {
+			return HQ_ENTITY_ERR_INSUFFICIENT_STORAGE;
+		}
+		slot = free_slot;
+		slot->entity = desc;
+	}
+	slot->on_failsafe = fn;
+	slot->on_failsafe_user = fn != NULL ? user : NULL;
+	if (slot->fn == NULL && slot->on_param_changed == NULL &&
+	    slot->on_failsafe == NULL) {
+		memset(slot, 0, sizeof(*slot));
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_set_game_active(hq_entity_t *dev, bool active)
+{
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	dev->game_active = active;
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_enter_failsafe(hq_entity_t *dev)
+{
+	size_t index;
+
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (dev->failsafe) {
+		return HQ_ENTITY_OK;
+	}
+	dev->failsafe = true;
+	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
+		hq_entity_handler_slot_t *slot = &dev->handlers[index];
+
+		if (slot->entity != NULL && slot->on_failsafe != NULL) {
+			slot->on_failsafe(dev, slot->entity, slot->on_failsafe_user);
+		}
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_clear_failsafe(hq_entity_t *dev)
+{
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	dev->failsafe = false;
+	return HQ_ENTITY_OK;
+}
+
+bool hq_entity_is_game_active(const hq_entity_t *dev)
+{
+	return dev != NULL && dev->initialized && dev->game_active;
+}
+
+bool hq_entity_is_failsafe(const hq_entity_t *dev)
+{
+	return dev != NULL && dev->initialized && dev->failsafe;
 }
 
 hq_entity_status_t hq_entity_on_state_change(hq_entity_t *dev,
@@ -853,7 +952,8 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 	if (slot != NULL) {
 		slot->fn = fn;
 		slot->user = fn != NULL ? user : NULL;
-		if (slot->fn == NULL && slot->on_param_changed == NULL) {
+		if (slot->fn == NULL && slot->on_param_changed == NULL &&
+		    slot->on_failsafe == NULL) {
 			memset(slot, 0, sizeof(*slot));
 		}
 		return HQ_ENTITY_OK;
@@ -863,7 +963,8 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 	}
 	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
 		if (dev->handlers[index].fn == NULL &&
-		    dev->handlers[index].on_param_changed == NULL) {
+		    dev->handlers[index].on_param_changed == NULL &&
+		    dev->handlers[index].on_failsafe == NULL) {
 			free_slot = &dev->handlers[index];
 			break;
 		}

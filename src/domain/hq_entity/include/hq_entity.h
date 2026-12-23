@@ -140,6 +140,10 @@ typedef void (*hq_entity_param_change_fn_t)(
 	const hq_entity_field_desc_t *param,
 	const hq_entity_value_t *value, void *user);
 
+/** Fail-safe hook belonging to an entity handler slot. */
+typedef void (*hq_entity_failsafe_fn_t)(hq_entity_t *dev,
+					const hq_entity_desc_t *entity, void *user);
+
 /**
  * Injected persistent parameter storage.  Keys are <entity>.<param> for an
  * entity parameter and <param> for a device parameter.  load returns
@@ -166,6 +170,8 @@ typedef struct hq_entity_handler_slot {
 	void *user;
 	hq_entity_param_change_fn_t on_param_changed;
 	void *on_param_changed_user;
+	hq_entity_failsafe_fn_t on_failsafe;
+	void *on_failsafe_user;
 } hq_entity_handler_slot_t;
 
 /**
@@ -187,6 +193,8 @@ struct hq_entity {
 	hq_entity_event_fn_t on_event;
 	void *on_event_user;
 	hq_entity_handler_slot_t handlers[HQ_ENTITY_MAX_HANDLERS];
+	bool game_active;
+	bool failsafe;
 	bool initialized;
 };
 
@@ -246,6 +254,27 @@ hq_entity_status_t hq_entity_param_get(const hq_entity_t *dev,
 hq_entity_status_t hq_entity_on_param_changed(
 	hq_entity_t *dev, const char *entity, hq_entity_param_change_fn_t fn,
 	void *user);
+
+/** Register or clear the fail-safe hook for one entity. */
+hq_entity_status_t hq_entity_on_failsafe(hq_entity_t *dev, const char *entity,
+					 hq_entity_failsafe_fn_t fn, void *user);
+
+/** Set whether the application considers the game active. */
+hq_entity_status_t hq_entity_set_game_active(hq_entity_t *dev, bool active);
+
+/**
+ * Latch the device fail-safe flag and call every registered entity fail-safe
+ * hook once.  Repeated calls while latched have no effect.  The application
+ * decides when to call this, for example from its liveness timeout callback.
+ */
+hq_entity_status_t hq_entity_enter_failsafe(hq_entity_t *dev);
+
+/** Clear the device fail-safe flag without invoking entity hooks. */
+hq_entity_status_t hq_entity_clear_failsafe(hq_entity_t *dev);
+
+/** Return the current device game-active and fail-safe flags. */
+bool hq_entity_is_game_active(const hq_entity_t *dev);
+bool hq_entity_is_failsafe(const hq_entity_t *dev);
 
 /** Register fn and user, or clear the callback when fn is NULL. */
 hq_entity_status_t hq_entity_on_state_change(hq_entity_t *dev,
