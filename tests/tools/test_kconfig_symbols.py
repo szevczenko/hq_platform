@@ -121,6 +121,35 @@ def test_entity_blocks_component_is_documented_and_requires_entity_and_io(config
     )
 
 
+def test_entity_mqtt_component_is_documented_and_requires_entity_and_integration(config):
+    """The MQTT entity adapter is opt-in and requires its runtime and transport API."""
+
+    symbol = config.syms["HQ_ENTITY_MQTT"]
+    assert is_prompted(symbol), "HQ_ENTITY_MQTT"
+    assert is_documented(symbol), "HQ_ENTITY_MQTT"
+    assert symbol.str_value == "n"
+    assert {"HQ_ENTITY", "HQ_INTEGRATION_API"} <= expression_names(
+        symbol.direct_dep
+    )
+
+
+def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
+    """The adapter timeout is configurable only when the adapter is enabled."""
+
+    tree = loaded(
+        tmp_path,
+        "CONFIG_HQ_ENTITY=y\nCONFIG_HQ_ENTITY_MQTT=y\n"
+        "CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS=2500\n",
+    )
+    symbol = tree.syms["HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"]
+    assert is_prompted(symbol), "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"
+    assert is_documented(symbol), "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"
+    assert symbol.str_value == "2500"
+    assert "HQ_ENTITY_MQTT" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("0", "60000")
+
+
 def test_output_component_is_documented_and_requires_hal(config, tmp_path):
     """The output service follows the HAL like the existing input service."""
 
@@ -557,6 +586,7 @@ def test_negative_defconfigs_exist():
     names = {defconfig.name for defconfig in NEGATIVE_DEFCONFIGS}
 
     assert {"two_integrations.defconfig", "two_integrations_non_thingsboard.defconfig"} <= names
+    assert "entity_mqtt_without_entity.defconfig" in names
     # The symbols added for the network model and the lifecycle gates are
     # covered by their own negative cases.
     assert {"network_without_wifi.defconfig", "gate_tls_without_mqtt.defconfig"} <= names

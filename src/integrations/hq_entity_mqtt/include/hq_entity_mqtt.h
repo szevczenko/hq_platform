@@ -1,0 +1,59 @@
+#ifndef HQ_ENTITY_MQTT_H
+#define HQ_ENTITY_MQTT_H
+
+#include <stdint.h>
+
+#include "hq_entity.h"
+#include "hq_integration.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE 8u
+#define HQ_ENTITY_MQTT_COMMAND_PAYLOAD_MAX_BYTES 1536u
+#define HQ_ENTITY_MQTT_EVENT_QUEUE_SIZE 8u
+#define HQ_ENTITY_MQTT_EVENT_DATA_MAX_BYTES 512u
+#define HQ_ENTITY_MQTT_HEARTBEAT_QUEUE_SIZE 2u
+
+/**
+ * Start the process-wide MQTT adapter for one initialized entity device.
+ *
+ * The selected integration must already be initialized. This registers the
+ * command and controller-heartbeat callbacks and the entity event callback.
+ * Only one device can be attached at a time. If either integration
+ * registration fails, all registrations made by this call are rolled back.
+ */
+hq_integration_result_t hq_entity_mqtt_start(hq_entity_t *dev);
+
+/**
+ * Run one adapter iteration in the entity device's stepping task.
+ *
+ * Heartbeats are applied first, then queued commands are decoded and
+ * dispatched, their results published, queued events forwarded, and the whole
+ * state document published if it differs from the last successful publication.
+ * The state object has one member per entity, a boolean "failsafe" member and
+ * an optional "params" object keyed by <entity>.<parameter> (or by the plain
+ * identifier for device parameters).
+ *
+ * A new heartbeat sequence marks the game active and refreshes the timeout.
+ * While active, CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS expires into the
+ * entity fail-safe state; zero disables that timeout. now_ms is the monotonic
+ * millisecond clock used for this timeout and is wrap-safe.
+ *
+ * The first error is returned after all pending work has been attempted.
+ * Accepted command callbacks only enqueue work. A command that cannot fit the
+ * bounded queue or its public payload bound is rejected as backpressure;
+ * every accepted command is dispatched and answered here, never in its
+ * transport callback.
+ */
+hq_integration_result_t hq_entity_mqtt_step(hq_entity_t *dev, uint32_t now_ms);
+
+/** Unregister all callbacks and release the process-wide adapter. */
+void hq_entity_mqtt_stop(hq_entity_t *dev);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HQ_ENTITY_MQTT_H */

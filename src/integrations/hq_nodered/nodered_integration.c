@@ -527,7 +527,9 @@ typedef enum nodered_command_outcome {
 	/** The answer of the handler is not a JSON document. */
 	NODERED_COMMAND_OUTCOME_ERROR,
 	/** The command arrived after its `expires_at`. */
-	NODERED_COMMAND_OUTCOME_EXPIRED
+	NODERED_COMMAND_OUTCOME_EXPIRED,
+	/** No memory was available to keep a deferred command context. */
+	NODERED_COMMAND_OUTCOME_NO_RESOURCE
 } nodered_command_outcome_t;
 
 typedef struct nodered_command_record {
@@ -566,6 +568,90 @@ static void command_window_forget(size_t index)
 
 	free(record->long_command_id);
 	memset(record, 0, sizeof(*record));
+}
+
+/** A command whose handler returned DEFERRED, including its result envelope. */
+typedef struct nodered_pending_command {
+	struct nodered_pending_command *next;
+	const char *device_id;
+	const char *name;
+	const char *corr_id;
+	const char *command_id;
+	char storage[];
+} nodered_pending_command_t;
+
+/* The pump lock owns this list. A token is the address of its list entry. */
+static nodered_pending_command_t *s_pending_commands;
+
+static nodered_pending_command_t *pending_command_new(const char *device_id,
+						      const char *name,
+						      const char *corr_id,
+						      const char *command_id)
+{
+	const char *values[] = { device_id, name, corr_id, command_id };
+	nodered_pending_command_t *pending;
+	char *output;
+	size_t size = sizeof(*pending);
+	size_t index;
+
+	if (device_id == NULL || name == NULL || corr_id == NULL ||
+	    command_id == NULL) {
+		return NULL;
+	}
+	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+		size_t length = strlen(values[index]) + 1u;
+
+		if (length > SIZE_MAX - size) {
+			return NULL;
+		}
+		size += length;
+	}
+	pending = malloc(size);
+	if (pending == NULL) {
+		return NULL;
+	}
+	pending->next = NULL;
+	output = pending->storage;
+	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+		size_t length = strlen(values[index]) + 1u;
+		const char **destination =
+			index == 0u ? &pending->device_id :
+			index == 1u ? &pending->name :
+			index == 2u ? &pending->corr_id : &pending->command_id;
+
+		memcpy(output, values[index], length);
+		*destination = output;
+		output += length;
+	}
+	return pending;
+}
+
+static nodered_pending_command_t *
+pending_command_find_id(const char *device_id, const char *command_id)
+{
+	nodered_pending_command_t *pending = s_pending_commands;
+
+	while (pending != NULL) {
+		if (strcmp(pending->device_id, device_id) == 0 &&
+		    strcmp(pending->command_id, command_id) == 0) {
+			return pending;
+		}
+		pending = pending->next;
+	}
+	return NULL;
+}
+
+static void discard_pending_commands(void)
+{
+	nodered_pending_command_t *pending = s_pending_commands;
+
+	while (pending != NULL) {
+		nodered_pending_command_t *next = pending->next;
+
+		free(pending);
+		pending = next;
+	}
+	s_pending_commands = NULL;
 }
 
 /**
@@ -674,6 +760,7 @@ static bool is_blank(const char *value)
 
 static void reset_state(void)
 {
+	discard_pending_commands();
 	/* The pending event documents of the children are allocated: the session
 	 * ends with them. */
 	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
@@ -2682,6 +2769,7 @@ static void publish_command_result(const char *device_id, const char *name,
 	result = cJSON_CreateObject();
 	if (result == NULL) {
 		cJSON_Delete(response);
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
 		return;
 	}
 
@@ -2749,6 +2837,11 @@ static void outcome_result(nodered_command_outcome_t outcome, bool *ok_out,
 		*ok_out = false;
 		*code_out = "expired";
 		*error_out = "expired";
+		break;
+	case NODERED_COMMAND_OUTCOME_NO_RESOURCE:
+		*ok_out = false;
+		*code_out = "error";
+		*error_out = "command context unavailable";
 		break;
 	case NODERED_COMMAND_OUTCOME_SILENT:
 	default:
@@ -2927,6 +3020,7 @@ static void handle_command_message(const char *device_id, const char *name,
 	const char *response_text = NULL;
 	const char *error;
 	const nodered_command_record_t *record;
+	nodered_pending_command_t *pending;
 	cJSON *root = NULL;
 	char *params_printed = NULL;
 	size_t name_length;
@@ -2994,6 +3088,12 @@ static void handle_command_message(const char *device_id, const char *name,
 		cJSON_Delete(root);
 		return;
 	}
+	/* A redelivery of a command still being executed is not delivered again.
+	 * Its original deferred result answers the command when execution ends. */
+	if (pending_command_find_id(device_id, command_id) != NULL) {
+		cJSON_Delete(root);
+		return;
+	}
 
 	if (command_is_expired(expires_at)) {
 		osal_log_warning("[nodered] command %s arrived after its "
@@ -3028,10 +3128,13 @@ static void handle_command_message(const char *device_id, const char *name,
 		return;
 	}
 
+	pending = pending_command_new(device_id, name, s_command_corr_id,
+				      command_id);
 	memset(&command, 0, sizeof(command));
 	command.name = name;
 	command.payload_json = params_json;
 	command.request_id = 0;
+	command.defer_token = pending;
 	memset(response, 0, sizeof(response));
 
 	state_lock();
@@ -3047,18 +3150,26 @@ static void handle_command_message(const char *device_id, const char *name,
 			s_integration.command_user_data);
 	}
 
-	outcome = NODERED_COMMAND_OUTCOME_SILENT;
-	if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
-	    result == HQ_INTEGRATION_COMMAND_REJECTED) {
-		outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
-				  NODERED_COMMAND_OUTCOME_OK :
-				  NODERED_COMMAND_OUTCOME_REJECTED;
-		response_text = response;
-	}
+	if (result == HQ_INTEGRATION_COMMAND_DEFERRED && pending != NULL) {
+		pending->next = s_pending_commands;
+		s_pending_commands = pending;
+	} else {
+		outcome = result == HQ_INTEGRATION_COMMAND_DEFERRED ?
+				  NODERED_COMMAND_OUTCOME_NO_RESOURCE :
+				  NODERED_COMMAND_OUTCOME_SILENT;
+		if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
+		    result == HQ_INTEGRATION_COMMAND_REJECTED) {
+			outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
+					  NODERED_COMMAND_OUTCOME_OK :
+					  NODERED_COMMAND_OUTCOME_REJECTED;
+			response_text = response;
+		}
 
-	outcome = publish_command_outcome(device_id, name, s_command_corr_id,
-					  outcome, response_text);
-	command_window_store(device_id, command_id, outcome, response_text);
+		outcome = publish_command_outcome(device_id, name, s_command_corr_id,
+						  outcome, response_text);
+		command_window_store(device_id, command_id, outcome, response_text);
+		free(pending);
+	}
 
 	cJSON_free(params_printed);
 	cJSON_Delete(root);
@@ -3759,6 +3870,59 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t hq_integration_publish_deferred_result(
+	void *defer_token, hq_integration_command_result_t result,
+	const char *response_json)
+{
+	nodered_pending_command_t *pending;
+	nodered_pending_command_t *previous = NULL;
+	nodered_command_outcome_t outcome;
+	hq_integration_result_t status;
+
+	if (defer_token == NULL ||
+	    (result != HQ_INTEGRATION_COMMAND_ACCEPTED &&
+	     result != HQ_INTEGRATION_COMMAND_REJECTED) ||
+	    (response_json != NULL &&
+	     strlen(response_json) >= HQ_INTEGRATION_RESPONSE_MAX_BYTES)) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+
+	pump_lock();
+	if (!s_integration.initialized) {
+		pump_unlock();
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	pending = s_pending_commands;
+	while (pending != NULL && pending != defer_token) {
+		previous = pending;
+		pending = pending->next;
+	}
+	if (pending == NULL) {
+		pump_unlock();
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	if (previous == NULL) {
+		s_pending_commands = pending->next;
+	} else {
+		previous->next = pending->next;
+	}
+
+	outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
+			  NODERED_COMMAND_OUTCOME_OK :
+			  NODERED_COMMAND_OUTCOME_REJECTED;
+	set_last_error(0);
+	outcome = publish_command_outcome(pending->device_id, pending->name,
+					  pending->corr_id, outcome, response_json);
+	command_window_store(pending->device_id, pending->command_id, outcome,
+			     response_json);
+	free(pending);
+	state_lock();
+	status = (hq_integration_result_t)s_integration.last_error;
+	state_unlock();
+	pump_unlock();
+	return status;
 }
 
 hq_integration_result_t hq_integration_publish_event(const char *entity,

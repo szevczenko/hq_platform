@@ -30,6 +30,8 @@
  *   - hq_integration_publish_event(): publish a discrete event of an entity.
  *   - hq_integration_on_command(): register the callback that receives
  *                                 commands from the integration.
+ *   - hq_integration_publish_deferred_result(): answer a DEFERRED command
+ *                                 later from the application stepping context.
  *   - hq_integration_on_controller_heartbeat(): register the callback that
  *                                 receives the game-controller heartbeat.
  *   - hq_integration_status():    query connection/readiness and counters.
@@ -464,6 +466,16 @@ typedef struct hq_integration_command {
 	 * the adapter echoes in the RPC response topic.
 	 */
 	uint32_t request_id;
+
+	/**
+	 * Opaque token for a result published after this callback returns. It is
+	 * NULL when the integration does not support deferred results. A callback
+	 * returning #HQ_INTEGRATION_COMMAND_DEFERRED must copy this token; the
+	 * integration keeps it valid until hq_integration_publish_deferred_result()
+	 * consumes it or the integration is deinitialized. The other command
+	 * members retain their callback-only lifetime.
+	 */
+	void *defer_token;
 } hq_integration_command_t;
 
 /**
@@ -475,7 +487,9 @@ typedef enum hq_integration_command_result {
 	/** The command was executed; the response buffer is the result. */
 	HQ_INTEGRATION_COMMAND_ACCEPTED,
 	/** The command was rejected; the response buffer carries the reason. */
-	HQ_INTEGRATION_COMMAND_REJECTED
+	HQ_INTEGRATION_COMMAND_REJECTED,
+	/** Execution is pending; publish the result later with its defer_token. */
+	HQ_INTEGRATION_COMMAND_DEFERRED
 } hq_integration_command_result_t;
 
 /**
@@ -487,7 +501,10 @@ typedef enum hq_integration_command_result {
  * When the callback returns #HQ_INTEGRATION_COMMAND_ACCEPTED or
  * #HQ_INTEGRATION_COMMAND_REJECTED, a non-empty response buffer is published
  * as the JSON result of the command; an empty buffer selects the integration
- * default ("{}" for accepted, an error object for rejected).
+ * default ("{}" for accepted, an error object for rejected). Returning
+ * #HQ_INTEGRATION_COMMAND_DEFERRED publishes nothing and ignores the response
+ * buffer; the application later calls
+ * hq_integration_publish_deferred_result() from its stepping context.
  *
  * @param[in]  command       The command being delivered (valid only now).
  * @param[out] response_json Buffer for the JSON response (may stay empty).
@@ -700,6 +717,27 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json);
  */
 hq_integration_result_t
 hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
+
+/**
+ * @brief Publish the result of a command whose callback returned DEFERRED.
+ *
+ * Called from the application stepping context, never from the command
+ * callback. @p defer_token is the opaque value copied from
+ * hq_integration_command_t::defer_token and is consumed by this call.
+ * @p result must be ACCEPTED or REJECTED. @p response_json has the same JSON
+ * and #HQ_INTEGRATION_RESPONSE_MAX_BYTES bounds as the synchronous response
+ * buffer; NULL or "" selects the integration default.
+ *
+ * @return #HQ_INTEGRATION_OK when the result was accepted for publication,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init or after deinit,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for an unknown/consumed token,
+ *         an invalid result or an overlong response,
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the integration has no deferred
+ *         result channel, or a transport error when publication failed.
+ */
+hq_integration_result_t hq_integration_publish_deferred_result(
+	void *defer_token, hq_integration_command_result_t result,
+	const char *response_json);
 
 /**
  * @brief Publish a discrete event of one entity.

@@ -50,6 +50,10 @@ CONFIG_HQ_INTEGRATION_NODERED=y
 # CONFIG_HQ_INTEGRATION_HOMEASSISTANT is not set
 CONFIG_HQ_NODERED=y
 
+# --- typed entity adapter ---------------------------------------------------
+CONFIG_HQ_ENTITY=y
+CONFIG_HQ_ENTITY_MQTT=y
+
 # --- application lifecycle gates -------------------------------------------
 CONFIG_HQ_APP_GATE_NETWORK=y
 # CONFIG_HQ_APP_GATE_PROVISIONING is not set

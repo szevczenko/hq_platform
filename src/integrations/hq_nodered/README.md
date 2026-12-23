@@ -148,6 +148,16 @@ takes precedence, as does a string `error`. A non-empty handler response that
 is not valid JSON is never silently dropped: it is answered with `ok: false`,
 `code: "error"` and `error: "invalid handler response"`.
 
+A handler that cannot finish in its transport callback returns `DEFERRED`.
+That answer publishes nothing and ignores the synchronous response buffer. The
+handler copies `hq_integration_command_t::defer_token` and later calls
+`hq_integration_publish_deferred_result()` from its stepping context with an
+`ACCEPTED` or `REJECTED` outcome and the same bounded JSON response. The bridge
+keeps the device id, command name, `command_id` and complete `corr_id` until
+then. A redelivery of a pending `command_id` is not delivered again; once the
+deferred result is published it enters the idempotency window like a
+synchronous result. Deinitialization discards pending tokens.
+
 ### Idempotency window and expiry
 
 QoS 1 delivers a command twice, so the bridge keeps the last

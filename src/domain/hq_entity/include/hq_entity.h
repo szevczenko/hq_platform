@@ -348,6 +348,15 @@ hq_entity_status_t hq_entity_get_int(const hq_entity_t *dev, const char *entity,
 hq_entity_status_t hq_entity_get_string(const hq_entity_t *dev, const char *entity,
 					const char *field, const char **value);
 
+/**
+ * Get any typed state field, including FLOAT and ENUM values for which no
+ * typed getter exists. The returned value and any string it points at remain
+ * owned by the runtime. On error, the output is not modified.
+ */
+hq_entity_status_t hq_entity_get_state(const hq_entity_t *dev,
+				       const char *entity, const char *field,
+				       hq_entity_value_t *value);
+
 #ifdef __cplusplus
 }
 #endif

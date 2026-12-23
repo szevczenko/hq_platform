@@ -1046,6 +1046,7 @@ static void ha_integration_on_message(const char *topic, const char *message,
 	command.name = command_name;
 	command.payload_json = command_payload;
 	command.request_id = 0;
+	command.defer_token = NULL;
 
 	s_integration.received_commands++;
 	if (child != NULL) {
@@ -1059,7 +1060,8 @@ static void ha_integration_on_message(const char *topic, const char *message,
 	}
 	cJSON_free(owned);
 
-	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED) {
+	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED ||
+	    result == HQ_INTEGRATION_COMMAND_DEFERRED) {
 		return;
 	}
 
@@ -1432,6 +1434,16 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 
 	s_integration.last_error = 0;
 	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t hq_integration_publish_deferred_result(
+	void *defer_token, hq_integration_command_result_t result,
+	const char *response_json)
+{
+	(void)defer_token;
+	(void)result;
+	(void)response_json;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
 }
 
 /* ------------------------------------------------------------------------- */

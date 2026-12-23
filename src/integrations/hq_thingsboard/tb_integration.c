@@ -146,13 +146,15 @@ static void tb_integration_rpc_callback(const char *method,
 	command.name = method != NULL ? method : "";
 	command.payload_json = params_json != NULL ? params_json : "{}";
 	command.request_id = request_id;
+	command.defer_token = NULL;
 
 	s_integration.received_commands++;
 	result = s_integration.command_handler(&command, response,
 					       sizeof(response),
 					       s_integration.command_user_data);
 
-	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED) {
+	if (result == HQ_INTEGRATION_COMMAND_UNHANDLED ||
+	    result == HQ_INTEGRATION_COMMAND_DEFERRED) {
 		return;
 	}
 
@@ -343,6 +345,16 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 
 	s_integration.last_error = 0;
 	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t hq_integration_publish_deferred_result(
+	void *defer_token, hq_integration_command_result_t result,
+	const char *response_json)
+{
+	(void)defer_token;
+	(void)result;
+	(void)response_json;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
 }
 
 hq_integration_result_t

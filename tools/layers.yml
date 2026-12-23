@@ -66,5 +66,6 @@ components:
   hq_thingsboard: integrations
   hq_homeassistant: integrations
   hq_nodered: integrations
+  hq_entity_mqtt: integrations
   # tools
   hq_cmd: tools

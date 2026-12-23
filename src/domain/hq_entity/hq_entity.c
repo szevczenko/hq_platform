@@ -1171,6 +1171,23 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 	return HQ_ENTITY_OK;
 }
 
+hq_entity_status_t hq_entity_get_state(const hq_entity_t *dev,
+				       const char *entity, const char *field,
+				       hq_entity_value_t *value)
+{
+	hq_entity_field_ref_t ref;
+	hq_entity_status_t status;
+
+	if (value == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = hq_entity_find_field(dev, entity, field, &ref);
+	if (status == HQ_ENTITY_OK) {
+		*value = dev->storage[ref.index];
+	}
+	return status;
+}
+
 hq_entity_status_t hq_entity_set_bool(hq_entity_t *dev, const char *entity,
 				      const char *field, bool value)
 {

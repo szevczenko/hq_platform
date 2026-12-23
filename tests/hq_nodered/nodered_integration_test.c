@@ -1016,6 +1016,7 @@ typedef struct {
 	char payload[256];
 	hq_integration_command_result_t result;
 	const char *response;
+	void *defer_token;
 } command_recorder_t;
 
 static command_recorder_t s_command;
@@ -1031,6 +1032,7 @@ record_command(const hq_integration_command_t *command, char *response_json,
 		       command->name);
 	(void)snprintf(recorder->payload, sizeof(recorder->payload), "%s",
 		       command->payload_json);
+	recorder->defer_token = command->defer_token;
 
 	if (recorder->result != HQ_INTEGRATION_COMMAND_UNHANDLED &&
 	    recorder->response != NULL) {
@@ -1182,6 +1184,63 @@ static void test_command_is_delivered_and_answered(void)
 	cJSON_Delete(document);
 
 	TEST_ASSERT_EQUAL_INT(1, status_snapshot().received_commands);
+}
+
+static void test_deferred_command_result_preserves_correlation_and_idempotency(void)
+{
+	void *token;
+	int base;
+	cJSON *document;
+	cJSON *response;
+
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_DEFERRED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command, &s_command));
+	base = mock_publish_count;
+	deliver_command("out1.set",
+			command_envelope("cmd-deferred", "corr-deferred", "{}"));
+	TEST_ASSERT_EQUAL_UINT(1u, s_command.calls);
+	TEST_ASSERT_NOT_NULL(s_command.defer_token);
+	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+	token = s_command.defer_token;
+
+	/* A QoS redelivery cannot execute the command a second time while its
+	 * first delivery is still pending. */
+	deliver_command("out1.set",
+			command_envelope("cmd-deferred", "corr-pending-duplicate", "{}"));
+	TEST_ASSERT_EQUAL_UINT(1u, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_deferred_result(
+			token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+			"{\"code\":\"ok\",\"value\":42}"));
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-deferred", true, "ok");
+	document = cJSON_Parse(mock_publishes[base].message);
+	TEST_ASSERT_NOT_NULL(document);
+	response = cJSON_GetObjectItemCaseSensitive(document, "response");
+	TEST_ASSERT_TRUE(cJSON_IsObject(response));
+	TEST_ASSERT_EQUAL_INT(
+		42, cJSON_GetObjectItemCaseSensitive(response, "value")->valueint);
+	cJSON_Delete(document);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_deferred_result(
+			token, HQ_INTEGRATION_COMMAND_ACCEPTED, "{}"));
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+
+	/* Once complete, the normal idempotency window answers a redelivery with
+	 * the stored response and the new delivery's correlation id. */
+	deliver_command("out1.set",
+			command_envelope("cmd-deferred", "corr-complete-duplicate", "{}"));
+	TEST_ASSERT_EQUAL_UINT(1u, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	assert_command_result(&mock_publishes[base + 1], "corr-complete-duplicate",
+			      true, "ok");
 }
 
 static void test_command_without_params_delivers_an_empty_object(void)
@@ -4969,6 +5028,7 @@ int main(int argc, char **argv)
 	RUN_TEST(
 		test_on_command_subscribes_persistently_to_the_command_filter);
 	RUN_TEST(test_command_is_delivered_and_answered);
+	RUN_TEST(test_deferred_command_result_preserves_correlation_and_idempotency);
 	RUN_TEST(test_command_without_params_delivers_an_empty_object);
 	RUN_TEST(test_rejected_command_carries_the_reason_and_response);
 	RUN_TEST(test_unhandled_command_gets_no_result);

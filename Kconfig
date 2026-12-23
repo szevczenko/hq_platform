@@ -172,6 +172,7 @@ source "src/integrations/hq_integration/Kconfig"
 source "src/integrations/hq_thingsboard/Kconfig"
 source "src/integrations/hq_homeassistant/Kconfig"
 source "src/integrations/hq_nodered/Kconfig"
+source "src/integrations/hq_entity_mqtt/Kconfig"
 source "src/tools/hq_cmd/Kconfig"
 source "src/connectivity/hq_wifi_provisioning/Kconfig"
 
