@@ -446,6 +446,8 @@ Every payload is JSON and carries:
 | `v` | Schema version of the payload; `1` in this contract |
 | `ts` | Milliseconds since the Unix epoch (`meta` has none: it never changes at run time) |
 | `seq`, `event_id` | Event payloads: monotonic sequence number and event identity for de-duplication |
+| `uptime_ms`, `reconnects` | Health payloads: uptime of the device and sessions re-established since it started |
+| `free_heap_bytes` | Health payloads: free heap, absent when the platform reports no heap statistic |
 | `command_id`, `corr_id`, `expires_at` | Command payloads: idempotency key, correlation identifier, expiry |
 | `corr_id`, `ok`, `code`, `error` | Command results: the correlation identifier of the request and the outcome |
 | `response` | Command results: the response document of the command handler |
@@ -565,6 +567,31 @@ twice; `seq` and `event_id` are what makes it de-duplicable:
   device (in `hq_nodered` the uptime in milliseconds at
   `hq_integration_init()`, in eight hex digits), so the first event after a
   restart is not de-duplicated as the last event of the previous boot.
+
+#### 4.3.6 `health`: periodic liveness and diagnostics
+
+`health` is published at QoS 0 and never retained; it is diagnostics, not part
+of the availability contract:
+
+```json
+{
+  "v": 1,
+  "ts": 1766000000000,
+  "uptime_ms": 95000,
+  "reconnects": 2,
+  "free_heap_bytes": 184320
+}
+```
+
+* `ts` is the device clock at the snapshot (the wall clock once the controller
+  heartbeat has been seen, the uptime before it);
+* `uptime_ms` is the monotonic uptime of the device at the same snapshot;
+* `reconnects` counts the times the device re-established its broker session
+  since it started;
+* `free_heap_bytes` is present only on a platform that reports a free heap
+  (`osal_task_get_free_heap_bytes()`); the host build has none and leaves the
+  member out;
+* `fw_version` and `rssi_dbm` are optional and not sent by `hq_nodered` today.
 
 ### 4.4 Validation rules
 

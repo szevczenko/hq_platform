@@ -93,6 +93,11 @@ static size_t s_service_steps;
  * section lock while holding the mock lock. */
 static pthread_mutex_t s_mock_state_lock;
 static pthread_mutex_t s_critical_lock;
+/** Serializes the timer service task's execution: a task that gives the
+ * service task the CPU (taskYIELD()/vTaskDelay()) and a test driving it with
+ * freertos_mock_service_step() must not execute a queued command concurrently,
+ * or the test could observe a command popped but not run yet. */
+static pthread_mutex_t s_service_lock;
 static pthread_once_t s_locks_once = PTHREAD_ONCE_INIT;
 
 static void mock_locks_init(void)
@@ -103,7 +108,19 @@ static void mock_locks_init(void)
 	(void)pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
 	(void)pthread_mutex_init(&s_mock_state_lock, &attr);
 	(void)pthread_mutex_init(&s_critical_lock, &attr);
+	(void)pthread_mutex_init(&s_service_lock, &attr);
 	(void)pthread_mutexattr_destroy(&attr);
+}
+
+static void service_lock(void)
+{
+	(void)pthread_once(&s_locks_once, mock_locks_init);
+	(void)pthread_mutex_lock(&s_service_lock);
+}
+
+static void service_unlock(void)
+{
+	(void)pthread_mutex_unlock(&s_service_lock);
 }
 
 static void mock_lock(void)
@@ -176,6 +193,7 @@ static void graveyard_remove(TimerHandle_t timer)
  * metadata pool lock), so the mock lock must never be held while one runs. */
 static void run_pended(void)
 {
+	service_lock();
 	for (;;) {
 		struct mock_pended *pended;
 
@@ -183,7 +201,7 @@ static void run_pended(void)
 		pended = s_pended_head;
 		if (pended == NULL) {
 			mock_unlock();
-			return;
+			break;
 		}
 		s_pended_head = pended->next;
 		if (s_pended_head == NULL) {
@@ -195,6 +213,7 @@ static void run_pended(void)
 		pended->function(pended->param1, pended->param2);
 		free(pended);
 	}
+	service_unlock();
 }
 
 /** The timer service task processes a queued delete command: the timer stops
@@ -518,8 +537,10 @@ BaseType_t xTimerPendFunctionCall(PendedFunction_t function, void *param1,
 	if (s_current_task == NULL && !s_pended_held) {
 		s_pend_calls++;
 		mock_unlock();
+		service_lock();
 		run_pended();
 		function(param1, param2);
+		service_unlock();
 		return pdPASS;
 	}
 
@@ -728,10 +749,12 @@ void freertos_mock_service_step(void)
 	struct mock_pended *pended;
 	TaskHandle_t previous;
 
+	service_lock();
 	mock_lock();
 	pended = s_pended_head;
 	if (pended == NULL) {
 		mock_unlock();
+		service_unlock();
 		return;
 	}
 	s_pended_head = pended->next;
@@ -752,6 +775,7 @@ void freertos_mock_service_step(void)
 	s_current_task = previous;
 	s_service_steps++;
 	mock_unlock();
+	service_unlock();
 }
 
 void freertos_mock_set_scheduler_running(bool running)

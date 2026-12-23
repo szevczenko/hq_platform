@@ -10,7 +10,7 @@ this one — never two and never none by accident.
 | File | Purpose |
 | --- | --- |
 | `nodered_integration.c` | `hq_integration.h` implementation |
-| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice) and `HQ_NODERED_COMMAND_WINDOW` |
+| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice), `HQ_NODERED_COMMAND_WINDOW` and `HQ_NODERED_HEALTH_PERIOD_S` |
 
 The component exports no header of its own: the contract is `hq_integration.h`,
 the topic layout is the platform MQTT contract
@@ -21,15 +21,16 @@ the topic layout is the platform MQTT contract
 
 The component implements the session half of the contract — the broker session,
 the availability last will, the retained `meta`, `availability` and `state`
-documents, commands and their results, the controller heartbeat, events and
-the readiness reported by `hq_integration_status()`. The calls of the work
-packages that follow answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
+documents, commands and their results, the controller heartbeat, events, the
+periodic health document, and the readiness reported by
+`hq_integration_status()`. The calls of the work packages that follow answer
+`HQ_INTEGRATION_ERR_UNSUPPORTED` until those land:
 
 | Operation (`hq_integration.h`) | Result |
 | --- | --- |
-| `hq_integration_init()` | validates the configuration, registers the availability will, connects |
+| `hq_integration_init()` | validates the configuration, registers the availability will, connects, arms the health timer |
 | `hq_integration_publish_state()` | `state_payload` envelope on the state topic, retained |
-| `hq_integration_deinit()` | publishes `offline` (retained), drops the command subscription and sends the MQTT DISCONNECT |
+| `hq_integration_deinit()` | stops and deletes the health timer, publishes `offline` (retained), drops the command subscription and sends the MQTT DISCONNECT |
 | `hq_integration_status()` | `OFFLINE` before init and after deinit, `CONNECTING` while the session is down, `READY` once `meta` of the session is published |
 | `hq_integration_on_command()` | persistent subscription of `hq/v1/<site>/<id>/cmd/+`; validates the `command_payload` envelope, rejects an expired command, answers a duplicate from the idempotency window and otherwise publishes the result on `.../cmd/<name>/res` |
 | `hq_integration_publish_event()` | `event_payload` on the event topic (QoS 1, not retained) with a monotonic `seq` and `event_id` = `<boot id>-<seq>` |
@@ -208,10 +209,40 @@ allocated fails the publication with `HQ_INTEGRATION_ERR_NO_RESOURCE` instead
 of putting a document the schema refuses on the wire, and a refused event does
 not spend its sequence number.
 
-The unit suite (`tests/hq_nodered`) compares the event document with the member
-set of the schema; run as `hq_nodered_tests --dump-payloads <dir>` it also
-writes the documents it published, exactly as the transport received them, and
-`tests/tools/test_codegen.py` validates those files against
+### Health
+
+`hq_integration_init()` arms an OSAL timer that publishes the `health` document
+of the device on `hq/v1/<site_id>/<device_id>/health`, QoS 0 and not retained,
+every `CONFIG_HQ_NODERED_HEALTH_PERIOD_S` seconds (`HQ_NODERED_HEALTH_PERIOD_S`,
+default 30, range 0..3600; 0 switches the publication off and a profile that
+keeps the air time of a device for its functions leaves it at 0):
+
+```json
+{ "v": 1, "ts": 1766000000000, "uptime_ms": 95000, "reconnects": 2,
+  "free_heap_bytes": 184320 }
+```
+
+* `ts` is the clock of the documents of the device (see the wall clock above),
+  `uptime_ms` the monotonic uptime; both come from one snapshot taken under the
+  state lock, so a heartbeat recorded beside it is either entirely present or
+  entirely absent;
+* `reconnects` counts the times the broker session was re-established since
+  `hq_integration_init()`: 0 for a session that never dropped, 1 after the first
+  reconnect;
+* `free_heap_bytes` comes from `osal_task_get_free_heap_bytes()` and is left
+  out when the platform reports no heap statistic (the host build has none, so
+  the member is absent there and present on ESP-IDF).
+
+The timer belongs to the session: `hq_integration_deinit()` stops and deletes
+it before the session ends, and returns only once no health publication is
+still running (the `osal_timer_delete()` guarantee of the OSAL). A platform that
+cannot give the bridge a timer logs it and keeps the session running: the
+health document is diagnostics, not part of the availability contract.
+
+The unit suite (`tests/hq_nodered`) compares the event and health documents
+with the member sets of the schemas; run as `hq_nodered_tests --dump-payloads
+<dir>` it also writes the documents it published, exactly as the transport
+received them, and `tests/tools/test_codegen.py` validates those files against
 `contracts/mqtt.asyncapi.yaml` with jsonschema.
 
 ## Target mapping
@@ -225,6 +256,7 @@ The behaviour the component implements is the `hq/v1` contract of
 | `hq/v1/<site_id>/<device_id>/availability` | `online` / `offline`, with the MQTT last will (retained) |
 | `hq/v1/<site_id>/<device_id>/state` | the state document (retained) |
 | `hq/v1/<site_id>/<device_id>/event` | discrete entity events (QoS 1, not retained) |
+| `hq/v1/<site_id>/<device_id>/health` | periodic liveness and diagnostics (QoS 0, not retained) |
 | `hq/v1/<site_id>/<device_id>/cmd/+` and `.../cmd/<name>/res` | commands and their results |
 | `hq/v1/<site_id>/<room_id>/gm/heartbeat` | game-controller heartbeat (`hq_integration_on_controller_heartbeat()`) |
 

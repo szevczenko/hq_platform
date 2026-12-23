@@ -928,7 +928,12 @@ static void test_waiter_rejects_a_reused_handle_after_a_third_delete(void)
 						deleting_task, &first));
 	gate_wait(&s_park_entered);
 
-	/* The second deleter finds the closing retirement and spins on it. */
+	/* Hold the waiting deleter inside its resolution spin, while the
+	 * retirement is still closing: the reopened window is now the third
+	 * deleter's to win while the waiter cannot look. The park is armed
+	 * before the waiter starts, so its first yield is the one parked - the
+	 * wait must not race a spin that already fell through to a tick. */
+	freertos_mock_park_yield(park_waiter_yield, NULL);
 	second.timer_id = timer_id;
 	second.done = false;
 	second.status = OSAL_ERROR;
@@ -938,11 +943,6 @@ static void test_waiter_rejects_a_reused_handle_after_a_third_delete(void)
 	while (freertos_mock_service_steps() == 0u) {
 		(void)sched_yield();
 	}
-
-	/* Hold the waiting deleter inside its resolution spin, while the
-	 * retirement is still closing: the reopened window is now the third
-	 * deleter's to win while the waiter cannot look. */
-	freertos_mock_park_yield(park_waiter_yield, NULL);
 	gate_wait(&s_yield_park_entered);
 	TEST_ASSERT_FALSE(deleting_task_done(&second));
 

@@ -1806,6 +1806,8 @@ def nodered_payloads(tmp_path_factory) -> dict[str, dict]:
     assert set(documents) == {
         "event_with_data",
         "event_without_data",
+        "health_with_heap",
+        "health_without_heap",
     }
     return documents
 
@@ -1848,6 +1850,48 @@ def test_mqtt_event_payload_accepts_the_document_the_bridge_publishes(
         validator.validate(
             {key: value for key, value in with_data.items() if key != "event_id"}
         )
+
+
+def test_mqtt_health_payload_accepts_the_document_the_bridge_publishes(
+    nodered_payloads,
+):
+    """The health documents hq_nodered emits are health_payload instances."""
+
+    schema = mqtt_schema("health_payload")
+
+    assert set(schema["required"]) == {"v", "ts", "uptime_ms", "reconnects"}
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {
+        "v",
+        "ts",
+        "uptime_ms",
+        "reconnects",
+        "free_heap_bytes",
+        "fw_version",
+        "rssi_dbm",
+    }
+
+    validator = mqtt_payload_validator("health_payload")
+    # A platform that reports a free heap: the optional member is present.
+    with_heap = nodered_payloads["health_with_heap"]
+    validator.validate(with_heap)
+    assert set(with_heap) == set(schema["required"]) | {"free_heap_bytes"}
+    assert isinstance(with_heap["free_heap_bytes"], int)
+
+    # A platform without a heap statistic: the member is absent, the document
+    # still satisfies the required set.
+    without_heap = nodered_payloads["health_without_heap"]
+    validator.validate(without_heap)
+    assert set(without_heap) == set(schema["required"])
+
+    # The schema is closed, and `reconnects` is required: a document that
+    # lost it is a document the contract refuses.
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(
+            {key: value for key, value in without_heap.items() if key != "reconnects"}
+        )
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**without_heap, "extra": True})
 
 
 def test_mqtt_contract_documents_entity_scoped_command_names():

@@ -83,6 +83,15 @@
  * schema refuses on the wire, and a refused event does not spend its sequence
  * number.
  *
+ * Health
+ * ------
+ * The `health` document (QoS 0, not retained) is published every
+ * CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds (0 switches it off) by an OSAL
+ * timer: uptime, the number of reconnects of the session and, when the
+ * platform reports it (osal_task_get_free_heap_bytes()), the free heap. Its
+ * snapshot is taken under the state lock in one piece, so the uptime and the
+ * clock fields always describe the same point in time.
+ *
  * Child devices belong to the following work package of this component: the
  * calls that need them answer #HQ_INTEGRATION_ERR_UNSUPPORTED.
  *
@@ -107,6 +116,7 @@
 #include "osal_log.h"
 #include "osal_mutex.h"
 #include "osal_task.h"
+#include "osal_timer.h"
 
 /* ------------------------------------------------------------------------- */
 /* Bounds and defaults                                                       */
@@ -123,6 +133,9 @@
 
 /** QoS of the event publications (device_event: 1). */
 #define NODERED_EVENT_QOS 1
+
+/** QoS of the health publications (device_health: 0). */
+#define NODERED_HEALTH_QOS 0
 
 #ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
 #define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
@@ -247,6 +260,14 @@
  */
 #define NODERED_EVENT_ID_MAX_LEN 32u
 
+/**
+ * Period of the periodic `health` document, in seconds (Kconfig
+ * HQ_NODERED_HEALTH_PERIOD_S, default 30); 0 switches the publication off.
+ */
+#ifndef CONFIG_HQ_NODERED_HEALTH_PERIOD_S
+#define CONFIG_HQ_NODERED_HEALTH_PERIOD_S 30
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* State                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -275,6 +296,7 @@ typedef struct nodered_integration_state {
 	char availability_topic[NODERED_TOPIC_MAX_LEN];
 	char state_topic[NODERED_TOPIC_MAX_LEN];
 	char event_topic[NODERED_TOPIC_MAX_LEN];
+	char health_topic[NODERED_TOPIC_MAX_LEN];
 	/**
 	 * Identity of this boot of the device: the uptime in milliseconds at
 	 * hq_integration_init(). It is the first half of the `event_id` of every
@@ -284,6 +306,8 @@ typedef struct nodered_integration_state {
 	uint32_t boot_id;
 	/** Sequence number of the last event published (monotonic per boot). */
 	uint32_t event_seq;
+	/** Broker sessions established since init(): defines `reconnects`. */
+	uint32_t connects;
 	/** Filter of the device command subscription. */
 	char command_filter[NODERED_TOPIC_MAX_LEN];
 	/** Was the persistent command subscription registered? */
@@ -409,6 +433,38 @@ static void command_window_forget(size_t index)
  * s_integration so it is not cleared with the state of a session.
  */
 static uint32_t (*s_uptime_source)(void) = osal_task_get_time_ms;
+
+/**
+ * Free heap as the platform reports it: osal_task_get_free_heap_bytes() on a
+ * platform that accounts its heap (ESP-IDF), nothing on the host build, where
+ * the capability answers OSAL_ERR_NOT_IMPLEMENTED. A test replaces the source
+ * with nodered_integration_set_free_heap_source(); it lives outside
+ * s_integration like the uptime source.
+ */
+static bool platform_free_heap_bytes(uint32_t *out_bytes)
+{
+	size_t bytes = 0;
+
+	if (osal_task_get_free_heap_bytes(&bytes) != OSAL_SUCCESS) {
+		return false;
+	}
+	*out_bytes = bytes > (size_t)UINT32_MAX ? UINT32_MAX : (uint32_t)bytes;
+	return true;
+}
+
+static bool (*s_free_heap_source)(uint32_t *out_bytes) =
+	platform_free_heap_bytes;
+
+/**
+ * Period of the periodic health document in seconds, from Kconfig
+ * (HQ_NODERED_HEALTH_PERIOD_S). A test shortens it with
+ * nodered_integration_set_health_period_s() before hq_integration_init().
+ */
+static uint32_t s_health_period_s = CONFIG_HQ_NODERED_HEALTH_PERIOD_S;
+
+/** The OSAL timer of the health document, when one was created. */
+static osal_timer_id_t s_health_timer;
+static bool s_health_timer_created;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -718,6 +774,15 @@ static bool build_topics(void)
 		return false;
 	}
 
+	written = snprintf(s_integration.health_topic,
+			   sizeof(s_integration.health_topic),
+			   "hq/v1/%s/%s/health", s_integration.site_id,
+			   s_integration.integration_id);
+	if (written < 0 ||
+	    (size_t)written >= sizeof(s_integration.health_topic)) {
+		return false;
+	}
+
 	if (s_integration.room_id[0] != '\0') {
 		written = snprintf(s_integration.heartbeat_topic,
 				   sizeof(s_integration.heartbeat_topic),
@@ -1024,6 +1089,225 @@ static bool build_event_id(uint32_t seq, char *out, size_t capacity)
 void nodered_integration_set_event_seq(uint32_t seq)
 {
 	s_integration.event_seq = seq;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Health                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * The session state a health document reports, copied under the state lock in
+ * one piece: the uptime sample and the wall-clock fields come from the same
+ * lock hold, so a heartbeat recorded after the sample but before the copy is
+ * either entirely present or entirely absent.
+ */
+typedef struct nodered_health_snapshot {
+	bool initialized;
+	bool connected;
+	/** Uptime and wall-clock state at the same point in time. */
+	nodered_clock_snapshot_t clock;
+	/** Broker sessions re-established since init(). */
+	uint32_t reconnects;
+} nodered_health_snapshot_t;
+
+/**
+ * Copy the health state under the state lock.
+ *
+ * The uptime is sampled under the same lock as the clock fields: a heartbeat
+ * committed from the transport thread between the sample and the copy would
+ * otherwise pair a stale uptime with a newer heartbeat and invent elapsed
+ * time.
+ */
+static void take_health_snapshot(nodered_health_snapshot_t *out)
+{
+	state_lock();
+	out->initialized = s_integration.initialized;
+	out->connected = s_integration.connected;
+	out->clock.now_ms = uptime_ms();
+	out->clock.valid = s_integration.clock_valid;
+	out->clock.ts_ms = s_integration.clock_ts_ms;
+	out->clock.heartbeat_uptime_ms = s_integration.clock_uptime_ms;
+	out->reconnects = s_integration.connects > 0u ?
+				  s_integration.connects - 1u :
+				  0u;
+	state_unlock();
+}
+
+/**
+ * Build the `health` document of the session @p snapshot describes.
+ *
+ * `ts` is the device clock at the sample, `uptime_ms` the monotonic uptime of
+ * the same sample, `reconnects` the number of times the broker session was
+ * re-established since init() and `free_heap_bytes` the free heap of the
+ * platform, which is left out when the platform reports none
+ * (osal_task_get_free_heap_bytes(): the host build has no heap of its own).
+ *
+ * @param[in]  snapshot    Health state sampled under the state lock.
+ * @param[out] out_payload Heap string of the document; the caller releases it
+ *                         with cJSON_free().
+ *
+ * @return true when the document was built.
+ */
+static bool build_health_payload(const nodered_health_snapshot_t *snapshot,
+				 char **out_payload)
+{
+	cJSON *root;
+	char *printed;
+	uint32_t free_bytes = 0;
+
+	root = cJSON_CreateObject();
+	if (root == NULL) {
+		return false;
+	}
+
+	if (cJSON_AddNumberToObject(root, "v", 1) == NULL ||
+	    cJSON_AddNumberToObject(root, "ts",
+				    (double)snapshot_clock_ms(
+					    &snapshot->clock)) == NULL ||
+	    cJSON_AddNumberToObject(root, "uptime_ms",
+				    (double)snapshot->clock.now_ms) == NULL ||
+	    cJSON_AddNumberToObject(root, "reconnects",
+				    (double)snapshot->reconnects) == NULL) {
+		cJSON_Delete(root);
+		return false;
+	}
+	if (s_free_heap_source != NULL &&
+	    s_free_heap_source(&free_bytes) &&
+	    cJSON_AddNumberToObject(root, "free_heap_bytes",
+				    (double)free_bytes) == NULL) {
+		cJSON_Delete(root);
+		return false;
+	}
+
+	printed = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	if (printed == NULL) {
+		return false;
+	}
+
+	*out_payload = printed;
+	return true;
+}
+
+/**
+ * Publish the `health` document of the device (QoS 0, not retained).
+ *
+ * The component exports no header of its own, so the function is declared
+ * where it is used: the health timer of this component, and the unit tests,
+ * which must not wait CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds for it.
+ */
+hq_integration_result_t nodered_integration_publish_health(void)
+{
+	nodered_health_snapshot_t snapshot;
+	char *payload = NULL;
+
+	take_health_snapshot(&snapshot);
+	if (!snapshot.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+
+	if (!snapshot.connected || !mqtt_app_is_connected()) {
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+
+	if (!build_health_payload(&snapshot, &payload)) {
+		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
+
+	if (!mqtt_app_publish(s_integration.health_topic, payload,
+			      NODERED_HEALTH_QOS, false)) {
+		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
+		cJSON_free(payload);
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	cJSON_free(payload);
+	set_last_error(0);
+	return HQ_INTEGRATION_OK;
+}
+
+/** OSAL timer callback: one `health` document per configured period. */
+static void health_timer_callback(osal_timer_id_t timer_id)
+{
+	(void)timer_id;
+
+	(void)nodered_integration_publish_health();
+}
+
+/**
+ * Start the periodic health publication when the configured period is not 0.
+ *
+ * The publication is diagnostics, not part of a session: a platform that
+ * cannot give the bridge a timer (the timer table is full) logs it and keeps
+ * the session from init() running instead of failing the integration.
+ */
+static void start_health_timer(void)
+{
+	if (s_health_period_s == 0u) {
+		return;
+	}
+
+	if (osal_timer_create(&s_health_timer, "nodered_health",
+			      s_health_period_s * 1000u, true,
+			      health_timer_callback, NULL, NULL,
+			      0u) != OSAL_SUCCESS) {
+		s_health_timer = NULL;
+		osal_log_warning("[nodered] health timer not created");
+		return;
+	}
+	if (osal_timer_start(s_health_timer, 0u) != OSAL_SUCCESS) {
+		osal_log_warning("[nodered] health timer not started");
+		(void)osal_timer_delete(s_health_timer, 0u);
+		s_health_timer = NULL;
+		return;
+	}
+
+	s_health_timer_created = true;
+}
+
+/**
+ * Stop and delete the health timer. osal_timer_delete() waits for a running
+ * callback on every OSAL, so no publication is still running when this
+ * returns.
+ */
+static void stop_health_timer(void)
+{
+	if (!s_health_timer_created) {
+		return;
+	}
+
+	(void)osal_timer_stop(s_health_timer, 0u);
+	if (osal_timer_delete(s_health_timer, 0u) != OSAL_SUCCESS) {
+		osal_log_warning("[nodered] health timer not deleted");
+	}
+	s_health_timer = NULL;
+	s_health_timer_created = false;
+}
+
+/**
+ * Replace the free-heap source of the health document (NULL restores the
+ * platform capability, osal_task_get_free_heap_bytes()).
+ *
+ * Only tests use it: the host build has no heap of its own, so a test that
+ * asserts the `free_heap_bytes` member injects a source that reports one.
+ */
+void nodered_integration_set_free_heap_source(bool (*source)(uint32_t *bytes))
+{
+	s_free_heap_source = source != NULL ? source : platform_free_heap_bytes;
+}
+
+/**
+ * Replace the period of the periodic health document in seconds (0 switches
+ * the publication off).
+ *
+ * Only tests use it, and only before hq_integration_init(): the period of
+ * Kconfig (HQ_NODERED_HEALTH_PERIOD_S) is armed when the timer is created.
+ */
+void nodered_integration_set_health_period_s(uint32_t period_s)
+{
+	s_health_period_s = period_s;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1832,6 +2116,7 @@ static void nodered_integration_on_connect(void)
 	s_integration.connected = true;
 	s_integration.meta_published = false;
 	s_integration.last_error = 0;
+	s_integration.connects++;
 	state_unlock();
 
 	osal_log_info("[nodered] connected to %s", s_integration.endpoint);
@@ -2071,6 +2356,7 @@ hq_integration_init(const hq_integration_config_t *config)
 	state_lock();
 	s_integration.connected = mqtt_app_is_connected();
 	state_unlock();
+	start_health_timer();
 
 	osal_log_info("[nodered] initialized (id=%s, site=%s, endpoint=%s)",
 		      s_integration.integration_id, s_integration.site_id,
@@ -2081,6 +2367,11 @@ hq_integration_init(const hq_integration_config_t *config)
 void hq_integration_deinit(void)
 {
 	bool connected = false;
+
+	/* The timer publishes on its own thread and the session state it reads
+	 * is about to end: stop it and wait out a publication in flight before
+	 * anything is torn down. */
+	stop_health_timer();
 
 	if (s_integration.initialized && s_integration.mqtt_started) {
 		/* The clean half of the availability contract: the DISCONNECT the

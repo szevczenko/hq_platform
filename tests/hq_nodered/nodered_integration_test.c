@@ -18,16 +18,19 @@
  *     idempotency window when it is a duplicate, and otherwise delivered to
  *     the handler and answered on `.../cmd/<name>/res`,
  *   - an event is published as an event_payload (QoS 1, not retained) with a
- *     monotonic `seq` and an `event_id` of `<boot id>-<seq>`.
+ *     monotonic `seq` and an `event_id` of `<boot id>-<seq>`,
+ *   - a health document is published as a health_payload (QoS 0, not retained)
+ *     every CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds, with the uptime, the
+ *     reconnect count and - on a platform that reports one - the free heap.
  *
- * The event document is compared against the member set of the payload schema
- * of contracts/mqtt.asyncapi.yaml (`additionalProperties: false`), so a member
- * the contract does not name fails the suite here as well as the contract
- * gate. It is also built whole or not at all: an allocation the builder cannot
- * make is run out of memory here, and the publication is then refused, with
- * nothing on the wire and no sequence number spent. The document itself is
- * validated against the schema by tests/tools/test_codegen.py, which reads it
- * from `--dump-payloads <dir>`.
+ * The event and health documents are compared against the member sets of the
+ * payload schemas of contracts/mqtt.asyncapi.yaml (`additionalProperties:
+ * false`), so a member the contract does not name fails the suite here as well
+ * as the contract gate. They are also built whole or not at all: an allocation
+ * the builder cannot make is run out of memory here, and the event publication
+ * is then refused, with nothing on the wire and no sequence number spent. The
+ * documents themselves are validated against the schema by
+ * tests/tools/test_codegen.py, which reads them from `--dump-payloads <dir>`.
  *
  * The calls of the work package that follows (child devices) report
  * ERR_UNSUPPORTED.
@@ -70,6 +73,8 @@
 	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/state"
 #define NODERED_EVENT_TOPIC \
 	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/event"
+#define NODERED_HEALTH_TOPIC \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/health"
 #define NODERED_COMMAND_FILTER \
 	"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_DEVICE_ID "/cmd/+"
 #define NODERED_COMMAND_TOPIC(name)                                     \
@@ -1617,6 +1622,19 @@ static void test_maximum_length_ids_and_command_name_get_a_result(void)
 void nodered_integration_set_uptime_source(uint32_t (*source)(void));
 void nodered_integration_note_controller_heartbeat(uint64_t ts_ms);
 
+/* The same holds for the health document and for the free heap it reports:
+ * the host build has no heap statistic, and a test must not wait
+ * CONFIG_HQ_NODERED_HEALTH_PERIOD_S seconds for one publication. */
+hq_integration_result_t nodered_integration_publish_health(void);
+void nodered_integration_set_free_heap_source(bool (*source)(uint32_t *bytes));
+void nodered_integration_set_health_period_s(uint32_t period_s);
+
+/* Period of the health document the configuration asks for: 30 s unless the
+ * profile that builds the suite configured another one. */
+#ifndef CONFIG_HQ_NODERED_HEALTH_PERIOD_S
+#define CONFIG_HQ_NODERED_HEALTH_PERIOD_S 30
+#endif
+
 /* The event sequence number is only exhausted after four billion events, so
  * the tests set it through this test-only hook. */
 void nodered_integration_set_event_seq(uint32_t seq);
@@ -2650,6 +2668,347 @@ static void test_event_sequence_is_not_wrapped_to_the_first_event(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* health: the health_payload of the contract                                */
+/* ------------------------------------------------------------------------- */
+
+/* The members `health_payload` of contracts/mqtt.asyncapi.yaml declares. */
+static const char *const k_health_payload_members[] = {
+	"v", "ts", "uptime_ms", "reconnects", "free_heap_bytes", "fw_version",
+	"rssi_dbm"
+};
+
+/* The members the health schema requires. */
+static const char *const k_health_payload_required[] = {
+	"v", "ts", "uptime_ms", "reconnects"
+};
+
+/* Inject a free heap of @p bytes, or none with false (the host build). */
+static volatile bool s_heap_available;
+static volatile uint32_t s_heap_bytes;
+static volatile bool s_heap_park_armed;
+static volatile bool s_heap_parked;
+static volatile bool s_heap_release;
+
+static bool fake_free_heap_bytes(uint32_t *out_bytes)
+{
+	if (s_heap_park_armed && !s_heap_parked) {
+		s_heap_parked = true;
+		while (!s_heap_release) {
+			(void)osal_task_delay_ms(5u);
+		}
+	}
+	if (!s_heap_available) {
+		return false;
+	}
+	*out_bytes = s_heap_bytes;
+	return true;
+}
+
+static void use_free_heap(bool available, uint32_t bytes)
+{
+	s_heap_available = available;
+	s_heap_bytes = bytes;
+	nodered_integration_set_free_heap_source(fake_free_heap_bytes);
+}
+
+static void test_health_payload_reports_uptime_and_reconnects(void)
+{
+	cJSON *document;
+
+	/* No timer: the document is published by the call below. */
+	nodered_integration_set_health_period_s(0u);
+	use_free_heap(false, 0u);
+	use_uptime(1234u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+
+	/* device_health is QoS 0 and never retained. */
+	TEST_ASSERT_EQUAL_INT(1, count_publishes_on(NODERED_HEALTH_TOPIC));
+	TEST_ASSERT_EQUAL_STRING(NODERED_HEALTH_TOPIC,
+				 mock_publishes[0].topic);
+	TEST_ASSERT_EQUAL_INT(0, mock_publishes[0].qos);
+	TEST_ASSERT_FALSE(mock_publishes[0].retain);
+
+	document = published_document(NODERED_HEALTH_TOPIC);
+	assert_number_member(document, "v", 1);
+	assert_number_member(document, "ts", 1234);
+	assert_number_member(document, "uptime_ms", 1234);
+	assert_number_member(document, "reconnects", 0);
+	/* The host platform reports no heap, so the member is left out. */
+	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document,
+							 "free_heap_bytes"));
+	assert_members_present(document, k_health_payload_required,
+			       sizeof(k_health_payload_required) /
+				       sizeof(k_health_payload_required[0]));
+	assert_members_are_known(document, k_health_payload_members,
+				 sizeof(k_health_payload_members) /
+					 sizeof(k_health_payload_members[0]));
+	cJSON_Delete(document);
+
+	/* Every reconnect is counted; the uptime and the clock keep running. */
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+	use_uptime(5000u);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+	document = cJSON_Parse(mock_publishes[mock_publish_count - 1].message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "ts", 5000);
+	assert_number_member(document, "uptime_ms", 5000);
+	assert_number_member(document, "reconnects", 1);
+	cJSON_Delete(document);
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+	document = cJSON_Parse(mock_publishes[mock_publish_count - 1].message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "reconnects", 2);
+	cJSON_Delete(document);
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NOT_CONNECTED,
+			      nodered_integration_publish_health());
+}
+
+static void test_health_reports_the_free_heap_when_the_platform_offers_it(void)
+{
+	cJSON *document;
+
+	nodered_integration_set_health_period_s(0u);
+	use_free_heap(true, 184320u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+
+	document = published_document(NODERED_HEALTH_TOPIC);
+	assert_number_member(document, "free_heap_bytes", 184320);
+	assert_members_are_known(document, k_health_payload_members,
+				 sizeof(k_health_payload_members) /
+					 sizeof(k_health_payload_members[0]));
+	cJSON_Delete(document);
+}
+
+static void test_health_is_published_periodically(void)
+{
+	cJSON *document = NULL;
+	uint32_t waited_ms = 0;
+	int index = -1;
+
+	/* One second instead of the configured period: the test waits for the
+	 * timer instead of firing the publication itself. */
+	nodered_integration_set_health_period_s(1u);
+	use_free_heap(false, 0u);
+	use_uptime(2000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	/* The timer thread counts the publication before it has filled the record
+	 * in, so a message is accepted only once it parses as a document. */
+	while (document == NULL && waited_ms < 5000u) {
+		index = find_publish(NODERED_HEALTH_TOPIC, 0);
+		if (index >= 0) {
+			document = cJSON_Parse(mock_publishes[index].message);
+		}
+		if (document == NULL) {
+			(void)osal_task_delay_ms(25u);
+			waited_ms += 25u;
+		}
+	}
+	TEST_ASSERT_NOT_NULL_MESSAGE(document, "the health timer never fired");
+
+	TEST_ASSERT_EQUAL_INT(0, mock_publishes[index].qos);
+	TEST_ASSERT_FALSE(mock_publishes[index].retain);
+	assert_number_member(document, "v", 1);
+	assert_number_member(document, "uptime_ms", 2000);
+	assert_number_member(document, "reconnects", 0);
+	assert_members_are_known(document, k_health_payload_members,
+				 sizeof(k_health_payload_members) /
+					 sizeof(k_health_payload_members[0]));
+	cJSON_Delete(document);
+
+	/* The timer stops with the session: no publication arrives afterwards. */
+	hq_integration_deinit();
+	mock_publish_count = 0;
+	(void)osal_task_delay_ms(1500u);
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(NODERED_HEALTH_TOPIC));
+}
+
+static void test_health_period_zero_publishes_nothing(void)
+{
+	nodered_integration_set_health_period_s(0u);
+	use_free_heap(false, 0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	/* 0 switches the periodic publication off entirely. */
+	(void)osal_task_delay_ms(1200u);
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(NODERED_HEALTH_TOPIC));
+}
+
+static void deinit_from_task(void *arg)
+{
+	(void)arg;
+	hq_integration_deinit();
+}
+
+static void test_deinit_waits_for_a_running_health_publication_and_reinit_is_consistent(
+	void)
+{
+	osal_task_id_t deinit_task;
+	cJSON *document;
+	uint32_t waited_ms = 0;
+	int index;
+
+	nodered_integration_set_health_period_s(1u);
+	use_free_heap(true, 184320u);
+	s_heap_park_armed = true;
+	s_heap_parked = false;
+	s_heap_release = false;
+	use_uptime(2000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	/* Wait until the timer callback is inside the publication, parked in
+	 * the free-heap source before the document is published. */
+	for (waited_ms = 0; !s_heap_parked && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_heap_parked,
+				 "the health timer never published");
+
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&deinit_task, "health_deinit",
+				 deinit_from_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	(void)osal_task_delay_ms(150u);
+	/* deinit must not return while the publication is still running. */
+	TEST_ASSERT_EQUAL_INT(0, mock_deinit_count);
+
+	s_heap_release = true;
+	for (waited_ms = 0; mock_deinit_count < 1 && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_EQUAL_INT_MESSAGE(1, mock_deinit_count,
+				      "deinit did not finish after the publication");
+
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(deinit_task));
+	s_heap_park_armed = false;
+
+	/* The timer of the old session is gone. */
+	mock_publish_count = 0;
+	(void)osal_task_delay_ms(1200u);
+	TEST_ASSERT_EQUAL_INT(0, count_publishes_on(NODERED_HEALTH_TOPIC));
+
+	/* A new session starts clean and its timer publishes a consistent
+	 * health document: reconnects counts only this session. */
+	nodered_integration_set_health_period_s(1u);
+	use_free_heap(true, 123456u);
+	use_uptime(6000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	document = NULL;
+	for (waited_ms = 0; document == NULL && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		index = find_publish(NODERED_HEALTH_TOPIC, 0);
+		if (index >= 0) {
+			document = cJSON_Parse(mock_publishes[index].message);
+		}
+		if (document == NULL) {
+			(void)osal_task_delay_ms(25u);
+		}
+	}
+	TEST_ASSERT_NOT_NULL_MESSAGE(document,
+				     "the re-initialized health timer never fired");
+	assert_number_member(document, "v", 1);
+	assert_number_member(document, "uptime_ms", 6000);
+	assert_number_member(document, "reconnects", 0);
+	assert_number_member(document, "free_heap_bytes", 123456);
+	assert_members_are_known(document, k_health_payload_members,
+				 sizeof(k_health_payload_members) /
+					 sizeof(k_health_payload_members[0]));
+	cJSON_Delete(document);
+}
+
+/* A health snapshot pairs its uptime with the clock state of one point in
+ * time: a heartbeat committed after the sample is either entirely present or
+ * entirely absent, never a newer heartbeat with an older uptime. */
+static void
+test_health_snapshot_beside_a_heartbeat_in_flight_stays_one_point_in_time(void)
+{
+	osal_task_id_t writer;
+	cJSON *document;
+	uint32_t waited_ms;
+
+	nodered_integration_set_health_period_s(0u);
+	use_free_heap(false, 0u);
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	nodered_integration_note_controller_heartbeat(1766000000000ull);
+	use_uptime(2000u);
+
+	s_heartbeat_park_armed = true;
+	s_heartbeat_parked = false;
+	s_heartbeat_release = false;
+	s_heartbeat_finished = false;
+	nodered_integration_set_uptime_source(parking_uptime_ms);
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&writer, "health_hb_writer",
+				 write_controller_heartbeat_task, NULL, NULL,
+				 OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	for (waited_ms = 0; !s_heartbeat_parked && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_heartbeat_parked,
+				 "the heartbeat writer never sampled");
+
+	/* The heartbeat has sampled but not committed: the health snapshot
+	 * carries the first heartbeat and the uptime of its own sample. */
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+	document = cJSON_Parse(mock_publishes[mock_publish_count - 1].message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "ts", 1766000001000LL);
+	assert_number_member(document, "uptime_ms", 2000);
+	cJSON_Delete(document);
+
+	s_heartbeat_release = true;
+	for (waited_ms = 0; !s_heartbeat_finished && waited_ms < 5000u;
+	     waited_ms += 25u) {
+		(void)osal_task_delay_ms(25u);
+	}
+	TEST_ASSERT_TRUE_MESSAGE(s_heartbeat_finished,
+				 "the heartbeat writer never committed");
+
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      nodered_integration_publish_health());
+	document = cJSON_Parse(mock_publishes[mock_publish_count - 1].message);
+	TEST_ASSERT_NOT_NULL(document);
+	assert_number_member(document, "ts", 1766000100000LL);
+	assert_number_member(document, "uptime_ms", 2000);
+	cJSON_Delete(document);
+
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(writer));
+	s_heartbeat_park_armed = false;
+}
+
+/* ------------------------------------------------------------------------- */
 /* calls of the following work packages                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -2713,6 +3072,16 @@ void setUp(void)
 	memset(&s_command, 0, sizeof(s_command));
 	s_uptime_ms = 0u;
 	nodered_integration_set_uptime_source(NULL);
+	/* The period of the profile: a case that shortens it restores it here. */
+	nodered_integration_set_health_period_s(
+		CONFIG_HQ_NODERED_HEALTH_PERIOD_S);
+	/* The platform capability: the host build reports no heap. */
+	nodered_integration_set_free_heap_source(NULL);
+	s_heap_available = false;
+	s_heap_bytes = 0u;
+	s_heap_park_armed = false;
+	s_heap_parked = false;
+	s_heap_release = false;
 }
 
 void tearDown(void)
@@ -2812,6 +3181,40 @@ static int dump_payloads(const char *directory)
 	     ok;
 	tearDown();
 
+	/* A health document with the free heap of a platform that reports one. */
+	setUp();
+	nodered_integration_set_health_period_s(0u);
+	use_free_heap(true, 184320u);
+	use_uptime(1000u);
+	if (!init_integration()) {
+		fprintf(stderr, "init failed\n");
+		return 1;
+	}
+	use_uptime(95000u);
+	ok = nodered_integration_publish_health() == HQ_INTEGRATION_OK && ok;
+	index = find_publish(NODERED_HEALTH_TOPIC, 0);
+	ok = index >= 0 &&
+		     write_publication(directory, "health_with_heap", index) &&
+	     ok;
+	tearDown();
+
+	/* A health document without a free heap: the member is optional. */
+	setUp();
+	nodered_integration_set_health_period_s(0u);
+	use_free_heap(false, 0u);
+	use_uptime(1234u);
+	if (!init_integration()) {
+		fprintf(stderr, "init failed\n");
+		return 1;
+	}
+	ok = nodered_integration_publish_health() == HQ_INTEGRATION_OK && ok;
+	index = find_publish(NODERED_HEALTH_TOPIC, 0);
+	ok = index >= 0 &&
+		     write_publication(directory, "health_without_heap",
+				       index) &&
+	     ok;
+	tearDown();
+
 	return ok ? 0 : 1;
 }
 
@@ -2891,6 +3294,14 @@ int main(int argc, char **argv)
 	RUN_TEST(test_publish_event_requires_a_connection);
 	RUN_TEST(test_event_is_refused_whole_when_a_member_cannot_be_built);
 	RUN_TEST(test_event_sequence_is_not_wrapped_to_the_first_event);
+	RUN_TEST(test_health_payload_reports_uptime_and_reconnects);
+	RUN_TEST(test_health_reports_the_free_heap_when_the_platform_offers_it);
+	RUN_TEST(test_health_is_published_periodically);
+	RUN_TEST(test_health_period_zero_publishes_nothing);
+	RUN_TEST(
+		test_deinit_waits_for_a_running_health_publication_and_reinit_is_consistent);
+	RUN_TEST(
+		test_health_snapshot_beside_a_heartbeat_in_flight_stays_one_point_in_time);
 	RUN_TEST(test_calls_of_the_later_packages_report_unsupported);
 	return UNITY_END();
 }

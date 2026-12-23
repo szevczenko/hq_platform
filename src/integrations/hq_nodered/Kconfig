@@ -35,4 +35,16 @@ config HQ_NODERED_COMMAND_WINDOW
     id and the response of the handler (256 bytes); a command_id longer than
     64 characters is held on the heap for as long as it stays in the window.
 
+config HQ_NODERED_HEALTH_PERIOD_S
+  int "Health publication period (s)"
+  range 0 3600
+  default 30
+  depends on HQ_NODERED
+  help
+    Period of the periodic `health` document of the device on
+    hq/v1/<site_id>/<device_id>/health (QoS 0, not retained): uptime, the
+    number of times the broker session was re-established and, on a platform
+    that reports one, the free heap. 0 disables the publication: a device
+    that must not spend air time on diagnostics.
+
 endmenu
