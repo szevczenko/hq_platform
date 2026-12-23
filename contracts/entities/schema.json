@@ -14,6 +14,9 @@
     "type": {
       "$ref": "#/$defs/entity_type"
     },
+    "kind": {
+      "$ref": "#/$defs/entity_kind"
+    },
     "state": {
       "type": "array",
       "items": {
@@ -37,6 +40,9 @@
       "items": {
         "$ref": "#/$defs/value"
       }
+    },
+    "integration": {
+      "$ref": "#/$defs/integration"
     }
   },
   "$defs": {
@@ -46,6 +52,23 @@
       "minLength": 1,
       "maxLength": 40,
       "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "entity_kind": {
+      "description": "Presentation kind of the entity: a puzzle, a lock, a sensor, an actuator, a screen or a controller.",
+      "enum": ["puzzle", "lock", "sensor", "actuator", "screen", "controller"]
+    },
+    "integration": {
+      "description": "Presents the entity to Home Assistant as one dimmable light. Without it every numeric, string or enum state field becomes a sensor (see docs/CONTRACTS.md).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["component", "power", "power_command"],
+      "properties": {
+        "component": {"const": "light"},
+        "power": {"description": "Bool state field: on/off.", "$ref": "#/$defs/identifier"},
+        "power_command": {"description": "Command that switches the light.", "$ref": "#/$defs/identifier"},
+        "level": {"description": "uint state field with a max: the brightness.", "$ref": "#/$defs/identifier"},
+        "level_command": {"description": "Command that sets the brightness.", "$ref": "#/$defs/identifier"}
+      }
     },
     "entity_type": {
       "type": "object",
@@ -60,6 +83,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "kind": {
+          "$ref": "#/$defs/entity_kind"
         },
         "description": {
           "type": "string",

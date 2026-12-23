@@ -8,7 +8,7 @@
 # by the CANopen contract extension (hq_platform-can-tasks.md); it is
 # deliberately not part of this document yet.
 
-schema_version: 1
+schema_version: 2
 
 device:
   id: puzzle_rfid
@@ -19,44 +19,11 @@ device:
 entities:
   - id: puzzle
     name: RFID puzzle
-    kind: puzzle
-    description: State machine of the RFID reader.
-    state:
-      - id: state
-        type: enum
-        values: [init, armed, active, solved, fault]
-        description: Current puzzle state.
-      - id: attempts
-        type: uint
-        description: Failed attempts since the last reset.
-      - id: solved
-        type: bool
-        description: Latched solve flag.
-      - id: solve_reason
-        type: enum
-        values: [none, player, gm_override, timeout, failsafe]
-        description: Why the puzzle was solved.
-    events:
-      - state_changed
-      - solved
-      - attempt
-      - fault
+    type: puzzle
 
   - id: lock
     name: Lock
-    kind: lock
-    description: Relay-driven lock with a configurable fail-safe policy.
-    state:
-      - id: locked
-        type: bool
-        description: True when the lock is engaged.
-      - id: lock_type
-        type: enum
-        values: [fail_safe, fail_secure]
-        description: Behaviour without power; configured, not measured.
-    events:
-      - locked
-      - unlocked
+    type: output
 
 commands:
   - id: start

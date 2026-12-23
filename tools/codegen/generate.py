@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Sequence
 
 import asyncapi
 import cheader
@@ -56,7 +57,38 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=None,
         help="MQTT contract (default: contracts/mqtt.asyncapi.yaml)",
     )
+    parser.add_argument(
+        "--entities-dir",
+        metavar="DIR",
+        dest="entities_dirs",
+        action="append",
+        type=Path,
+        default=[],
+        help="extra directory of entity type contracts (repeatable; the "
+        "entities/ directory of the device's contract tree and "
+        "contracts/entities/ are searched as well)",
+    )
     return parser.parse_args(argv)
+
+
+def _entity_search_dirs(device: Path, extra_dirs: Sequence[Path]) -> list[Path]:
+    """Entity type search path of one device: extra directories, then its tree.
+
+    A device that lives in a ``<tree>/devices/`` directory resolves its types
+    from ``<tree>/entities/`` first, so generation and validation read the same
+    definition of a type that exists in more than one tree. The path is built
+    per device, so a type redefined by one tree never shadows the definition
+    of another tree for a device that lives there. The repository
+    ``contracts/entities/`` remains the fallback (see
+    ``contract._entity_type_dirs``).
+    """
+
+    dirs: list[Path] = list(extra_dirs)
+    if device.parent.name == "devices":
+        tree_dir = contract.entities_dir_of(device.parent)
+        if tree_dir.is_dir() and tree_dir not in dirs:
+            dirs.append(tree_dir)
+    return dirs
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,7 +97,15 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         mqtt = asyncapi.load_mqtt_contract(mqtt_path)
-        devices = [(path, contract.load_device(path)) for path in args.devices]
+        devices = [
+            (
+                path,
+                contract.load_device(
+                    path, entities_dirs=_entity_search_dirs(path, args.entities_dirs)
+                ),
+            )
+            for path in args.devices
+        ]
     except contract.ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

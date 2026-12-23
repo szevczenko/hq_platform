@@ -2,13 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hq.local/contracts/devices/schema.json",
   "title": "hq_platform device contract",
-  "description": "Schema of one device descriptor in contracts/devices/ (*.yaml). A descriptor is the source of truth for the externally visible model of a device: its entities (state fields and events), its commands and its configuration parameters. tools/codegen turns it into a C header with identifiers and a metadata skeleton. The format is documented in docs/CONTRACTS.md.",
+  "description": "Schema of one device descriptor in contracts/devices/ (*.yaml). A descriptor is the source of truth for the externally visible model of a device: its entity instances (each naming an entity type from contracts/entities/), its commands and its configuration parameters. tools/codegen turns it into a C header with identifiers and a metadata skeleton. The format is documented in docs/CONTRACTS.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "device", "entities", "commands", "parameters"],
   "properties": {
     "schema_version": {
-      "const": 1,
+      "const": 2,
       "description": "Version of the device contract format itself."
     },
     "device": {
@@ -136,10 +136,10 @@
       ]
     },
     "entity": {
-      "description": "One entity of the device model: a puzzle, a lock, a sensor, an actuator, a screen or a controller.",
+      "description": "One entity instance of the device: it references an entity type from contracts/entities/ (or from an --entities-dir) that defines its state fields, events, commands and parameters.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "name", "kind"],
+      "required": ["id", "name", "type"],
       "properties": {
         "id": {
           "$ref": "#/$defs/identifier"
@@ -149,37 +149,9 @@
           "minLength": 1,
           "maxLength": 64
         },
-        "kind": {
-          "enum": ["puzzle", "lock", "sensor", "actuator", "screen", "controller"]
-        },
-        "description": {
-          "type": "string",
-          "maxLength": 256
-        },
-        "state": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/value"
-          }
-        },
-        "events": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/identifier"
-          }
-        },
-        "integration": {
-          "description": "Presents the entity to Home Assistant as one dimmable light. Without it every numeric, string or enum state field becomes a sensor (see docs/CONTRACTS.md).",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["component", "power", "power_command"],
-          "properties": {
-            "component": {"const": "light"},
-            "power": {"description": "Bool state field: on/off.", "$ref": "#/$defs/identifier"},
-            "power_command": {"description": "Command that switches the light.", "$ref": "#/$defs/identifier"},
-            "level": {"description": "uint state field with a max: the brightness.", "$ref": "#/$defs/identifier"},
-            "level_command": {"description": "Command that sets the brightness.", "$ref": "#/$defs/identifier"}
-          }
+        "type": {
+          "description": "Identifier of the entity type that defines the entity's state fields, events and integration.",
+          "$ref": "#/$defs/identifier"
         }
       }
     },

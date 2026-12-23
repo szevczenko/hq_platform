@@ -1,0 +1,43 @@
+# Entity type contract: RGB light (smart-home lamp).
+#
+# Format: docs/CONTRACTS.md. Schema: contracts/entities/schema.json.
+# The state, events and integration block are the light entity of
+# contracts/devices/rgb_lamp.yaml.
+
+schema_version: 1
+
+type:
+  id: rgb_light
+  name: RGB light
+  kind: actuator
+  description: The lamp itself.
+
+state:
+  - id: power
+    type: bool
+    description: True when the lamp is on.
+  - id: brightness
+    type: uint
+    unit: percent
+    min: 0
+    max: 100
+    description: Brightness in percent.
+  - id: color
+    type: string
+    description: Colour as #rrggbb.
+
+events:
+  - state_changed
+
+commands: []
+
+parameters: []
+
+# One dimmable Home Assistant light. The colour is a #rrggbb string and has
+# no light form yet, so it is not exposed to Home Assistant.
+integration:
+  component: light
+  power: power
+  power_command: set_power
+  level: brightness
+  level_command: set_brightness

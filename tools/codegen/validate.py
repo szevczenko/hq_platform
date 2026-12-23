@@ -38,6 +38,15 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=contract.CONTRACTS_DIR,
         help="contracts directory (default: <repo>/contracts)",
     )
+    parser.add_argument(
+        "--entities-dir",
+        metavar="DIR",
+        dest="entities_dirs",
+        action="append",
+        type=Path,
+        default=[],
+        help="extra directory of entity type contracts (repeatable)",
+    )
     return parser.parse_args(argv)
 
 
@@ -45,8 +54,18 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     contracts_dir: Path = args.contracts
     devices_dir = contracts_dir / "devices"
-    entities_dir = contracts_dir / "entities"
+    entities_dir = contract.entities_dir_of(devices_dir)
     mqtt_path = contracts_dir / "mqtt.asyncapi.yaml"
+
+    # Same search order as the generator (contract._entity_type_dirs): the
+    # explicit directories shadow the one of the contracts tree, and the
+    # repository contracts/entities/ is the fallback of both, so a document
+    # validated here resolves the types the generated header embeds.
+    entity_dirs: list[Path] = []
+    for directory in (*args.entities_dirs, entities_dir, contract.ENTITIES_DIR):
+        path = Path(directory)
+        if path not in entity_dirs:
+            entity_dirs.append(path)
 
     errors: list[str] = []
     mqtt = None
@@ -60,11 +79,15 @@ def main(argv: list[str] | None = None) -> int:
         errors.append(f"{devices_dir}: no device contract found")
     for path in device_paths:
         try:
-            contract.load_device(path)
+            contract.load_device(path, entities_dirs=entity_dirs)
         except contract.ContractError as exc:
             errors.append(str(exc))
 
-    entity_paths = sorted(entities_dir.glob("*.yaml"))
+    entity_paths: list[Path] = []
+    for directory in entity_dirs:
+        for path in sorted(Path(directory).glob("*.yaml")):
+            if path not in entity_paths:
+                entity_paths.append(path)
     if not entity_paths:
         errors.append(f"{entities_dir}: no entity type contract found")
     for path in entity_paths:

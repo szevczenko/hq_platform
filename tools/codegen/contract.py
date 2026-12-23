@@ -34,8 +34,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS_DIR = REPO_ROOT / "contracts"
 DEVICES_DIR = CONTRACTS_DIR / "devices"
+ENTITIES_DIR = CONTRACTS_DIR / "entities"
 DEVICE_SCHEMA_PATH = DEVICES_DIR / "schema.json"
 MQTT_CONTRACT_PATH = CONTRACTS_DIR / "mqtt.asyncapi.yaml"
+DEVICE_SCHEMA_VERSION = 2
 
 
 class ContractError(Exception):
@@ -79,6 +81,7 @@ class Entity:
     state: tuple[ValueField, ...] = ()
     events: tuple[str, ...] = ()
     light: LightMapping | None = None
+    type: str = ""
 
 
 @dataclass(frozen=True)
@@ -127,11 +130,22 @@ def load_yaml(path: Path) -> Any:
     return document
 
 
-def load_device(path: Path) -> DeviceContract:
-    """Load and validate one device contract."""
+def load_device(
+    path: Path,
+    entities_dirs: Sequence[Path] | Path | None = None,
+    *,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> DeviceContract:
+    """Load and validate one device contract.
+
+    Entity types are resolved from ``contracts/entities/`` and from the extra
+    directories in ``entities_dirs`` (``entities_dir`` is accepted as an alias).
+    """
 
     path = Path(path)
-    return parse_device(load_yaml(path), source=path)
+    return parse_device(
+        load_yaml(path), source=path, entities_dirs=entities_dirs, entities_dir=entities_dir
+    )
 
 
 def load_schema(path: Path | None = None) -> dict:
@@ -146,6 +160,101 @@ def load_schema(path: Path | None = None) -> dict:
         raise ContractError(f"{schema_path}: invalid JSON: {exc}") from exc
 
 
+def entities_dir_of(devices_dir: Path) -> Path:
+    """Directory of the entity types of the contract tree ``devices_dir`` is in."""
+
+    return Path(devices_dir).parent / "entities"
+
+
+def _entity_type_dirs(
+    entities_dirs: Sequence[Path] | Path | None = None,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> tuple[Path, ...]:
+    """Search path of the entity types: extra directories, then the default."""
+
+    extras: list[Path] = []
+    for value in (entities_dirs, entities_dir):
+        if value is None:
+            continue
+        if isinstance(value, (str, Path)):
+            candidates = [value]
+        else:
+            candidates = list(value)
+        for candidate in candidates:
+            path = Path(candidate)
+            if path not in extras:
+                extras.append(path)
+
+    dirs: list[Path] = []
+    for path in (*extras, ENTITIES_DIR):
+        if path not in dirs:
+            dirs.append(path)
+    return tuple(dirs)
+
+
+def find_entity_type(
+    type_id: str,
+    entities_dirs: Sequence[Path] | Path | None = None,
+    *,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> Path | None:
+    """Return the file of ``type_id``, or ``None`` when no directory defines it."""
+
+    for directory in _entity_type_dirs(entities_dirs, entities_dir):
+        path = Path(directory) / f"{type_id}.yaml"
+        if path.is_file():
+            return path
+    return None
+
+
+def load_entity_types(
+    entities_dirs: Sequence[Path] | Path | None = None,
+    *,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> dict[str, Any]:
+    """Load every entity type from the search path, keyed by type identifier."""
+
+    import entity_type
+
+    types: dict[str, Any] = {}
+    for directory in _entity_type_dirs(entities_dirs, entities_dir):
+        for path in sorted(Path(directory).glob("*.yaml")):
+            declared = entity_type.load_entity_type(path)
+            if declared.id not in types:
+                types[declared.id] = declared
+    return types
+
+
+def _resolve_entity_types(
+    document: Mapping[str, Any],
+    source: Path,
+    entities_dirs: Sequence[Path] | Path | None = None,
+    *,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    import entity_type
+
+    dirs = _entity_type_dirs(entities_dirs, entities_dir)
+    types: dict[str, Any] = {}
+    errors: list[str] = []
+    for entity in document.get("entities", []):
+        type_name = entity.get("type")
+        if type_name in types:
+            continue
+        path = find_entity_type(type_name, dirs)
+        if path is None:
+            errors.append(
+                f"{source}: entity '{entity.get('id')}': unknown entity type "
+                f"'{type_name}' (no {type_name}.yaml in the entity directories)"
+            )
+            continue
+        try:
+            types[type_name] = entity_type.load_entity_type(path)
+        except ContractError as exc:
+            errors.extend(str(exc).splitlines())
+    return types, errors
+
+
 # --------------------------------------------------------------------------
 # Validation
 # --------------------------------------------------------------------------
@@ -154,8 +263,21 @@ def load_schema(path: Path | None = None) -> dict:
 def schema_errors(document: Any, source: Path | str, schema: Mapping[str, Any] | None = None) -> list[str]:
     """Return the JSON Schema violations of ``document`` as readable messages."""
 
-    validator = jsonschema.Draft202012Validator(schema if schema is not None else load_schema())
+    active_schema = schema if schema is not None else load_schema()
+    validator = jsonschema.Draft202012Validator(active_schema)
     errors = []
+    if (
+        isinstance(document, Mapping)
+        and "schema_version" in document
+        and document["schema_version"] != DEVICE_SCHEMA_VERSION
+        and str(active_schema.get("$id", "")).endswith("/devices/schema.json")
+    ):
+        version = document["schema_version"]
+        errors.append(
+            f"{source}: schema_version {version} is not supported "
+            f"(contract version {version} is obsolete; expected "
+            f"schema_version {DEVICE_SCHEMA_VERSION})"
+        )
     for error in sorted(validator.iter_errors(document), key=lambda item: list(item.absolute_path)):
         where = "/".join(str(part) for part in error.absolute_path)
         location = f"{source}: {where}" if where else f"{source}"
@@ -163,30 +285,77 @@ def schema_errors(document: Any, source: Path | str, schema: Mapping[str, Any] |
     return errors
 
 
-def validate_device_document(
-    document: Any, source: Path | str, schema: Mapping[str, Any] | None = None
-) -> list[str]:
-    """Return every problem of a device contract document (empty when valid)."""
-
+def _validate_device(
+    document: Any,
+    source: Path | str,
+    schema: Mapping[str, Any] | None,
+    entities_dirs: Sequence[Path] | Path | None,
+    entities_dir: Sequence[Path] | Path | None,
+) -> tuple[list[str], dict[str, Any]]:
+    if isinstance(document, Mapping) and "schema_version" in document:
+        version = document["schema_version"]
+        if version != DEVICE_SCHEMA_VERSION:
+            return (
+                [
+                    f"{source}: schema_version {version} is not supported "
+                    f"(contract version {version} is obsolete; expected "
+                    f"schema_version {DEVICE_SCHEMA_VERSION})"
+                ],
+                {},
+            )
     errors = schema_errors(document, source, schema)
     if errors:
         # The document does not have the declared shape; the semantic checks
         # below would only repeat the same finding with a worse message.
-        return errors
-    return _semantic_errors(document, Path(source))
+        return errors, {}
+    types, type_errors = _resolve_entity_types(
+        document, Path(source), entities_dirs, entities_dir=entities_dir
+    )
+    errors = list(type_errors)
+    errors.extend(_semantic_errors(document, Path(source), types))
+    return errors, types
 
 
-def parse_device(document: Any, source: Path | str) -> DeviceContract:
+def validate_device_document(
+    document: Any,
+    source: Path | str,
+    schema: Mapping[str, Any] | None = None,
+    entities_dirs: Sequence[Path] | Path | None = None,
+    *,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> list[str]:
+    """Return every problem of a device contract document (empty when valid)."""
+
+    errors, _ = _validate_device(
+        document, source, schema, entities_dirs, entities_dir
+    )
+    return errors
+
+
+def parse_device(
+    document: Any,
+    source: Path | str,
+    entities_dirs: Sequence[Path] | Path | None = None,
+    *,
+    entities_dir: Sequence[Path] | Path | None = None,
+) -> DeviceContract:
     """Validate ``document`` and build the :class:`DeviceContract` model."""
 
-    errors = validate_device_document(document, source)
+    errors, types = _validate_device(
+        document, source, None, entities_dirs, entities_dir
+    )
     if errors:
         raise ContractError("\n".join(errors))
-    return _build_device(document, Path(source))
+    return _build_device(document, Path(source), types)
 
 
-def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
+def _semantic_errors(
+    document: Mapping[str, Any],
+    source: Path,
+    entity_types: Mapping[str, Any] | None = None,
+) -> list[str]:
     errors: list[str] = []
+    entity_types = entity_types or {}
 
     device = document["device"]
     if device["id"] != source.stem:
@@ -201,12 +370,14 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
 
     for entity in document["entities"]:
         where = f"{source}: entity '{entity['id']}'"
-        errors.extend(_unique_ids([item["id"] for item in entity.get("state", [])], where, "state field"))
-        errors.extend(_unique_ids(list(entity.get("events", [])), where, "event"))
-        for item in entity.get("state", []):
-            errors.extend(_field_errors(item, f"{where} state '{item['id']}'", allow_required=False))
-
-        errors.extend(_integration_errors(entity, document["commands"], where))
+        declared = entity_types.get(entity.get("type"))
+        if declared is None:
+            continue
+        raw = {
+            "state": declared.document.get("state", []) if declared.document else [],
+            "integration": declared.document.get("integration") if declared.document else None,
+        }
+        errors.extend(_integration_errors(raw, document["commands"], where))
 
     for command in document["commands"]:
         where = f"{source}: command '{command['id']}'"
@@ -220,7 +391,13 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
     return errors
 
 
-def _integration_errors(entity: Mapping[str, Any], commands: Sequence[Mapping[str, Any]], where: str) -> list[str]:
+def _integration_errors(
+    entity: Mapping[str, Any],
+    commands: Sequence[Mapping[str, Any]],
+    where: str,
+    *,
+    check_commands: bool = True,
+) -> list[str]:
     """Check the ``integration`` block of an entity against its own model."""
 
     light = entity.get("integration")
@@ -233,7 +410,7 @@ def _integration_errors(entity: Mapping[str, Any], commands: Sequence[Mapping[st
     power = state.get(light["power"])
     if power is None or power["type"] != "bool":
         errors.append(f"{where}: integration.power '{light['power']}' must be a bool state field")
-    if light["power_command"] not in command_ids:
+    if check_commands and light["power_command"] not in command_ids:
         errors.append(f"{where}: integration.power_command '{light['power_command']}' is not a command")
 
     if ("level" in light) != ("level_command" in light):
@@ -246,15 +423,16 @@ def _integration_errors(entity: Mapping[str, Any], commands: Sequence[Mapping[st
             )
         elif not 1 <= level["max"] <= 65535 or level.get("min", 0) != 0:
             errors.append(f"{where}: integration.level must range 0..max with max in 1..65535")
-        if light["level_command"] not in command_ids:
-            errors.append(f"{where}: integration.level_command '{light['level_command']}' is not a command")
-        else:
-            level_command = next(c for c in commands if c["id"] == light["level_command"])
-            if "brightness" not in [p["id"] for p in level_command.get("params", [])]:
-                errors.append(
-                    f"{where}: integration.level_command '{light['level_command']}' must take a "
-                    "'brightness' parameter (the adapter sends {\"brightness\": N})"
-                )
+        if check_commands:
+            if light["level_command"] not in command_ids:
+                errors.append(f"{where}: integration.level_command '{light['level_command']}' is not a command")
+            else:
+                level_command = next(c for c in commands if c["id"] == light["level_command"])
+                if "brightness" not in [p["id"] for p in level_command.get("params", [])]:
+                    errors.append(
+                        f"{where}: integration.level_command '{light['level_command']}' must take a "
+                        "'brightness' parameter (the adapter sends {\"brightness\": N})"
+                    )
     return errors
 
 
@@ -348,26 +526,35 @@ def _build_light(raw: Mapping[str, Any] | None) -> LightMapping | None:
     )
 
 
-def _build_device(document: Mapping[str, Any], source: Path) -> DeviceContract:
+def _build_device(
+    document: Mapping[str, Any],
+    source: Path,
+    entity_types: Mapping[str, Any] | None = None,
+) -> DeviceContract:
     device = document["device"]
+    entity_types = entity_types or {}
+    entities: list[Entity] = []
+    for entity in document["entities"]:
+        declared = entity_types[entity["type"]]
+        entities.append(
+            Entity(
+                id=entity["id"],
+                name=entity["name"],
+                kind=declared.kind,
+                description=declared.description,
+                state=declared.state,
+                events=tuple(event.id for event in declared.events),
+                light=declared.light,
+                type=entity["type"],
+            )
+        )
     return DeviceContract(
         schema_version=document["schema_version"],
         id=device["id"],
         name=device["name"],
         description=device.get("description", ""),
         profile=device.get("profile", ""),
-        entities=tuple(
-            Entity(
-                id=entity["id"],
-                name=entity["name"],
-                kind=entity["kind"],
-                description=entity.get("description", ""),
-                state=tuple(_build_field(item) for item in entity.get("state", [])),
-                events=tuple(entity.get("events", ())),
-                light=_build_light(entity.get("integration")),
-            )
-            for entity in document["entities"]
-        ),
+        entities=tuple(entities),
         commands=tuple(
             Command(
                 id=command["id"],

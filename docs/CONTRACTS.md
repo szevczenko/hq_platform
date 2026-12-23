@@ -15,8 +15,11 @@ document and once in C - guarantees that they diverge.
 generates the C side from it:
 
 ```text
-contracts/devices/<id>.yaml      device model (entities, commands, parameters)
+contracts/entities/<type>.yaml  entity type: state fields, events, integration
         |
+        +--> tools/codegen/generate.py -----+
+contracts/devices/<id>.yaml    device model (entity instances, commands,
+        |                       parameters)
         +--> tools/codegen/generate.py --> build/gen/hq_contract_<id>.h
 contracts/mqtt.asyncapi.yaml     topic and payload contract
         |
@@ -42,12 +45,20 @@ contracts/
 │  ├─ schema.json          JSON Schema (2020-12) of a device descriptor
 │  ├─ puzzle_rfid.yaml     escape-room RFID puzzle node
 │  └─ rgb_lamp.yaml        smart-home RGB lamp
+├─ entities/
+│  ├─ schema.json          JSON Schema (2020-12) of an entity type descriptor
+│  ├─ input.yaml           escape-room entity types
+│  ├─ output.yaml
+│  ├─ rfid_reader.yaml
+│  ├─ puzzle.yaml
+│  └─ rgb_light.yaml       smart-home entity type of the RGB lamp
 └─ mqtt.asyncapi.yaml      AsyncAPI 3.0 topic and payload contract
 
 tools/codegen/
 ├─ contract.py             device descriptor: loading, validation, model
+├─ entity_type.py          entity type descriptor: loading, validation, model
 ├─ asyncapi.py             MQTT contract: loading, validation, topics
-├─ cheader.py              C header rendering
+├─ cheader.py             C header rendering
 ├─ generate.py             CLI: contracts -> headers
 ├─ validate.py             CLI: validate everything (CI gate)
 └─ README.md               short usage reference
@@ -66,10 +77,14 @@ object-dictionary sources. It is deliberately not part of the format yet.
 
 One file per device: `contracts/devices/<id>.yaml`. The file name **must** equal
 `device.id`; the generator rejects a mismatch because the identifier is the
-prefix of every generated C symbol.
+prefix of every generated C symbol. A device descriptor is version 2 of the
+format: it lists entity *instances* that reference the entity types of
+`contracts/entities/` (or of an extra entity directory), plus the device-wide
+commands and parameters. Inline entity definitions (a `kind`, `state` or
+`events` member of an entity) belonged to version 1 and are rejected.
 
 ```yaml
-schema_version: 1
+schema_version: 2
 
 device:
   id: puzzle_rfid            # identifier, equals the file name
@@ -77,32 +92,54 @@ device:
   description: ...           # optional, one sentence
   profile: puzzle_node       # optional, defconfig/<profile>.defconfig
 
-entities: [...]              # at least one
+entities: [...]              # at least one entity instance
 commands: [...]
 parameters: [...]
 ```
 
 ### 3.1 Entities
 
-An entity is one addressable part of the device model: a puzzle, a lock, a
-sensor, an actuator, a screen or a controller.
+An entity is one addressable part of the device model. A device lists its
+entity instances; each instance is `{id, name, type}`, where `type` names an
+entity type document (`contracts/entities/<type>.yaml` or a file of the same
+name in an entity directory passed to the tools). The type, not the device
+model, defines the state fields, the events, the presentation kind and the
+Home Assistant integration of the entity (ESCAPE_ROOM_POC §4.1).
 
 ```yaml
 entities:
   - id: puzzle
     name: RFID puzzle
-    kind: puzzle             # puzzle | lock | sensor | actuator | screen | controller
-    description: ...         # optional
-    state:                   # named state fields, in document order
-      - id: state
-        type: enum
-        values: [init, armed, active, solved, fault]
-      - id: attempts
-        type: uint
-    events:                  # event identifiers the entity can emit
-      - state_changed
-      - solved
+    type: puzzle            # contracts/entities/puzzle.yaml
+  - id: lock
+    name: Lock
+    type: output            # contracts/entities/output.yaml
 ```
+
+An entity type document defines the reusable half:
+
+```yaml
+schema_version: 1           # entity type format (contracts/entities/schema.json)
+
+type:
+  id: output                # identifier, equals the file name
+  name: Output
+  kind: actuator            # puzzle | lock | sensor | actuator | screen | controller
+  description: Generic on/off output with an optional PWM level.
+
+state:                      # named state fields, in document order
+  - id: "on"
+    type: bool
+events: []
+commands: [...]
+parameters: [...]
+integration: ...            # optional, see 3.1.1
+```
+
+The instance carries the `id` and the `name`; everything else (the kind, the
+description, the state fields, the events, the integration) comes from the
+referenced type. Entity types are validated by `tools/codegen/entity_type.py`
+against `contracts/entities/schema.json`.
 
 ### 3.1.1 Integration entities
 
@@ -112,10 +149,12 @@ generated header and pass `hq_contract_<id>_integration_entities` and
 `HQ_CONTRACT_<ID>_INTEGRATION_ENTITY_COUNT` to the integration. State paths are
 `<entity>.<state field>` in the state document the product publishes.
 
-* An entity with an `integration` block (`component: light`, `power` = a bool
-  state field, `power_command`, optionally `level` = a `uint` state field with
-  `max` and `level_command`) becomes ONE dimmable light; its other state fields
-  are not exposed.
+* An entity whose type has an `integration` block (`component: light`,
+  `power` = a bool state field, `power_command`, optionally `level` = a `uint`
+  state field with `max` and `level_command`) becomes ONE dimmable light; its
+  other state fields are not exposed. The block is part of the entity type
+  document; the commands it names are checked against the commands of the
+  device that references the type.
 * Every other entity gives one sensor per numeric, string or enum state field
   (`<entity>_<field>`, at most 32 characters; at most 8 entities in all).
   Bool fields have no sensor form and are skipped.
@@ -190,13 +229,19 @@ definition:
 `tools/codegen/contract.py` enforces, in this order:
 
 1. the document is valid YAML and not empty;
-2. the document matches `contracts/devices/schema.json` (shape, required
+2. `schema_version` is 2 - a version 1 document (inline entity definitions)
+   fails with a message that names its version;
+3. the document matches `contracts/devices/schema.json` (shape, required
    members, value domains, unknown members rejected - a new section such as
    `canopen` must be added to the schema first);
-3. the semantic rules the schema cannot express:
+4. every entity `type` resolves to a type document: the `--entities-dir`
+   directories, the `entities/` directory of the device's contract tree and
+   the repository `contracts/entities/` are searched in this order;
+5. the semantic rules the schema cannot express:
    * `device.id` equals the file name;
-   * entity, command, parameter, state field and event identifiers are unique
-     in their scope;
+   * entity, command and parameter identifiers are unique in their scope;
+   * the `integration` block of a referenced type fits the state fields of
+     that type and the commands of the device;
    * a `default` matches the declared type and lies inside `min`/`max`;
    * `min` is not greater than `max`;
    * `values` holds no duplicates;
@@ -324,18 +369,28 @@ before. Both paths are covered by broker-backed tests
 ### 5.1 Command line
 
 ```bash
-# one device, default MQTT contract (contracts/mqtt.asyncapi.yaml)
+# one device, default MQTT contract (contracts/mqtt.asyncapi.yaml) and the
+# entity types of contracts/entities/
 python tools/codegen/generate.py contracts/devices/puzzle_rfid.yaml --out build/gen
 
 # several devices at once; the topic header is written once
 python tools/codegen/generate.py contracts/devices/*.yaml --out build/gen
 
-# validate only (no output) - the CI schema gate
+# a product contract tree with its own entity types (repeatable option)
+python tools/codegen/generate.py product/devices/my_device.yaml --out build/gen \
+    --entities-dir product/entities --entities-dir shared/entities
+
+# validate only (no output) - the CI schema gate; --contracts selects a
+# contract tree, --entities-dir adds extra entity type directories (repeatable)
 python tools/codegen/validate.py
+python tools/codegen/validate.py --contracts product/ --entities-dir shared/entities
 ```
 
-Both commands exit with status 1 and print `error: ...` on stderr when a
-contract is invalid; `generate.py` writes nothing in that case.
+Both tools resolve an entity `type` through the `--entities-dir` directories,
+then the `entities/` directory of the device's contract tree
+(`contracts/entities/` for the repository), and they exit with status 1 and
+print `error: ...` on stderr when a contract is invalid; `generate.py` writes
+nothing in that case.
 
 ### 5.2 Generated files
 

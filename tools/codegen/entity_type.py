@@ -60,6 +60,11 @@ class EntityType:
     commands: tuple[contract.Command, ...] = ()
     parameters: tuple[contract.ValueField, ...] = ()
     source: Path | None = dataclass_field(default=None, compare=False)
+    kind: str = "sensor"
+    light: contract.LightMapping | None = None
+    document: Mapping[str, Any] | None = dataclass_field(
+        default=None, compare=False, repr=False
+    )
 
 
 EntityTypeContract = EntityType
@@ -191,6 +196,19 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
             )
         )
 
+    if document.get("integration") is not None:
+        errors.extend(
+            contract._integration_errors(
+                {
+                    "state": document["state"],
+                    "integration": document["integration"],
+                },
+                [],
+                f"{source}: entity type '{declared['id']}'",
+                check_commands=False,
+            )
+        )
+
     return errors
 
 
@@ -215,6 +233,7 @@ def _build_entity_type(document: Mapping[str, Any], source: Path) -> EntityType:
         id=declared["id"],
         name=declared["name"],
         description=declared.get("description", ""),
+        kind=declared.get("kind") or document.get("kind") or "sensor",
         state=tuple(contract._build_field(item) for item in document["state"]),
         events=tuple(_build_event(event) for event in document["events"]),
         commands=tuple(
@@ -230,5 +249,7 @@ def _build_entity_type(document: Mapping[str, Any], source: Path) -> EntityType:
         parameters=tuple(
             contract._build_field(item) for item in document["parameters"]
         ),
+        light=contract._build_light(document.get("integration")),
+        document=document,
         source=source,
     )

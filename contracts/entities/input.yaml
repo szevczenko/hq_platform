@@ -7,6 +7,7 @@ schema_version: 1
 type:
   id: input
   name: Input
+  kind: sensor
   description: Debounced digital input with an active state.
 
 state:

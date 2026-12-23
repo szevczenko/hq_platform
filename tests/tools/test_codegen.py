@@ -49,10 +49,10 @@ OSAL_INCLUDE = REPO_ROOT / "src" / "core" / "hq_osal" / "include"
 
 
 def base_device() -> dict:
-    """A minimal valid device contract document."""
+    """A minimal valid version 2 device contract document."""
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "device": {
             "id": "demo_device",
             "name": "Demo device",
@@ -63,12 +63,7 @@ def base_device() -> dict:
             {
                 "id": "light",
                 "name": "Light",
-                "kind": "actuator",
-                "state": [
-                    {"id": "power", "type": "bool"},
-                    {"id": "mode", "type": "enum", "values": ["off", "on"]},
-                ],
-                "events": ["state_changed"],
+                "type": "demo_type",
             }
         ],
         "commands": [
@@ -99,12 +94,31 @@ def write_device(directory: Path, document: dict, name: str = "demo_device") -> 
     return path
 
 
-def invalid(document: dict, directory: Path, name: str = "demo_device") -> str:
+def write_entities(directory: Path, *documents: dict) -> Path:
+    """Write entity type documents into ``<directory>/entities`` and return the dir."""
+
+    entity_dir = directory / "entities"
+    entity_dir.mkdir(parents=True, exist_ok=True)
+    for document in documents or (base_entity_type(),):
+        type_id = document["type"]["id"]
+        (entity_dir / f"{type_id}.yaml").write_text(
+            yaml.safe_dump(document, sort_keys=False), encoding="utf-8"
+        )
+    return entity_dir
+
+
+def invalid(
+    document: dict,
+    directory: Path,
+    name: str = "demo_device",
+    entity_types: list[dict] | None = None,
+) -> str:
     """Validate ``document`` and return the error message it produces."""
 
+    entity_dir = write_entities(directory, *(entity_types or [base_entity_type()]))
     path = write_device(directory, document, name)
     with pytest.raises(contract.ContractError) as error:
-        contract.load_device(path)
+        contract.load_device(path, entities_dirs=[entity_dir])
     return str(error.value)
 
 
@@ -161,13 +175,27 @@ def test_validate_cli_rejects_a_broken_contract_tree(tmp_path, capsys):
 def test_generate_writes_headers_with_the_contract_identifiers(tmp_path):
     """The generated device header carries the identifiers of the contract."""
 
+    entity_dir = write_entities(tmp_path, base_entity_type())
     device_path = write_device(tmp_path, base_device())
     out_dir = tmp_path / "gen"
 
-    assert generate.main([str(device_path), "--out", str(out_dir)]) == 0
+    assert (
+        generate.main(
+            [
+                str(device_path),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
 
     topics_header = out_dir / cheader.topics_header_name()
-    device_header = out_dir / cheader.device_header_name(contract.load_device(device_path))
+    device_header = out_dir / cheader.device_header_name(
+        contract.load_device(device_path, entities_dirs=[entity_dir])
+    )
     assert topics_header.is_file()
     assert device_header.is_file()
 
@@ -238,11 +266,11 @@ def test_generate_reports_every_finding_of_a_document(tmp_path):
     """Validation reports all problems of a document, not only the first one."""
 
     document = base_device()
-    document["entities"][0]["state"].append({"id": "power", "type": "bool"})
+    document["entities"].append(copy.deepcopy(document["entities"][0]))
     document["parameters"][0]["default"] = 999999
     message = invalid(document, tmp_path)
 
-    assert "duplicate state field identifier 'power'" in message
+    assert "duplicate entity identifier 'light'" in message
     assert "above max" in message
 
 
@@ -294,13 +322,31 @@ def test_generated_header_compiles_in_the_example(tmp_path):
 def test_generated_header_compiles_with_empty_metadata_tables(tmp_path):
     """A contract without state, events, commands or parameters still compiles."""
 
+    bare_type = base_entity_type()
+    bare_type["type"]["id"] = "bare_type"
+    bare_type["state"] = []
+    bare_type["events"] = []
+    bare_type["commands"] = []
+    bare_type["parameters"] = []
+    entity_dir = write_entities(tmp_path, bare_type)
     document = base_device()
-    document["entities"] = [{"id": "thing", "name": "Thing", "kind": "sensor"}]
+    document["entities"] = [{"id": "thing", "name": "Thing", "type": "bare_type"}]
     document["commands"] = []
     document["parameters"] = []
     device_path = write_device(tmp_path, document)
     out_dir = tmp_path / "gen"
-    assert generate.main([str(device_path), "--out", str(out_dir)]) == 0
+    assert (
+        generate.main(
+            [
+                str(device_path),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
 
     source = tmp_path / "bare.c"
     source.write_text(
@@ -378,16 +424,24 @@ def _duplicate_enum_value(document: dict) -> None:
             id="identifier-pattern",
         ),
         pytest.param(
-            lambda document: document["entities"][0].update({"kind": "gadget"}),
-            "is not one of",
-            id="unknown-kind",
+            lambda document: document["entities"][0].update({"state": []}),
+            "Additional properties are not allowed",
+            id="inline-state",
         ),
         pytest.param(
-            lambda document: document["entities"][0]["state"].append(
-                {"id": "mode", "type": "enum", "values": ["off", "on"]}
-            ),
-            "duplicate state field identifier 'mode'",
-            id="duplicate-state-field",
+            lambda document: document["entities"][0].update({"events": []}),
+            "Additional properties are not allowed",
+            id="inline-events",
+        ),
+        pytest.param(
+            lambda document: document["entities"][0].update({"type": "absent_type"}),
+            "unknown entity type 'absent_type'",
+            id="unknown-entity-type",
+        ),
+        pytest.param(
+            lambda document: document["entities"][0].update({"description": "inline"}),
+            "Additional properties are not allowed",
+            id="inline-entity-description",
         ),
         pytest.param(
             lambda document: document["entities"].append(copy.deepcopy(document["entities"][0])),
@@ -410,9 +464,9 @@ def _duplicate_enum_value(document: dict) -> None:
             id="min-above-max",
         ),
         pytest.param(
-            lambda document: document["entities"][0]["state"][0].update({"required": True}),
+            lambda document: document["parameters"][0].update({"required": True}),
             "'required' is only meaningful on command parameters",
-            id="required-on-state",
+            id="required-on-parameter",
         ),
         pytest.param(
             lambda document: document["parameters"][0].update({"type": "enum"}),
@@ -470,6 +524,293 @@ def test_missing_file_is_reported(tmp_path):
     with pytest.raises(contract.ContractError) as error:
         contract.load_device(tmp_path / "absent.yaml")
     assert "cannot read file" in str(error.value)
+
+
+def test_version_1_device_document_is_rejected_with_the_version(tmp_path):
+    """A stale version 1 descriptor fails validation naming its version."""
+
+    document = base_device()
+    document["schema_version"] = 1
+    message = invalid(document, tmp_path)
+
+    assert "schema_version 1" in message
+    assert "version 1" in message
+    assert "expected schema_version 2" in message
+
+
+def test_entities_dir_is_searched_by_generate(tmp_path):
+    """A product entity type next to its device resolves through --entities-dir."""
+
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    device_path = write_device(tmp_path, base_device())
+    out_dir = tmp_path / "gen"
+
+    assert (
+        generate.main(
+            [
+                str(device_path),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
+    assert (out_dir / "hq_contract_demo_device.h").is_file()
+
+
+def test_repeatable_entities_dir_loads_types_from_every_directory(tmp_path):
+    """--entities-dir is repeatable and every directory contributes types."""
+
+    first_type = base_entity_type()
+    first_type["type"]["id"] = "first_type"
+    second_type = base_entity_type()
+    second_type["type"]["id"] = "second_type"
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    write_entity_type(first_dir, first_type, name="first_type")
+    write_entity_type(second_dir, second_type, name="second_type")
+
+    device = base_device()
+    device["entities"] = [
+        {"id": "one", "name": "One", "type": "first_type"},
+        {"id": "two", "name": "Two", "type": "second_type"},
+    ]
+    device_path = write_device(tmp_path, device)
+    out_dir = tmp_path / "gen"
+
+    assert (
+        generate.main(
+            [
+                str(device_path),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(first_dir),
+                "--entities-dir",
+                str(second_dir),
+            ]
+        )
+        == 0
+    )
+    text = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
+    assert "HQ_CONTRACT_DEMO_DEVICE_ENTITY_ONE = 0" in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_ENTITY_TWO = 1" in text
+
+
+def test_validate_cli_accepts_entities_dir(tmp_path, capsys):
+    """The contracts gate resolves types from a supplied entity directory too."""
+
+    contracts_dir = tmp_path / "contracts"
+    (contracts_dir / "devices").mkdir(parents=True)
+    shutil.copy(MQTT_CONTRACT, contracts_dir / "mqtt.asyncapi.yaml")
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    write_device(contracts_dir / "devices", base_device())
+
+    assert (
+        validate.main(
+            ["--contracts", str(contracts_dir), "--entities-dir", str(entity_dir)]
+        )
+        == 0
+    )
+    assert "ok:" in capsys.readouterr().out
+
+
+def test_validate_cli_prefers_an_extra_entities_dir_over_the_contracts_tree(
+    tmp_path, capsys
+):
+    """The gate resolves a shadowed type the way the generator does."""
+
+    contracts_dir = tmp_path / "contracts"
+    shutil.copytree(DEVICES_DIR, contracts_dir / "devices")
+    shutil.copytree(ENTITIES_DIR, contracts_dir / "entities")
+    shutil.copy(MQTT_CONTRACT, contracts_dir / "mqtt.asyncapi.yaml")
+
+    shadow = base_entity_type()
+    shadow["type"]["id"] = "rgb_light"
+    shadow["integration"] = {
+        "component": "light",
+        "power": "power",
+        "power_command": "absent_command",
+    }
+    extra_dir = tmp_path / "extra"
+    extra_dir.mkdir()
+    write_entity_type(extra_dir, shadow, name="rgb_light")
+
+    assert (
+        validate.main(
+            ["--contracts", str(contracts_dir), "--entities-dir", str(extra_dir)]
+        )
+        == 1
+    )
+    assert (
+        "integration.power_command 'absent_command' is not a command"
+        in capsys.readouterr().err
+    )
+
+
+def test_generate_prefers_an_extra_entities_dir_over_the_shipped_one(tmp_path):
+    """An extra --entities-dir shadows a type of contracts/entities/."""
+
+    shadow = base_entity_type()
+    shadow["type"]["id"] = "rgb_light"
+    shadow["state"] = [{"id": "power", "type": "bool"}, {"id": "glow", "type": "uint"}]
+    extra_dir = tmp_path / "extra"
+    extra_dir.mkdir()
+    write_entity_type(extra_dir, shadow, name="rgb_light")
+    out_dir = tmp_path / "gen"
+
+    assert (
+        generate.main(
+            [
+                str(DEVICES_DIR / "rgb_lamp.yaml"),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(extra_dir),
+            ]
+        )
+        == 0
+    )
+    lamp = (out_dir / "hq_contract_rgb_lamp.h").read_text(encoding="utf-8")
+    assert "HQ_CONTRACT_RGB_LAMP_STATE_LIGHT_GLOW = 1" in lamp
+    assert "HQ_CONTRACT_RGB_LAMP_STATE_LIGHT_BRIGHTNESS" not in lamp
+
+
+def test_generate_and_validate_resolve_a_duplicate_type_of_the_contracts_tree(
+    tmp_path, capsys
+):
+    """A type redefined by a custom contracts tree shadows the shipped one in
+    both tools, without an extra --entities-dir."""
+
+    contracts_dir = tmp_path / "contracts"
+    shutil.copytree(DEVICES_DIR, contracts_dir / "devices")
+    shutil.copy(MQTT_CONTRACT, contracts_dir / "mqtt.asyncapi.yaml")
+    tree_entities = contract.entities_dir_of(contracts_dir / "devices")
+    tree_entities.mkdir()
+
+    shadow = base_entity_type()
+    shadow["type"]["id"] = "rgb_light"
+    shadow["integration"] = {
+        "component": "light",
+        "power": "power",
+        "power_command": "absent_command",
+    }
+    write_entity_type(tree_entities, shadow, name="rgb_light")
+
+    out_dir = tmp_path / "gen"
+    assert (
+        generate.main(
+            [str(contracts_dir / "devices" / "rgb_lamp.yaml"), "--out", str(out_dir)]
+        )
+        == 1
+    )
+    assert (
+        "integration.power_command 'absent_command' is not a command"
+        in capsys.readouterr().err
+    )
+    assert validate.main(["--contracts", str(contracts_dir)]) == 1
+    assert (
+        "integration.power_command 'absent_command' is not a command"
+        in capsys.readouterr().err
+    )
+
+
+def test_validate_cli_resolves_a_repository_type_without_a_local_entities_dir(
+    tmp_path, capsys
+):
+    """A custom tree without entities/ validates a device of a shipped type."""
+
+    contracts_dir = tmp_path / "contracts"
+    (contracts_dir / "devices").mkdir(parents=True)
+    shutil.copy(MQTT_CONTRACT, contracts_dir / "mqtt.asyncapi.yaml")
+    shutil.copy(DEVICES_DIR / "rgb_lamp.yaml", contracts_dir / "devices")
+
+    assert validate.main(["--contracts", str(contracts_dir)]) == 0
+    assert "ok:" in capsys.readouterr().out
+
+
+def test_generate_resolves_each_device_from_its_own_contract_tree(tmp_path):
+    """Two trees may define the same type differently; each device reads its own."""
+
+    out_dir = tmp_path / "gen"
+    for tree, field_id in (("first", "glow_first"), ("second", "glow_second")):
+        tree_entities = tmp_path / tree / "entities"
+        tree_entities.mkdir(parents=True)
+        type_document = base_entity_type()
+        type_document["state"] = [
+            {"id": "power", "type": "bool"},
+            {"id": field_id, "type": "uint"},
+        ]
+        write_entity_type(tree_entities, type_document)
+
+        document = base_device()
+        document["device"]["id"] = f"demo_{tree}"
+        devices_dir = tmp_path / tree / "devices"
+        devices_dir.mkdir(parents=True)
+        write_device(devices_dir, document, name=f"demo_{tree}")
+
+    assert (
+        generate.main(
+            [
+                str(tmp_path / "first" / "devices" / "demo_first.yaml"),
+                str(tmp_path / "second" / "devices" / "demo_second.yaml"),
+                "--out",
+                str(out_dir),
+            ]
+        )
+        == 0
+    )
+
+    first = (out_dir / "hq_contract_demo_first.h").read_text(encoding="utf-8")
+    second = (out_dir / "hq_contract_demo_second.h").read_text(encoding="utf-8")
+    assert "HQ_CONTRACT_DEMO_FIRST_STATE_LIGHT_GLOW_FIRST = 1" in first
+    assert "HQ_CONTRACT_DEMO_FIRST_STATE_LIGHT_GLOW_SECOND" not in first
+    assert "HQ_CONTRACT_DEMO_SECOND_STATE_LIGHT_GLOW_SECOND = 1" in second
+    assert "HQ_CONTRACT_DEMO_SECOND_STATE_LIGHT_GLOW_FIRST" not in second
+
+
+def test_an_entity_description_comes_from_its_type(tmp_path):
+    """The entity instance carries the description of the type it references."""
+
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    device = contract.load_device(
+        write_device(tmp_path, base_device()), entities_dirs=[entity_dir]
+    )
+
+    assert device.entities[0].description == "Entity type used by the generator tests."
+
+
+def test_generated_headers_keep_the_consumed_entity_and_state_symbols(tmp_path):
+    """The entity, state and integration symbols the consumers use are preserved."""
+
+    out_dir = tmp_path / "gen"
+    assert generate.main([str(DEVICES_DIR / "puzzle_rfid.yaml"), "--out", str(out_dir)]) == 0
+    assert generate.main([str(DEVICES_DIR / "rgb_lamp.yaml"), "--out", str(out_dir)]) == 0
+
+    puzzle = (out_dir / "hq_contract_puzzle_rfid.h").read_text(encoding="utf-8")
+    assert "HQ_CONTRACT_PUZZLE_RFID_ENTITY_PUZZLE = 0" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_ENTITY_LOCK = 1" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_STATE_PUZZLE_STATE = 0" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_ENTITY_LOCK_KIND HQ_CONTRACT_PUZZLE_RFID_KIND_ACTUATOR" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_ENTITY_LOCK_EVENT_COUNT 0u" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_STATE_LOCK_ON = 4" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_STATE_LOCK_LEVEL = 5" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_STATE_LOCK_LEVEL_UNIT" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_CMD_SOLVE_PARAM_REASON_DEFAULT_NAME" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_PARAM_TIMEOUT_MS_DEFAULT" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_PARAM_LOCK_TYPE_VALUES" in puzzle
+    assert '.id = "lock_level"' in puzzle
+
+    lamp = (out_dir / "hq_contract_rgb_lamp.h").read_text(encoding="utf-8")
+    assert "HQ_CONTRACT_RGB_LAMP_ENTITY_LIGHT = 0" in lamp
+    assert "HQ_CONTRACT_RGB_LAMP_STATE_LIGHT_POWER = 0" in lamp
+    assert "HQ_CONTRACT_RGB_LAMP_STATE_LIGHT_BRIGHTNESS = 1" in lamp
+    assert "HQ_CONTRACT_RGB_LAMP_INTEGRATION_ENTITY_COUNT 1u" in lamp
+    assert "hq_contract_rgb_lamp_integration_entities" in lamp
 
 
 # --------------------------------------------------------------------------
@@ -534,7 +875,7 @@ def invalid_entity_type(
 
 
 def test_repository_entity_types_are_valid():
-    """The four shipped entity types validate and match ESCAPE_ROOM_POC §4.1."""
+    """The shipped entity types validate and match ESCAPE_ROOM_POC §4.1."""
 
     paths = sorted(ENTITIES_DIR.glob("*.yaml"))
     assert {path.stem for path in paths} == {
@@ -542,6 +883,7 @@ def test_repository_entity_types_are_valid():
         "output",
         "rfid_reader",
         "puzzle",
+        "rgb_light",
     }
 
     types = {path.stem: entity_type.load_entity_type(path) for path in paths}
@@ -598,6 +940,17 @@ def test_repository_entity_types_are_valid():
         "write",
         "unlock",
     }
+
+    assert types["rgb_light"].kind == "actuator"
+    assert [field.id for field in types["rgb_light"].state] == [
+        "power",
+        "brightness",
+        "color",
+    ]
+    assert types["rgb_light"].light is not None
+    assert types["rgb_light"].light.power == "power"
+    assert types["rgb_light"].light.level == "brightness"
+    assert types["rgb_light"].light.level_command == "set_brightness"
 
 
 def test_validate_cli_rejects_a_broken_entity_type(tmp_path, capsys):
@@ -1049,27 +1402,50 @@ def test_integration_table_compiles_and_is_opt_in(tmp_path):
     ],
 )
 def test_integration_block_is_checked(tmp_path, mutation, message):
-    document = base_device()
-    document["entities"][0]["state"].append({"id": "level", "type": "uint", "min": 0, "max": 10})
-    document["entities"][0]["integration"] = {
+    entity_document = base_entity_type()
+    entity_document["state"].append(
+        {"id": "level", "type": "uint", "min": 0, "max": 10}
+    )
+    entity_document["integration"] = {
         "component": "light",
         "power": "power",
         "power_command": "set_power",
         "level": "level",
         "level_command": "set_power",
     }
-    mutation(document["entities"][0]["integration"])
-    assert message in invalid(document, tmp_path)
+    mutation(entity_document["integration"])
+    entity_dir = write_entities(tmp_path, entity_document)
+    device_path = write_device(tmp_path, base_device())
+    with pytest.raises(contract.ContractError) as error:
+        contract.load_device(device_path, entities_dirs=[entity_dir])
+    assert message in str(error.value)
 
 
 def test_unbuildable_integration_table_breaks_only_opt_in_consumers(tmp_path):
+    entity_document = base_entity_type()
+    entity_document["type"]["id"] = "environment"
+    entity_document["state"] = [{"id": "humidity_percent", "type": "uint"}]
+    entity_document["events"] = []
+    entity_document["commands"] = []
+    entity_document["parameters"] = []
+    entity_dir = write_entities(tmp_path, entity_document)
     document = base_device()
     document["entities"] = [
-        {"id": "environment_sensor", "name": "Env", "kind": "sensor",
-         "state": [{"id": "humidity_percent", "type": "uint"}]}
+        {"id": "environment_sensor", "name": "Env", "type": "environment"}
     ]
     out_dir = tmp_path / "gen"
-    assert generate.main([str(write_device(tmp_path, document)), "--out", str(out_dir)]) == 0
+    assert (
+        generate.main(
+            [
+                str(write_device(tmp_path, document)),
+                "--out",
+                str(out_dir),
+                "--entities-dir",
+                str(entity_dir),
+            ]
+        )
+        == 0
+    )
     header = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
     assert '#error "integration entity table:' in header
     include = REPO_ROOT / "src" / "integrations" / "hq_integration" / "include"
@@ -1078,19 +1454,38 @@ def test_unbuildable_integration_table_breaks_only_opt_in_consumers(tmp_path):
     _compile(plain, [out_dir, include], tmp_path / "plain")  # does not opt in: fine
 
 
-def test_integration_table_rejects_clashes():
-    base = contract.parse_device(base_device(), "demo_device.yaml")
+def test_integration_table_rejects_clashes(tmp_path):
+    entity_dir = tmp_path / "entities"
+    entity_dir.mkdir()
+    both = base_entity_type()
+    both["type"]["id"] = "clash_type"
+    both["state"] = [
+        {"id": "lock_state", "type": "uint"},
+        {"id": "state", "type": "uint"},
+    ]
+    both["events"] = []
+    both["commands"] = []
+    both["parameters"] = []
+    write_entity_type(entity_dir, both, name="clash_type")
+
     doc = base_device()
     doc["entities"] = [
-        {"id": "door", "name": "D", "kind": "sensor", "state": [{"id": "lock_state", "type": "uint"}]},
-        {"id": "door_lock", "name": "L", "kind": "sensor", "state": [{"id": "state", "type": "uint"}]},
+        {"id": "door", "name": "D", "type": "clash_type"},
+        {"id": "door_lock", "name": "L", "type": "clash_type"},
     ]
-    device = contract.parse_device(doc, "demo_device.yaml")
+    device = contract.parse_device(doc, "demo_device.yaml", entities_dirs=[entity_dir])
     with pytest.raises(contract.ContractError, match="occurs twice"):
         cheader.integration_entities(device)
-    doc["entities"] = [
-        {"id": "c", "name": "C", "kind": "sensor", "state": [{"id": "values", "type": "uint"}]}
-    ]
+
+    values_type = base_entity_type()
+    values_type["type"]["id"] = "values_type"
+    values_type["state"] = [{"id": "values", "type": "uint"}]
+    values_type["events"] = []
+    values_type["commands"] = []
+    values_type["parameters"] = []
+    write_entity_type(entity_dir, values_type, name="values_type")
+    doc["entities"] = [{"id": "c", "name": "C", "type": "values_type"}]
     with pytest.raises(contract.ContractError, match="dict method"):
-        cheader.integration_entities(contract.parse_device(doc, "demo_device.yaml"))
-    assert base is not None
+        cheader.integration_entities(
+            contract.parse_device(doc, "demo_device.yaml", entities_dirs=[entity_dir])
+        )

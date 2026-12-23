@@ -9,6 +9,7 @@ schema_version: 1
 type:
   id: puzzle
   name: Puzzle
+  kind: puzzle
   description: State machine of a puzzle with local solve logic.
 
 state:
