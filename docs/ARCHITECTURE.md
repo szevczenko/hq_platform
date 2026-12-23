@@ -20,7 +20,7 @@ hq_platform/
 ├─ core/            hq_osal, hq_storage, hq_app_services
 ├─ hal/             hq_hal
 ├─ io/              hq_input, hq_output
-├─ domain/          hq_liveness, hq_entity, hq_puzzle
+├─ domain/          hq_liveness, hq_entity, hq_entity_blocks, hq_puzzle
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard,
@@ -36,7 +36,7 @@ The paths below `src/` are the ones that exist in this tree:
 | hal | `src/hal/hq_hal` |
 | fieldbus | `src/fieldbus/hq_can`, `src/fieldbus/hq_j1939`, `src/fieldbus/hq_canopen` |
 | io | `src/io/hq_input`, `src/io/hq_output` |
-| domain | `src/domain/hq_liveness`, `src/domain/hq_entity`, `src/domain/hq_puzzle` |
+| domain | `src/domain/hq_liveness`, `src/domain/hq_entity`, `src/domain/hq_entity_blocks`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
 | integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered` |
 | tools | `src/tools/hq_cmd` |
@@ -55,10 +55,11 @@ needs one must provide it outside the platform. (`hq_app_state` has its own
 
 The domain layer is populated by `hq_liveness` (heartbeat watchdog, manual mode,
 timeout policy), `hq_entity` (contract-generated entity descriptors and typed,
-allocation-free state access) and `hq_puzzle` (escape-room puzzle API: C vtable,
-state machine, static puzzle list and startup configuration loading). A domain
-component may use only the core and io interfaces; channels, storage, clock and
-transport are injected by the profile.
+allocation-free state access), `hq_entity_blocks` (input events, output commands
+and fail-safe behavior over the I/O interfaces) and `hq_puzzle` (escape-room
+puzzle API: C vtable, state machine, static puzzle list and startup
+configuration loading). A domain component may use only the core and io
+interfaces; channels, storage, clock and transport are injected by the profile.
 
 The fieldbus layer is populated by `hq_can` (the CAN service: controller
 ownership, dispatch to consumers by identifier and mask, serialised transmit,
@@ -178,9 +179,9 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
 | `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
 | `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
@@ -195,14 +196,14 @@ component and none of its integration-specific headers are built.
 
 The core components enabled by every profile are `hq_osal`, `hq_storage`,
 `hq_app_services`, `hq_hal`, `hq_input` and `hq_output`. The domain components
-are opt-in and default to `n`. `hq_liveness`, `hq_entity` and `hq_puzzle` are pure logic (no
-I/O or connectivity). `posix` enables all three and `posix_core_only` enables
-`hq_liveness` and `hq_puzzle`, keeping the domain unit tests (`ctest -L domain`)
-in the gate; the latter profile runs `ctest -L unit`. The profile table lists
-the components each profile enables. `hq_cmd` remains optional: the core-only profile ships
-it as the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out,
-and the ESP profiles enable it because the root ESP-IDF project builds the
-CLI demo.
+are opt-in and default to `n`. `hq_liveness`, `hq_entity` and `hq_puzzle` are pure
+logic; `hq_entity_blocks` connects entities to the injected I/O interfaces.
+`posix` enables all four and `posix_core_only` enables `hq_liveness` and
+`hq_puzzle`, keeping the domain unit tests (`ctest -L domain`) in the gate; the
+latter profile runs `ctest -L unit`. The profile table lists the components each
+profile enables. `hq_cmd` remains optional: the core-only profile ships it as
+the diagnostic tool, `posix_no_net` and `smart_home_ha` leave it out, and the
+ESP profiles enable it because the root ESP-IDF project builds the CLI demo.
 
 The lifecycle gates are profile-level symbols, not components: `posix` and
 the full ESP profiles enable the network, provisioning, TLS, sync and
@@ -218,8 +219,8 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-gate result without ESP-IDF is **26 passed, 0 failed, 7 skipped** (the seven
-skipped checks are the ESP profiles and the ESP `core_cli` build; the last
+expected gate result without ESP-IDF is **27 passed, 0 failed, 7 skipped**
+(the seven skipped checks are the ESP profiles and the ESP `core_cli` build; the last
 full run with ESP-IDF predates the CAN profiles); the recorded results are in
 `docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker

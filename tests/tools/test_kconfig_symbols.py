@@ -109,6 +109,18 @@ def test_entity_component_is_documented_and_opt_in(config):
     assert symbol.str_value == "n"
 
 
+def test_entity_blocks_component_is_documented_and_requires_entity_and_io(config):
+    """Entity blocks are opt-in and require the runtime and both I/O services."""
+
+    symbol = config.syms["HQ_ENTITY_BLOCKS"]
+    assert is_prompted(symbol), "HQ_ENTITY_BLOCKS"
+    assert is_documented(symbol), "HQ_ENTITY_BLOCKS"
+    assert symbol.str_value == "n"
+    assert {"HQ_ENTITY", "HQ_INPUT", "HQ_OUTPUT"} <= expression_names(
+        symbol.direct_dep
+    )
+
+
 def test_output_component_is_documented_and_requires_hal(config, tmp_path):
     """The output service follows the HAL like the existing input service."""
 

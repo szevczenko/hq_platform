@@ -225,6 +225,7 @@ hq_register_component(hq_output           DIR src/io/hq_output                  
 hq_register_component(hq_liveness          DIR src/domain/hq_liveness                     SYMBOL HQ_LIVENESS)
 # Header-only descriptor types consumed by contract-generated entity tables.
 hq_register_component(hq_entity            DIR src/domain/hq_entity                       SYMBOL HQ_ENTITY)
+hq_register_component(hq_entity_blocks     DIR src/domain/hq_entity_blocks                SYMBOL HQ_ENTITY_BLOCKS)
 # Escape-room puzzle API (vtable, state machine, static puzzle list, startup
 # configuration loading). Pure domain logic as well: the I/O channels, the
 # configuration store and the transport are injected by the profile.
