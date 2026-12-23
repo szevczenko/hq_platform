@@ -216,13 +216,3 @@ uint32_t osal_task_get_time_ms(void)
 
 	return (uint32_t)((ts.tv_sec * 1000U) + (ts.tv_nsec / 1000000U));
 }
-
-osal_status_t osal_task_get_free_heap_bytes(size_t *out_bytes)
-{
-	OSAL_CHECK_POINTER(out_bytes);
-
-	/* The host process has no heap of its own: its allocation comes from the
-	 * C library of the machine, and a number taken from it would describe the
-	 * machine, not the device. */
-	return OSAL_ERR_NOT_IMPLEMENTED;
-}

@@ -75,19 +75,4 @@ osal_status_t osal_task_delay_ms(uint32_t milliseconds);
  */
 uint32_t osal_task_get_time_ms(void);
 
-/**
- * @brief Free heap bytes the platform can report
- *
- * Optional capability: a platform without a heap statistic (the POSIX host
- * build) answers #OSAL_ERR_NOT_IMPLEMENTED, and a caller that wants to report
- * the free heap leaves the value out instead of publishing a number that is
- * not one. ESP-IDF reports the free heap of its default allocator.
- *
- * @param[out] out_bytes  Non-NULL, receives the number of free bytes.
- * @return OSAL_SUCCESS when @p out_bytes was filled,
- *         OSAL_INVALID_POINTER for a NULL @p out_bytes,
- *         OSAL_ERR_NOT_IMPLEMENTED when the platform offers no such statistic.
- */
-osal_status_t osal_task_get_free_heap_bytes(size_t *out_bytes);
-
 #endif /* OSAL_TASK_H */

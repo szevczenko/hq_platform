@@ -122,12 +122,8 @@ Consequences visible in the current tree:
   subscribes to the game-controller heartbeat of that room, validates the
   payload, moves the wall clock and delivers it to the registered handler.
   Events are published as `event_payload` documents (QoS 1, not retained) with
-  a monotonic `seq` and an `event_id` of `<boot id>-<seq>`, and an OSAL timer
-  publishes the `health` document (QoS 0, not retained) every
-  `HQ_NODERED_HEALTH_PERIOD_S` seconds (default 30, 0 switches it off) with the
-  uptime, the reconnect count and, on a platform that reports one
-  (`osal_task_get_free_heap_bytes()`), the free heap. Child devices answer
-  `HQ_INTEGRATION_ERR_UNSUPPORTED` until their work package lands (see
+  a monotonic `seq` and an `event_id` of `<boot id>-<seq>`. Child devices
+  answer `HQ_INTEGRATION_ERR_UNSUPPORTED` until their work package lands (see
   `src/integrations/hq_nodered/README.md`).
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules

@@ -1744,9 +1744,9 @@ NODERED_TEST_BINARY = "hq_nodered_tests"
 
 @pytest.fixture(scope="module")
 def nodered_payloads(tmp_path_factory) -> dict[str, dict]:
-    """The event and health documents hq_nodered emits, keyed by scenario.
+    """The event documents hq_nodered emits, keyed by scenario.
 
-    The schemas of the contract are validated here against the documents the C
+    The schema of the contract is validated here against the documents the C
     implementation actually publishes, so a member the schema requires, a type,
     a constant or the shape of a document cannot drift apart from the firmware
     without failing this suite.
@@ -1806,8 +1806,6 @@ def nodered_payloads(tmp_path_factory) -> dict[str, dict]:
     assert set(documents) == {
         "event_with_data",
         "event_without_data",
-        "health_with_free_heap",
-        "health_without_free_heap",
     }
     return documents
 
@@ -1850,43 +1848,6 @@ def test_mqtt_event_payload_accepts_the_document_the_bridge_publishes(
         validator.validate(
             {key: value for key, value in with_data.items() if key != "event_id"}
         )
-
-
-def test_mqtt_health_payload_accepts_the_document_the_bridge_publishes(
-    nodered_payloads,
-):
-    """The health reports of hq_nodered carry uptime and reconnects; the heap is optional."""
-
-    schema = mqtt_schema("health_payload")
-
-    assert set(schema["required"]) == {"v", "ts", "uptime_ms", "reconnects"}
-    assert schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {
-        "v",
-        "ts",
-        "uptime_ms",
-        "reconnects",
-        "free_heap_bytes",
-        "fw_version",
-        "rssi_dbm",
-    }
-
-    validator = mqtt_payload_validator("health_payload")
-    # A platform without a heap statistic publishes no `free_heap_bytes`.
-    without_heap = nodered_payloads["health_without_free_heap"]
-    with_heap = nodered_payloads["health_with_free_heap"]
-    validator.validate(without_heap)
-    validator.validate(with_heap)
-    assert set(without_heap) == set(schema["required"])
-    assert set(with_heap) == set(schema["required"]) | {"free_heap_bytes"}
-
-    # `reconnects` is required: the document always reports the session.
-    with pytest.raises(jsonschema.ValidationError):
-        validator.validate(
-            {key: value for key, value in without_heap.items() if key != "reconnects"}
-        )
-    with pytest.raises(jsonschema.ValidationError):
-        validator.validate({**without_heap, "extra": True})
 
 
 def test_mqtt_contract_documents_entity_scoped_command_names():

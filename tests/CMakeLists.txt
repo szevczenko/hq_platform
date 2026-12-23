@@ -341,6 +341,36 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building unified test application (osal_tests)")
 
+  # ---- ESP OSAL timer backend lifetime test ----
+  # Compiles the real ESP-IDF timer backend (src/core/hq_osal/esp/osal_timer_impl.c)
+  # on the host against a FreeRTOS timer test double whose xTimerDelete() only
+  # queues deletion: a callback the service task still runs after
+  # osal_timer_delete() must find the metadata alive with the callback cleared.
+  add_executable(osal_timer_esp_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/osal_timer_esp_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/freertos_timer_mock.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp/osal_timer_impl.c
+  )
+
+  target_include_directories(osal_timer_esp_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/mock
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_compile_options(osal_timer_esp_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+  target_link_libraries(osal_timer_esp_tests
+    unity
+  )
+
+  add_test(NAME osal_timer_esp_tests COMMAND osal_timer_esp_tests)
+  set_tests_properties(osal_timer_esp_tests PROPERTIES LABELS "unit;osal")
+
+  message(STATUS "Tests: Building ESP OSAL timer backend lifetime test (osal_timer_esp_tests)")
+
   # ---- HTTP OTA transport tests ----
   # Built only when the optional hq_ota_http component is enabled (it requires
   # both OSAL and Mongoose). Drives the real transport against a loopback HTTP

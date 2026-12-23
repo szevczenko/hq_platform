@@ -38,10 +38,10 @@ mqtt_config_validation_callback_t mock_config_validator = NULL;
 
 static bool s_will_failure_enabled = false;
 
-/* A component under test may publish from a thread of its own (the periodic
- * health document of the Node-RED bridge), so the publication log is guarded:
- * the record is filled in before the count that publishes it, under the same
- * mutex a reader takes, so no reader sees a half-written record. */
+/* A component under test may publish from a thread of its own, so the
+ * publication log is guarded: the record is filled in before the count that
+ * publishes it, under the same mutex a reader takes, so no reader sees a
+ * half-written record. */
 static pthread_mutex_t s_publish_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static mqtt_connect_callback_t s_connect_cb = NULL;

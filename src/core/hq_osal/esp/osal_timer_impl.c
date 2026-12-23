@@ -11,23 +11,42 @@
 #include "osal_macro.h"
 
 /**
- * Per-timer callback metadata: the callback the OSAL runs for a timer and the
- * context osal_timer_get_context() hands the application.
+ * Per-timer callback metadata: the callback the OSAL runs for a timer, the
+ * context osal_timer_get_context() hands the application, and the lifetime
+ * bookkeeping that keeps a straggler callback of a deleted timer from
+ * reaching a slot the pool already handed to a new timer.
  *
  * xTimerDelete() only queues the delete command, so a callback the timer
- * service task is running — or is about to run — for a timer reads the meta
- * after osal_timer_delete() returned. The meta is therefore never freed: the
- * non-static timers take it from a static pool, and osal_timer_delete()
- * returns the slot to the pool with the callback cleared first (a straggler
- * callback reads either the old callback, which must reject the stale
- * generation itself, or NULL, never a half-written pointer). A timer whose
- * caller supplied a static stack keeps its meta in that stack instead; the
- * caller owns its lifetime.
+ * service task is running — or is about to run — for a timer reads (and
+ * dispatches through) the meta after osal_timer_delete() returned. The meta
+ * is therefore never freed: the non-static timers take it from a static pool,
+ * and the lifetime is generation-checked and reference-counted, all under the
+ * pool lock:
+ *
+ * - `owner` is the TimerHandle_t that currently owns the meta. Dispatch and
+ *   context access compare it against the handle they were given, so a
+ *   straggler callback of a deleted timer (or a context read through a stale
+ *   handle after the slot was reused) is rejected instead of dispatching the
+ *   replacement timer's callback. osal_timer_delete() clears it first.
+ * - `inflight` counts the dispatches that snapped the callback and have not
+ *   returned yet. osal_timer_delete() may only return the slot to the pool
+ *   while it is zero; otherwise it sets `quarantined` and the last dispatch's
+ *   epilogue frees the slot. A quarantined slot is never handed out again
+ *   until every old callback has drained, which also removes the window
+ *   between the dispatch's validity check and the indirect call: a delete that
+ *   lands in it cannot free the slot under the running callback's feet.
+ *
+ * A timer whose caller supplied a static stack keeps its meta in that stack;
+ * the caller owns the memory, but the generation check protects it the same
+ * way.
  */
 struct osal_timer_meta {
 	void (*callback)(osal_timer_id_t);
 	void *context;
+	TimerHandle_t owner;
+	uint8_t inflight;
 	bool from_pool;
+	bool quarantined;
 };
 
 /** Meta slots of the timers created without a static stack; never freed. */
@@ -59,12 +78,41 @@ static TickType_t osal_period_to_ticks(uint32_t period_ms)
 
 static void osal_timer_callback(TimerHandle_t handle)
 {
-	struct osal_timer_meta *meta =
-		(struct osal_timer_meta *)pvTimerGetTimerID(handle);
+	struct osal_timer_meta *meta;
+	void (*callback)(osal_timer_id_t);
 
-	if (meta != NULL && meta->callback != NULL) {
-		meta->callback((osal_timer_id_t)handle);
+	meta = (struct osal_timer_meta *)pvTimerGetTimerID(handle);
+	if (meta == NULL) {
+		return;
 	}
+
+	/* Generation-checked, reference-counted dispatch: the slot's owner
+	 * must still be the timer that expired, and the pool slot stays
+	 * allocated (quarantined) until this dispatch returns, so a concurrent
+	 * osal_timer_delete() cannot reuse it under the running callback. */
+	taskENTER_CRITICAL(&s_meta_pool_lock);
+	if (meta->owner != handle || meta->callback == NULL) {
+		taskEXIT_CRITICAL(&s_meta_pool_lock);
+		return;
+	}
+	meta->inflight++;
+	callback = meta->callback;
+	taskEXIT_CRITICAL(&s_meta_pool_lock);
+
+	callback((osal_timer_id_t)handle);
+
+	taskENTER_CRITICAL(&s_meta_pool_lock);
+	meta->inflight--;
+	if (meta->inflight == 0u && meta->quarantined) {
+		/* The delete that quarantined the slot could not free it while
+		 * this callback was running; the slot is pool-reusable now. */
+		meta->callback = NULL;
+		meta->context = NULL;
+		meta->owner = NULL;
+		meta->quarantined = false;
+		meta->from_pool = false;
+	}
+	taskEXIT_CRITICAL(&s_meta_pool_lock);
 }
 
 static struct osal_timer_meta *
@@ -106,23 +154,32 @@ osal_timer_meta_create(osal_stackptr_t stack_pointer, size_t stack_size)
 }
 
 /**
- * Return a pooled meta slot to the pool.
+ * Invalidate a meta after osal_timer_delete() queued the timer's deletion.
  *
- * The callback is cleared before the slot is marked free (both under the pool
- * lock): a straggler callback of the timer that owned the slot reads either
- * the old callback, which must reject the stale generation itself, or NULL -
- * never a half-written pointer. The slot memory itself is never freed.
+ * The generation is invalidated first — under the pool lock — so no callback
+ * the timer service task still runs for the deleted timer dispatches or hands
+ * out the context, even after the pool hands the slot to a new timer. A pool
+ * slot is returned to the pool only when no dispatch is running for it; while
+ * one is, it is quarantined and the last dispatch's epilogue frees it. The
+ * slot memory itself is never freed.
  */
 static void osal_timer_meta_release(struct osal_timer_meta *meta)
 {
-	if (meta == NULL || !meta->from_pool) {
+	if (meta == NULL) {
 		return;
 	}
 
 	taskENTER_CRITICAL(&s_meta_pool_lock);
-	meta->callback = NULL;
-	meta->context = NULL;
-	meta->from_pool = false;
+	meta->owner = NULL;
+	if (meta->from_pool) {
+		if (meta->inflight == 0u) {
+			meta->callback = NULL;
+			meta->context = NULL;
+			meta->from_pool = false;
+		} else {
+			meta->quarantined = true;
+		}
+	}
 	taskEXIT_CRITICAL(&s_meta_pool_lock);
 }
 
@@ -179,6 +236,11 @@ osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 		osal_timer_meta_release(meta);
 		return OSAL_ERROR;
 	}
+
+	/* Publish the generation: from here on the dispatch accepts callbacks
+	 * for this timer only. The timer is not started yet, so no callback
+	 * can race the assignment. */
+	meta->owner = timer;
 
 	*timer_id = (osal_timer_id_t)timer;
 	return OSAL_SUCCESS;
@@ -243,8 +305,9 @@ osal_status_t osal_timer_delete(osal_timer_id_t timer_id, uint32_t timeout_ms)
 
 	/* xTimerDelete() only queued the delete command: a callback the timer
 	 * service task still runs for this timer - or is about to run - reads
-	 * the meta after this return, so the slot is released (never freed)
-	 * with the callback cleared first; see osal_timer_meta_release(). */
+	 * the meta after this return. The generation is invalidated and the
+	 * slot is quarantined until those callbacks have drained; see
+	 * osal_timer_meta_release(). */
 	osal_timer_meta_release(meta);
 
 	return OSAL_SUCCESS;
@@ -328,6 +391,7 @@ osal_status_t osal_timer_reset_from_isr(osal_timer_id_t timer_id)
 void *osal_timer_get_context(osal_timer_id_t timer_id)
 {
 	struct osal_timer_meta *meta;
+	void *context = NULL;
 
 	if (timer_id == NULL) {
 		return NULL;
@@ -339,12 +403,22 @@ void *osal_timer_get_context(osal_timer_id_t timer_id)
 		return NULL;
 	}
 
-	return meta->context;
+	/* Generation check under the pool lock: a stale handle of a deleted
+	 * timer whose slot the pool already reused must not hand out the
+	 * replacement timer's context. */
+	taskENTER_CRITICAL(&s_meta_pool_lock);
+	if (meta->owner == (TimerHandle_t)timer_id) {
+		context = meta->context;
+	}
+	taskEXIT_CRITICAL(&s_meta_pool_lock);
+
+	return context;
 }
 
 osal_status_t osal_timer_set_context(osal_timer_id_t timer_id, void *context)
 {
 	struct osal_timer_meta *meta;
+	osal_status_t status = OSAL_ERR_INVALID_ID;
 
 	OSAL_CHECK_POINTER(timer_id);
 
@@ -354,6 +428,12 @@ osal_status_t osal_timer_set_context(osal_timer_id_t timer_id, void *context)
 		return OSAL_ERR_INVALID_ID;
 	}
 
-	meta->context = context;
-	return OSAL_SUCCESS;
+	taskENTER_CRITICAL(&s_meta_pool_lock);
+	if (meta->owner == (TimerHandle_t)timer_id) {
+		meta->context = context;
+		status = OSAL_SUCCESS;
+	}
+	taskEXIT_CRITICAL(&s_meta_pool_lock);
+
+	return status;
 }

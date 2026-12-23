@@ -28,7 +28,11 @@
  *       static pool of 16 slots when stack_pointer is NULL, because
  *       xTimerDelete() only queues the delete command and a still running or
  *       pending callback reads the metadata after osal_timer_delete() returns;
- *       the pool bounds how many such timers exist at once.
+ *       the pool bounds how many such timers exist at once. Each slot is
+ *       generation-checked against the owning timer handle, and a deleted
+ *       timer's slot is quarantined until every in-flight callback has
+ *       drained, so the pool never hands a slot to a new timer while a
+ *       straggler callback of the old one still runs.
  */
 osal_status_t osal_timer_create(osal_timer_id_t *timer_id, const char *name,
 				uint32_t period_ms, bool auto_reload,

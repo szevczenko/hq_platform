@@ -705,7 +705,7 @@ components:
     health_payload:
       type: object
       additionalProperties: false
-      required: [v, ts, uptime_ms, reconnects]
+      required: [v, ts, uptime_ms]
       properties:
         v:
           type: integer
@@ -714,16 +714,6 @@ components:
           type: integer
         uptime_ms:
           type: integer
-        reconnects:
-          type: integer
-          description: |
-            Number of times the device re-established its broker session
-            since it started (0 for a session that never dropped).
-        free_heap_bytes:
-          type: integer
-          description: |
-            Free heap of the platform allocator. Absent when the platform
-            offers no heap statistic (the host build has none).
         fw_version:
           type: string
         rssi_dbm:

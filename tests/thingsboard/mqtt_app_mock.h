@@ -96,11 +96,10 @@ void mqtt_app_mock_reset(void);
 
 /* Number of publications recorded so far.
  *
- * The publication log is also written by components that publish from a thread
- * of their own (the periodic health document of the Node-RED bridge), so a test
- * that inspects it while such a thread runs reads it through these accessors
- * instead of the mock_publishes/mock_publish_count globals: both take the lock
- * the mock publishes under. */
+ * The publication log may also be written by components that publish from a
+ * thread of their own, so a test that inspects it while such a thread runs
+ * reads it through these accessors instead of the mock_publishes and
+ * mock_publish_count globals: both take the lock the mock publishes under. */
 int mqtt_app_mock_publish_count(void);
 
 /* Copy the publication at @p index into @p out; false when the index is not a
