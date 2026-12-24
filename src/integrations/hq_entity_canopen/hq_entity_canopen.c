@@ -11,6 +11,8 @@
 #define HQ_ENTITY_CANOPEN_PARAMETER_BASE 0x2300u
 #define HQ_ENTITY_CANOPEN_EVENT_BASE 0x2400u
 #define HQ_ENTITY_CANOPEN_IDENTITY_INDEX 0x1018u
+#define HQ_ENTITY_CANOPEN_SDO_CLIENT_INDEX 0x1280u
+#define HQ_ENTITY_CANOPEN_SDO_CLIENT_NODE_ID_SUBINDEX 3u
 #define HQ_ENTITY_CANOPEN_GAME_ACTIVE_INDEX 0x2001u
 #define HQ_ENTITY_CANOPEN_FAILSAFE_INDEX 0x2002u
 #define HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE 0x1800u
@@ -556,7 +558,13 @@ static ODR_t parameter_write(OD_stream_t *stream, const void *buf,
 					     binding->field->id, &value);
 		if (status == HQ_ENTITY_OK) {
 			if (candidate != NULL) {
-				binding->active_string = 1u - binding->active_string;
+				hq_entity_value_t current;
+
+				if (hq_entity_param_get(binding->adapter->dev, entity_id,
+							binding->field->id, &current) == HQ_ENTITY_OK &&
+				    current.as.string == candidate) {
+					binding->active_string = 1u - binding->active_string;
+				}
 			}
 			result = sync_parameter(binding);
 			return result;
@@ -771,16 +779,16 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 		return;
 	}
 	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
-	result = OD_get_u8(entry, 1u, &sequence, true);
+	result = encode_event_data(adapter, entity, event_id, values, count, data);
+	if (result == ODR_OK) {
+		result = OD_get_u8(entry, 1u, &sequence, true);
+	}
 	if (result == ODR_OK) {
 		sequence++;
 		result = OD_set_u8(entry, 1u, sequence, true);
 	}
 	if (result == ODR_OK) {
 		result = OD_set_u8(entry, 2u, code, true);
-	}
-	if (result == ODR_OK) {
-		result = encode_event_data(adapter, entity, event_id, values, count, data);
 	}
 	if (result == ODR_OK) {
 		result = OD_set_value(entry, 3u, data, sizeof(data), true);
@@ -901,6 +909,55 @@ static int allocate_command_queue(hq_entity_canopen_context_t *adapter)
 	return 0;
 }
 
+static bool string_pointer_in_binding(
+	const hq_entity_canopen_parameter_binding_t *binding, const char *value)
+{
+	return value == binding->string_data[0] || value == binding->string_data[1];
+}
+
+static bool detach_string_parameter(hq_entity_canopen_parameter_binding_t *binding)
+{
+	static const char empty[] = "";
+	static const char probe[] = " ";
+	const char *entity_id = binding->entity != NULL ? binding->entity->id : NULL;
+	hq_entity_value_t current;
+	hq_entity_value_t replacement = { .id = binding->field->id,
+					  .type = HQ_ENTITY_VALUE_STRING,
+					  .as.string = empty };
+
+	if (hq_entity_param_get(binding->adapter->dev, entity_id,
+				binding->field->id, &current) != HQ_ENTITY_OK) {
+		return false;
+	}
+	if (!string_pointer_in_binding(binding, current.as.string)) {
+		return true;
+	}
+	if (hq_entity_param_set(binding->adapter->dev, entity_id,
+				binding->field->id, &replacement) != HQ_ENTITY_OK ||
+	    hq_entity_param_get(binding->adapter->dev, entity_id,
+				binding->field->id, &current) != HQ_ENTITY_OK) {
+		return false;
+	}
+	if (!string_pointer_in_binding(binding, current.as.string)) {
+		return true;
+	}
+
+	/* An unchanged empty value did not adopt the static pointer. */
+	replacement.as.string = probe;
+	if (hq_entity_param_set(binding->adapter->dev, entity_id,
+				binding->field->id, &replacement) != HQ_ENTITY_OK) {
+		return false;
+	}
+	replacement.as.string = empty;
+	if (hq_entity_param_set(binding->adapter->dev, entity_id,
+				binding->field->id, &replacement) != HQ_ENTITY_OK ||
+	    hq_entity_param_get(binding->adapter->dev, entity_id,
+				binding->field->id, &current) != HQ_ENTITY_OK) {
+		return false;
+	}
+	return !string_pointer_in_binding(binding, current.as.string);
+}
+
 static void release(hq_entity_canopen_context_t *adapter)
 {
 	size_t index;
@@ -934,6 +991,12 @@ static void release(hq_entity_canopen_context_t *adapter)
 
 			if (binding->entry != NULL) {
 				(void)OD_extension_init(binding->entry, NULL);
+			}
+			if (binding->field != NULL &&
+			    binding->field->type == HQ_ENTITY_VALUE_STRING &&
+			    !detach_string_parameter(binding)) {
+				/* Retain the allocation rather than leave a dangling pointer. */
+				continue;
 			}
 			free(binding->string_data[0]);
 			free(binding->string_data[1]);
@@ -1131,6 +1194,20 @@ static hq_entity_canopen_result_t synchronize_od(
 	return result == ODR_OK ? HQ_ENTITY_CANOPEN_OK : HQ_ENTITY_CANOPEN_ERR_OD;
 }
 
+static hq_entity_canopen_result_t validate_node_id(uint8_t node_id)
+{
+	OD_entry_t *client = OD_find(OD, HQ_ENTITY_CANOPEN_SDO_CLIENT_INDEX);
+	uint8_t generated_node_id = 0u;
+
+	if (client == NULL ||
+	    OD_get_u8(client, HQ_ENTITY_CANOPEN_SDO_CLIENT_NODE_ID_SUBINDEX,
+		      &generated_node_id, true) != ODR_OK) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	return generated_node_id == node_id ? HQ_ENTITY_CANOPEN_OK :
+					      HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT;
+}
+
 hq_entity_canopen_result_t hq_entity_canopen_start(
 	hq_entity_t *dev, const hq_entity_canopen_config_t *config)
 {
@@ -1152,6 +1229,10 @@ hq_entity_canopen_result_t hq_entity_canopen_start(
 	}
 	if (adapter->started) {
 		return HQ_ENTITY_CANOPEN_ERR_ALREADY_INITIALIZED;
+	}
+	result = validate_node_id(config->node_id);
+	if (result != HQ_ENTITY_CANOPEN_OK) {
+		return result;
 	}
 	memset(adapter, 0, sizeof(*adapter));
 	adapter->dev = dev;

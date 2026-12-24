@@ -120,10 +120,11 @@ endfunction()
 
 # hq_codegen_canopen_od(<device.yaml> <output variable> [extra COB-ID ...])
 #
-# Generates OD.c, OD.h and hq_contract_<id>_canopen.h in HQ_CODEGEN_OUT_DIR.
-# The output variable contains all three paths for use as target sources; add
-# HQ_CODEGEN_OUT_DIR to the target's include directories. Extra arguments are
-# COB-ID bases for TPDO5 onwards. The generated node ID defaults to 1.
+# Generates OD.c, OD.h and hq_contract_<id>_canopen.h in
+# ${HQ_CODEGEN_OUT_DIR}/canopen_<device-id>. The output variable contains all
+# three paths for use as target sources; add that subdirectory to the target's
+# include directories. Extra arguments are COB-ID bases for TPDO5 onwards. The
+# generated node ID defaults to 1.
 function(hq_codegen_canopen_od device output)
   get_filename_component(_hq_device "${device}" ABSOLUTE)
   get_filename_component(_hq_id "${_hq_device}" NAME_WE)

@@ -27,7 +27,7 @@ typedef enum hq_entity_canopen_result {
 
 typedef struct hq_entity_canopen_config {
 	hq_can_t *can;
-	uint8_t node_id;
+	uint8_t node_id; /**< Must match the node ID used to generate the OD. */
 	uint32_t vendor_id;
 	uint32_t product_code;
 	uint32_t contract_rev;
@@ -46,8 +46,12 @@ typedef struct hq_entity_canopen_config {
  * in particular, subindex 3 is contract_rev and subindex 4 is serial_number.
  *
  * Only one device can be attached because the generated OD and CANopenNode
- * instance are process-wide. All descriptors and config->can must remain valid
- * until hq_entity_canopen_stop().
+ * instance are process-wide. config->node_id must equal the
+ * HQ_CONTRACT_<ID>_CANOPEN_NODE_ID value used to generate the linked OD
+ * (default 1), including its TPDO COB-IDs; start rejects a mismatch. Runtime
+ * node-ID selection for several nodes sharing one generated OD is not supported.
+ * All descriptors and config->can must remain valid until
+ * hq_entity_canopen_stop().
  */
 hq_entity_canopen_result_t hq_entity_canopen_start(
 	hq_entity_t *dev, const hq_entity_canopen_config_t *config);
@@ -70,7 +74,16 @@ hq_entity_canopen_result_t hq_entity_canopen_start(
 hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
 						  uint32_t now_ms);
 
-/** Unregister entity callbacks, delete the CANopen node and release the adapter. */
+/**
+ * Unregister entity callbacks, delete the CANopen node and release the adapter.
+ *
+ * A string parameter that references adapter decode storage is reset to a static
+ * empty string before that storage is released, so hq_entity_param_get(), state
+ * reads and a later restart remain safe. The reset uses hq_entity_param_set()
+ * and therefore saves and reports a real change. If storage rejects the reset,
+ * the affected buffers are retained for the process lifetime rather than freed
+ * while the runtime still references them.
+ */
 void hq_entity_canopen_stop(hq_entity_t *dev);
 
 #ifdef __cplusplus
