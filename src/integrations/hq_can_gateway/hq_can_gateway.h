@@ -27,6 +27,8 @@ typedef struct hq_can_gateway_tpdo_field {
 	hq_can_gateway_value_type_t type;
 	uint8_t offset;
 	uint8_t size;
+	uint16_t sdo_index;
+	uint8_t sdo_subindex;
 	const char *const *enum_values;
 	size_t enum_value_count;
 } hq_can_gateway_tpdo_field_t;

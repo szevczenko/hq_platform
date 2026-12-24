@@ -2796,6 +2796,9 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert ".type = HQ_CAN_GATEWAY_VALUE_UINT" in source
     assert ".offset = 1u" in source
     assert ".size = 4u" in source
+    assert ".sdo_index = 0x2100u" in source
+    assert ".sdo_subindex = 1u" in source
+    assert ".sdo_subindex = 2u" in source
     assert ".cob_id_base = 0x500u" in source
     assert '.wire_name = "out1.set"' in source
     assert ".index = 0x2200u" in source

@@ -19,9 +19,9 @@
 
 static const hq_can_gateway_tpdo_field_t s_state_fields[] = {
 	{ .entity = "out1", .field = "on", .type = HQ_CAN_GATEWAY_VALUE_BOOL,
-	  .offset = 0u, .size = 1u },
+	  .offset = 0u, .size = 1u, .sdo_index = 0x2100u, .sdo_subindex = 1u },
 	{ .entity = "out1", .field = "level", .type = HQ_CAN_GATEWAY_VALUE_UINT,
-	  .offset = 1u, .size = 4u },
+	  .offset = 1u, .size = 4u, .sdo_index = 0x2100u, .sdo_subindex = 2u },
 };
 static const hq_can_gateway_tpdo_field_t s_record_fields[] = {
 	{ .entity = "reader", .field = "seq", .type = HQ_CAN_GATEWAY_VALUE_UINT,
@@ -43,11 +43,17 @@ static const hq_can_gateway_tpdo_t s_event_tpdo = {
 	.number = 2u, .cob_id_base = 0x280u, .size = 8u, .event = true,
 	.fields = s_record_fields, .field_count = ARRAY_SIZE(s_record_fields),
 };
+static const hq_can_gateway_tpdo_field_t s_sdo_range_fields[] = {
+	{ .entity = "out1", .field = "on", .type = HQ_CAN_GATEWAY_VALUE_BOOL,
+	  .offset = 0u, .size = 1u },
+	{ .entity = "out1", .field = "level", .type = HQ_CAN_GATEWAY_VALUE_UINT,
+	  .offset = 1u, .size = 4u },
+};
 /* Deliberately misconfigured base inside the SDO COB-ID range: the child
  * path must skip those frames instead of decoding them as state. */
 static const hq_can_gateway_tpdo_t s_sdo_range_tpdo = {
 	.number = 3u, .cob_id_base = 0x580u, .size = 8u,
-	.fields = s_state_fields, .field_count = ARRAY_SIZE(s_state_fields),
+	.fields = s_sdo_range_fields, .field_count = ARRAY_SIZE(s_sdo_range_fields),
 };
 static const hq_can_gateway_tpdo_t *const s_tpdos[] = {
 	&s_state_tpdo, &s_event_tpdo, &s_sdo_range_tpdo,
@@ -82,15 +88,66 @@ static er_gateway_t s_gateway;
 static uint32_t s_identity[5];
 static atomic_uint s_now_ms;
 static atomic_uint s_nmt_starts;
+static atomic_bool s_early_tpdos;
+static atomic_bool s_block_event_sdo;
+static atomic_bool s_initial_uid_empty;
+static atomic_uint s_initial_on;
+static atomic_uint s_initial_level;
 static atomic_uint s_event_record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE + 2u];
 static atomic_uint s_event_sdo_reads[4];
+static atomic_uint s_state_sdo_reads[3];
 static uint16_t s_fake_sdo_index;
 static uint8_t s_fake_sdo_subindex;
+static uint8_t s_fake_sdo_size;
 
 static uint32_t fake_now(void *context)
 {
 	(void)context;
 	return atomic_load(&s_now_ms);
+}
+
+static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data)
+{
+	size_t offset;
+
+	if (index == 0x2100u && subindex >= 1u && subindex <= 2u) {
+		if (s_identity[2] == PRODUCT_CODE) {
+			if (subindex == 1u) {
+				data[0] = (uint8_t)atomic_load(&s_initial_on);
+				return 1u;
+			}
+			uint32_t level = (uint32_t)atomic_load(&s_initial_level);
+
+			for (offset = 0u; offset < 4u; offset++) {
+				data[offset] = (uint8_t)(level >> (offset * 8u));
+			}
+			return 4u;
+		}
+		if (s_identity[2] == hq_can_gateway_table[1].product_code) {
+			if (subindex == 1u) {
+				data[0] = 1u;
+				return 1u;
+			}
+			if (atomic_load(&s_initial_uid_empty)) {
+				data[0] = 0u;
+				return 1u;
+			}
+			memcpy(data, "RFID01", 7u);
+			return 6u;
+		}
+	}
+	if (index >= 0x2400u && index < 0x2500u && subindex >= 1u &&
+	    subindex <= 3u) {
+		if (subindex < 3u) {
+			data[0] = (uint8_t)atomic_load(&s_event_record[subindex - 1u]);
+			return 1u;
+		}
+		for (offset = 0u; offset < HQ_CAN_GATEWAY_EVENT_DATA_SIZE; offset++) {
+			data[offset] = (uint8_t)atomic_load(&s_event_record[offset + 2u]);
+		}
+		return HQ_CAN_GATEWAY_EVENT_DATA_SIZE;
+	}
+	return 0u;
 }
 
 static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
@@ -101,6 +158,20 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 	    frame->data[0] == ER_NMT_CMD_START &&
 	    (frame->data[1] == 0u || frame->data[1] == NODE_ID)) {
 		atomic_fetch_add(&s_nmt_starts, 1u);
+		if (atomic_load(&s_early_tpdos)) {
+			static const uint8_t state[] = { 1u, 0x2cu, 0x01u, 0u, 0u };
+			static const uint8_t event[] = { 4u, 1u, 'O', 'L', 'D', '1', '2', '3' };
+			hal_can_frame_t early = { 0 };
+
+			early.id = 0x180u + NODE_ID;
+			early.len = sizeof(state);
+			memcpy(early.data, state, sizeof(state));
+			(void)hq_can_send(can, &early, 0u);
+			early.id = 0x280u + NODE_ID;
+			early.len = sizeof(event);
+			memcpy(early.data, event, sizeof(event));
+			(void)hq_can_send(can, &early, 0u);
+		}
 	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
 		   frame->data[0] == 0x40u && frame->data[1] == 0x18u &&
 		   frame->data[2] == 0x10u && frame->data[3] >= 1u &&
@@ -125,44 +196,55 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		uint16_t index = (uint16_t)frame->data[1] |
 				 ((uint16_t)frame->data[2] << 8);
 		uint8_t subindex = frame->data[3];
+		uint8_t data[7] = { 0 };
+		size_t size;
 
-		if (index >= 0x2400u && index < 0x2500u && subindex >= 1u &&
-		    subindex <= 3u) {
+		if (atomic_load(&s_block_event_sdo) && index >= 0x2400u &&
+		    index < 0x2500u) {
+			return;
+		}
+		size = fake_sdo_value(index, subindex, data);
+		if (size > 0u) {
 			hal_can_frame_t response = { 0 };
 
 			s_fake_sdo_index = index;
 			s_fake_sdo_subindex = subindex;
-			atomic_fetch_add(&s_event_sdo_reads[subindex], 1u);
+			s_fake_sdo_size = (uint8_t)size;
+			if (index == 0x2100u) {
+				atomic_fetch_add(&s_state_sdo_reads[subindex], 1u);
+			} else {
+				atomic_fetch_add(&s_event_sdo_reads[subindex], 1u);
+			}
 			response.id = 0x580u + NODE_ID;
 			response.len = 8u;
 			response.data[1] = frame->data[1];
 			response.data[2] = frame->data[2];
 			response.data[3] = subindex;
-			if (subindex == 3u) {
-				response.data[0] = 0x41u;
-				response.data[4] = HQ_CAN_GATEWAY_EVENT_DATA_SIZE;
+			if (size <= 4u) {
+				response.data[0] = 0x43u | (uint8_t)((4u - size) << 2);
+				memcpy(&response.data[4], data, size);
 			} else {
-				response.data[0] = 0x4fu;
-				response.data[4] = (uint8_t)atomic_load(
-					&s_event_record[subindex - 1u]);
+				response.data[0] = 0x41u;
+				response.data[4] = (uint8_t)size;
 			}
 			(void)hq_can_send(can, &response, 0u);
 		}
 	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
-		   (frame->data[0] & 0xe0u) == 0x60u &&
-		   s_fake_sdo_index >= 0x2400u && s_fake_sdo_index < 0x2500u &&
-		   s_fake_sdo_subindex == 3u) {
-		hal_can_frame_t response = { 0 };
-		size_t index;
+		   (frame->data[0] & 0xe0u) == 0x60u && s_fake_sdo_size > 4u) {
+		uint8_t data[7] = { 0 };
+		size_t size = fake_sdo_value(s_fake_sdo_index, s_fake_sdo_subindex,
+					     data);
 
-		response.id = 0x580u + NODE_ID;
-		response.len = 8u;
-		response.data[0] = (frame->data[0] & 0x10u) | 0x03u;
-		for (index = 0u; index < HQ_CAN_GATEWAY_EVENT_DATA_SIZE; index++) {
-			response.data[index + 1u] = (uint8_t)atomic_load(
-				&s_event_record[index + 2u]);
+		if (size == s_fake_sdo_size) {
+			hal_can_frame_t response = { 0 };
+
+			response.id = 0x580u + NODE_ID;
+			response.len = 8u;
+			response.data[0] = (frame->data[0] & 0x10u) | 0x01u |
+					   (uint8_t)((7u - size) << 1);
+			memcpy(&response.data[1], data, size);
+			(void)hq_can_send(can, &response, 0u);
 		}
-		(void)hq_can_send(can, &response, 0u);
 	}
 }
 
@@ -186,14 +268,23 @@ void setUp(void)
 	integration_stub_reset();
 	atomic_init(&s_now_ms, 1000u);
 	atomic_init(&s_nmt_starts, 0u);
+	atomic_init(&s_early_tpdos, false);
+	atomic_init(&s_block_event_sdo, false);
+	atomic_init(&s_initial_uid_empty, false);
+	atomic_init(&s_initial_on, 0u);
+	atomic_init(&s_initial_level, 0u);
 	for (index = 0u; index < ARRAY_SIZE(s_event_record); index++) {
 		atomic_init(&s_event_record[index], 0u);
 	}
 	for (index = 0u; index < ARRAY_SIZE(s_event_sdo_reads); index++) {
 		atomic_init(&s_event_sdo_reads[index], 0u);
 	}
+	for (index = 0u; index < ARRAY_SIZE(s_state_sdo_reads); index++) {
+		atomic_init(&s_state_sdo_reads[index], 0u);
+	}
 	s_fake_sdo_index = 0u;
 	s_fake_sdo_subindex = 0u;
+	s_fake_sdo_size = 0u;
 	memset(s_identity, 0, sizeof(s_identity));
 	s_identity[1] = 0x11111111u;
 	s_identity[2] = PRODUCT_CODE;
@@ -214,7 +305,7 @@ void setUp(void)
 	config.fw_version = "1.2.3";
 	config.heartbeat_period_ms = 1000u;
 	config.sdo_timeout_ms = 20u;
-	config.node_timeout_ms = 40u;
+	config.node_timeout_ms = 1000u;
 	config.now_ms = fake_now;
 	TEST_ASSERT_TRUE(er_gateway_init(&s_gateway, &config));
 }
@@ -249,16 +340,6 @@ static void send_state(void)
 	send_frame(0x180u + NODE_ID, payload, sizeof(payload));
 }
 
-static void send_event(uint8_t seq, uint8_t code, const char data[6])
-{
-	uint8_t payload[8] = { seq, code, 0u, 0u, 0u, 0u, 0u, 0u };
-
-	if (data != NULL) {
-		memcpy(&payload[2], data, 6u);
-	}
-	send_frame(0x280u + NODE_ID, payload, sizeof(payload));
-}
-
 static void set_sdo_event_record(uint8_t seq, uint8_t code, const char data[6])
 {
 	size_t index;
@@ -269,6 +350,17 @@ static void set_sdo_event_record(uint8_t seq, uint8_t code, const char data[6])
 		atomic_store(&s_event_record[index + 2u],
 			     data != NULL ? (uint8_t)data[index] : 0u);
 	}
+}
+
+static void send_event(uint8_t seq, uint8_t code, const char data[6])
+{
+	uint8_t payload[8] = { seq, code, 0u, 0u, 0u, 0u, 0u, 0u };
+
+	set_sdo_event_record(seq, code, data);
+	if (data != NULL) {
+		memcpy(&payload[2], data, 6u);
+	}
+	send_frame(0x280u + NODE_ID, payload, sizeof(payload));
 }
 
 static void pump(unsigned int duration_ms)
@@ -311,12 +403,22 @@ static bool child_timed_out(void)
 {
 	hq_integration_stub_child_t *child = integration_stub_find_child(CHILD_ID);
 
-	return child != NULL && !child->online && child->online_updates >= 3u;
+	return child != NULL && !child->online && child->online_updates >= 2u;
 }
 
 static bool one_state(void)
 {
 	return hq_integration_stub.child_state_count == 1u;
+}
+
+static bool two_states(void)
+{
+	return hq_integration_stub.child_state_count == 2u;
+}
+
+static bool child_ready(void)
+{
+	return atomic_load(&s_gateway.nodes[NODE_ID].child_ready);
 }
 
 static bool one_event(void)
@@ -337,10 +439,20 @@ static bool initial_event_record_processed(void)
 	return state->event_seq_valid && state->event_seq == 4u;
 }
 
+static bool event_watermark_ready(void)
+{
+	const er_gateway_child_tpdo_state_t *state =
+		&s_gateway.nodes[NODE_ID].child_tpdos[1];
+
+	return state->event_seq_valid && state->event_seq == 4u;
+}
+
 static void identify_node(void)
 {
 	send_heartbeat(ER_NMT_BOOTUP);
 	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_ready, 1000u));
 }
 
 static void test_identification_discovery_heartbeat_state_and_timeout(void)
@@ -358,22 +470,29 @@ static void test_identification_discovery_heartbeat_state_and_timeout(void)
 				 child->meta_entities_json);
 	TEST_ASSERT_FALSE(child->unsupported);
 	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_nmt_starts));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":false,\"level\":0}}",
+				 hq_integration_stub.child_states[0]);
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_state_sdo_reads[1]));
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_state_sdo_reads[2]));
 
 	send_heartbeat(ER_NMT_OPERATIONAL);
 	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
 	hq_integration_stub.child_state_failures_left = 100;
 	send_state();
 	pump(30u);
-	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 	hq_integration_stub.child_state_failures_left = 0;
-	TEST_ASSERT_TRUE(wait_for(one_state, 100u));
-	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_state_ids[0]);
+	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_state_ids[1]);
 	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
-				 hq_integration_stub.child_states[0]);
+				 hq_integration_stub.child_states[1]);
 	send_state();
 	pump(20u);
-	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(2u, hq_integration_stub.child_state_count);
 
+	TEST_ASSERT_TRUE(child_online());
+	s_gateway.config.node_timeout_ms = 40u;
 	atomic_fetch_add(&s_now_ms, 100u);
 	TEST_ASSERT_TRUE(wait_for(child_timed_out, 100u));
 }
@@ -403,13 +522,14 @@ static void test_truncated_state_frame_is_ignored(void)
 	identify_node();
 	send_heartbeat(ER_NMT_OPERATIONAL);
 	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 	send_frame(0x180u + NODE_ID, (const uint8_t[]){ 1u, 0x2cu }, 2u);
 	pump(30u);
-	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 	send_state();
-	TEST_ASSERT_TRUE(wait_for(one_state, 100u));
+	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
 	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
-				 hq_integration_stub.child_states[0]);
+				 hq_integration_stub.child_states[1]);
 }
 
 static void test_sdo_response_frame_is_not_decoded_as_state(void)
@@ -417,18 +537,21 @@ static void test_sdo_response_frame_is_not_decoded_as_state(void)
 	identify_node();
 	send_heartbeat(ER_NMT_OPERATIONAL);
 	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 	send_frame(0x580u + NODE_ID,
 		   (const uint8_t[]){ 0x43u, 0x18u, 0x10u, 1u, 0u, 0u, 0u, 0u },
 		   8u);
 	pump(30u);
-	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 }
 
 static void test_event_record_seq_change_publishes_child_events(void)
 {
+	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
-	send_event(4u, 1u, "OLD123");
-	pump(30u);
+	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
+	TEST_ASSERT_TRUE(s_gateway.nodes[NODE_ID].child_tpdos[1].event_seq_valid);
+	TEST_ASSERT_EQUAL_UINT(4u, s_gateway.nodes[NODE_ID].child_tpdos[1].event_seq);
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
 
 	hq_integration_stub.child_event_failures_left = 100;
@@ -454,6 +577,69 @@ static void test_event_record_seq_change_publishes_child_events(void)
 	TEST_ASSERT_EQUAL_UINT32(2u, hq_integration_stub.child_event_seq[1]);
 }
 
+static void test_operational_entry_tpdo_is_not_needed_for_initial_state(void)
+{
+	atomic_store(&s_early_tpdos, true);
+	atomic_store(&s_initial_on, 1u);
+	atomic_store(&s_initial_level, 300u);
+	set_sdo_event_record(4u, 1u, "OLD123");
+	identify_node();
+
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_nmt_starts));
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_state_sdo_reads[1]));
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_state_sdo_reads[2]));
+	TEST_ASSERT_TRUE(wait_for(one_state, 100u));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
+				 hq_integration_stub.child_states[0]);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+
+	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
+	send_event(5u, 1u, "ABC123");
+	TEST_ASSERT_TRUE(wait_for(one_event, 100u));
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+				 hq_integration_stub.child_event_data[0]);
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+}
+
+static void test_state_frame_is_accepted_before_event_watermark(void)
+{
+	atomic_store(&s_block_event_sdo, true);
+	set_sdo_event_record(4u, 1u, "OLD123");
+	identify_node();
+	TEST_ASSERT_FALSE(s_gateway.nodes[NODE_ID].child_tpdos[1].event_seq_valid);
+
+	send_state();
+	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
+	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
+				 hq_integration_stub.child_states[1]);
+	TEST_ASSERT_FALSE(s_gateway.nodes[NODE_ID].child_tpdos[1].event_seq_valid);
+
+	atomic_store(&s_block_event_sdo, false);
+	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
+	send_event(5u, 1u, "ABC123");
+	TEST_ASSERT_TRUE(wait_for(one_event, 100u));
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+				 hq_integration_stub.child_event_data[0]);
+}
+
+static void test_generated_empty_uid_accepts_short_sdo_read(void)
+{
+	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
+
+	s_gateway.config.devices = hq_can_gateway_table;
+	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
+	s_identity[2] = device->product_code;
+	atomic_store(&s_initial_uid_empty, true);
+	set_sdo_event_record(4u, 1u, "OLD123");
+	identify_node();
+
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_STRING("{\"rfid\":{\"present\":true,\"uid\":\"\"}}",
+				 hq_integration_stub.child_states[0]);
+}
+
 static void test_generated_state_entity_reads_event_record_over_sdo(void)
 {
 	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
@@ -461,6 +647,9 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	TEST_ASSERT_EQUAL_STRING("er_rfid_node", device->device_type);
 	TEST_ASSERT_FALSE(device->tpdos[0]->event);
 	TEST_ASSERT_EQUAL_STRING("rfid", device->tpdos[0]->fields[0].entity);
+	TEST_ASSERT_EQUAL_UINT(0x2100u, device->tpdos[0]->fields[0].sdo_index);
+	TEST_ASSERT_EQUAL_UINT(1u, device->tpdos[0]->fields[0].sdo_subindex);
+	TEST_ASSERT_EQUAL_UINT(2u, device->tpdos[0]->fields[1].sdo_subindex);
 	TEST_ASSERT_EQUAL_UINT(0x2400u, device->events[0]->index);
 	s_gateway.config.devices = hq_can_gateway_table;
 	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
@@ -468,6 +657,9 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	s_identity[2] = device->product_code;
 	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_STRING("{\"rfid\":{\"present\":true,\"uid\":\"RFID01\"}}",
+				 hq_integration_stub.child_states[0]);
 	TEST_ASSERT_TRUE(wait_for(initial_event_record_processed, 1000u));
 	TEST_ASSERT_GREATER_OR_EQUAL_UINT(2u, atomic_load(&s_event_sdo_reads[1]));
 	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_event_sdo_reads[2]));
@@ -506,6 +698,9 @@ int main(void)
 	RUN_TEST(test_truncated_state_frame_is_ignored);
 	RUN_TEST(test_sdo_response_frame_is_not_decoded_as_state);
 	RUN_TEST(test_event_record_seq_change_publishes_child_events);
+	RUN_TEST(test_operational_entry_tpdo_is_not_needed_for_initial_state);
+	RUN_TEST(test_state_frame_is_accepted_before_event_watermark);
+	RUN_TEST(test_generated_empty_uid_accepts_short_sdo_read);
 	RUN_TEST(test_generated_state_entity_reads_event_record_over_sdo);
 	return UNITY_END();
 }

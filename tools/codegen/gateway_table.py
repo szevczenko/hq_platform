@@ -131,6 +131,8 @@ def _render_device(
                     f"\t\t.type = {type_name},",
                     f"\t\t.offset = {entry.offset}u,",
                     f"\t\t.size = {obj.size or 0}u,",
+                    f"\t\t.sdo_index = 0x{obj.index:X}u,",
+                    f"\t\t.sdo_subindex = {obj.subindex}u,",
                     f"\t\t.enum_values = {enum_name},",
                     f"\t\t.enum_value_count = {enum_count},",
                     "\t},",

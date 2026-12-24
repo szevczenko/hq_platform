@@ -145,6 +145,10 @@ typedef struct er_gateway_node {
 	bool child_state_dirty;
 	bool child_state_published;
 	char child_last_state[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
+	size_t child_initial_tpdo_index;
+	size_t child_initial_field_index;
+	bool child_initial_sdo_active;
+	bool child_initial_sdo_done;
 	size_t child_event_cursor;
 	size_t child_event_tpdo_index;
 	uint8_t child_event_subindex;

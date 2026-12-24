@@ -169,5 +169,9 @@ string state, or exhausted index/subindex range is rejected with a
 TPDO1..4 use COB-ID bases `0x180`, `0x280`, `0x380` and `0x480`; the
 object-dictionary generator adds the node ID. `extra_cob_ids` supplies unique
 11-bit bases for TPDO5 onwards, in TPDO order. A mapping that needs more than
-four TPDOs without enough extra bases is rejected. TPDO `n` also determines its
-communication object `0x1800 + n - 1` and mapping object `0x1A00 + n - 1`.
+four TPDOs without enough extra bases is rejected. For every extra base, the
+complete `base + node_id` window for node IDs 1..127 must stay clear of the
+RPDO1 command frames (`0x200`–`0x27F`), both SDO ranges (`0x580`–`0x67F`) and
+the NMT heartbeat range (`0x700`–`0x77F`); an overlapping base is rejected with
+a `ContractError`. TPDO `n` also determines its communication object
+`0x1800 + n - 1` and mapping object `0x1A00 + n - 1`.

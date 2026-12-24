@@ -62,6 +62,10 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	node->child_online_valid = false;
 	node->child_state_dirty = false;
 	node->child_state_published = false;
+	node->child_initial_tpdo_index = 0u;
+	node->child_initial_field_index = 0u;
+	node->child_initial_sdo_active = false;
+	node->child_initial_sdo_done = false;
 	node->child_event_cursor = 0u;
 	node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
 	node->child_event_subindex = 0u;
@@ -73,7 +77,7 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 
 void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 {
-	if (node->child_event_subindex != 0u) {
+	if (node->child_initial_sdo_active || node->child_event_subindex != 0u) {
 		CO_SDOclientClose(&gw->sdo_client[node->node_id]);
 	}
 	atomic_store_explicit(&node->child_ready, false, memory_order_release);
@@ -95,6 +99,10 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	node->child_online_valid = false;
 	node->child_state_dirty = false;
 	node->child_state_published = false;
+	node->child_initial_tpdo_index = 0u;
+	node->child_initial_field_index = 0u;
+	node->child_initial_sdo_active = false;
+	node->child_initial_sdo_done = false;
 	node->child_event_cursor = 0u;
 	node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
 	node->child_event_subindex = 0u;
@@ -133,7 +141,8 @@ void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 	node->child_added = true;
 	atomic_store_explicit(&node->child_device, (uintptr_t)device,
 			      memory_order_release);
-	atomic_store_explicit(&node->child_ready, true, memory_order_release);
+	atomic_store_explicit(&node->child_ready, device == NULL,
+			      memory_order_release);
 }
 
 void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
@@ -476,8 +485,111 @@ static bool process_event_frame(er_gateway_node_t *node, size_t index,
 				    data->as.bytes.data);
 }
 
-static size_t state_tpdo_for_event(const hq_can_gateway_device_t *device,
-				   const hq_can_gateway_event_t *event)
+static void initial_state_next_tpdo(er_gateway_node_t *node)
+{
+	node->child_initial_tpdo_index++;
+	node->child_initial_field_index = 0u;
+}
+
+static bool start_initial_state_read(er_gateway_t *gw, er_gateway_node_t *node,
+				     const hq_can_gateway_device_t *device)
+{
+	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+
+	while (device->tpdos != NULL &&
+	       node->child_initial_tpdo_index < device->tpdo_count &&
+	       node->child_initial_tpdo_index < ER_GATEWAY_CHILD_TPDOS_MAX) {
+		size_t index = node->child_initial_tpdo_index;
+		const hq_can_gateway_tpdo_t *tpdo = device->tpdos[index];
+		er_gateway_child_tpdo_state_t *state = &node->child_tpdos[index];
+		const hq_can_gateway_tpdo_field_t *field;
+
+		if (tpdo == NULL || tpdo->event || tpdo->field_count == 0u ||
+		    tpdo->fields == NULL || tpdo->size > sizeof(state->data)) {
+			initial_state_next_tpdo(node);
+			continue;
+		}
+		if (node->child_initial_field_index >= tpdo->field_count) {
+			state->length = tpdo->size;
+			state->valid = true;
+			node->child_state_dirty = true;
+			initial_state_next_tpdo(node);
+			continue;
+		}
+		field = &tpdo->fields[node->child_initial_field_index];
+		if (field->sdo_index == 0u || field->sdo_subindex == 0u ||
+		    field->size == 0u || field->offset > tpdo->size ||
+		    field->size > (size_t)tpdo->size - field->offset) {
+			initial_state_next_tpdo(node);
+			continue;
+		}
+		CO_SDOclientClose(client);
+		if (CO_SDOclientUploadInitiate(client, field->sdo_index,
+					       field->sdo_subindex,
+					       gw->config.sdo_timeout_ms, false) !=
+		    CO_SDO_RT_ok_communicationEnd) {
+			initial_state_next_tpdo(node);
+			continue;
+		}
+		node->child_initial_sdo_active = true;
+		return true;
+	}
+	node->child_initial_sdo_done = true;
+	return false;
+}
+
+static bool initial_state_sdo_step(er_gateway_t *gw, er_gateway_node_t *node,
+				   const hq_can_gateway_device_t *device,
+				   uint32_t elapsed_us)
+{
+	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+	CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
+	const hq_can_gateway_tpdo_t *tpdo;
+	const hq_can_gateway_tpdo_field_t *field;
+	er_gateway_child_tpdo_state_t *state;
+	CO_SDO_return_t result;
+	size_t read_size = 0u;
+	bool started = false;
+
+	if (node->child_initial_sdo_done) {
+		return false;
+	}
+	if (!node->child_initial_sdo_active) {
+		if (!start_initial_state_read(gw, node, device)) {
+			return false;
+		}
+		started = true;
+	}
+	result = CO_SDOclientUpload(client, started ? 0u : elapsed_us, false,
+				    &abort_code, NULL, NULL, NULL);
+	if (result > 0) {
+		return true;
+	}
+	tpdo = device->tpdos[node->child_initial_tpdo_index];
+	field = &tpdo->fields[node->child_initial_field_index];
+	state = &node->child_tpdos[node->child_initial_tpdo_index];
+	if (result == 0) {
+		read_size = CO_SDOclientUploadBufRead(
+			client, &state->data[field->offset], field->size);
+	}
+	CO_SDOclientClose(client);
+	node->child_initial_sdo_active = false;
+	if (result < 0 || read_size > field->size ||
+	    (field->type != HQ_CAN_GATEWAY_VALUE_STRING &&
+	     read_size != field->size)) {
+		initial_state_next_tpdo(node);
+	} else {
+		if (read_size < field->size) {
+			memset(&state->data[field->offset + read_size], 0,
+			       field->size - read_size);
+		}
+		node->child_initial_field_index++;
+	}
+	return start_initial_state_read(gw, node, device);
+}
+
+static size_t tpdo_for_event(const hq_can_gateway_device_t *device,
+			     const hq_can_gateway_event_t *event)
 {
 	size_t index;
 
@@ -486,8 +598,8 @@ static size_t state_tpdo_for_event(const hq_can_gateway_device_t *device,
 		index++) {
 		const hq_can_gateway_tpdo_t *tpdo = device->tpdos[index];
 
-		if (!tpdo->event && tpdo->field_count > 0u &&
-		    tpdo->fields != NULL && tpdo->fields[0].entity != NULL &&
+		if (tpdo->field_count > 0u && tpdo->fields != NULL &&
+		    tpdo->fields[0].entity != NULL &&
 		    strcmp(tpdo->fields[0].entity, event->entity) == 0) {
 			return index;
 		}
@@ -501,9 +613,12 @@ static bool select_event_record(er_gateway_node_t *node,
 	while (node->child_event_cursor < device->event_count) {
 		const hq_can_gateway_event_t *event =
 			device->events[node->child_event_cursor];
-		size_t index = state_tpdo_for_event(device, event);
+		size_t index = tpdo_for_event(device, event);
 
-		if (index < ER_GATEWAY_CHILD_TPDOS_MAX) {
+		/* Event-only TPDOs need SDO just to seed their watermark. */
+		if (index < ER_GATEWAY_CHILD_TPDOS_MAX &&
+		    (!device->tpdos[index]->event ||
+		     !node->child_tpdos[index].event_seq_valid)) {
 			node->child_event_tpdo_index = index;
 			node->child_event_subindex = 1u;
 			node->child_event_verify = false;
@@ -641,6 +756,7 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	const hq_can_gateway_device_t *device;
 	bool online;
 	bool blocked = false;
+	bool initial_pending;
 	size_t index;
 
 	if (!node->child_added) {
@@ -660,6 +776,10 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	device = node_device(node);
 	if (device == NULL) {
 		return;
+	}
+	initial_pending = initial_state_sdo_step(gw, node, device, elapsed_us);
+	if (!initial_pending) {
+		atomic_store_explicit(&node->child_ready, true, memory_order_release);
 	}
 	for (index = 0u; index < device->tpdo_count &&
 			index < ER_GATEWAY_CHILD_TPDOS_MAX;
@@ -688,6 +808,9 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 			continue;
 		}
 		if (device->tpdos[index]->event) {
+			if (!node->child_tpdos[index].event_seq_valid) {
+				continue;
+			}
 			blocked = !process_event_frame(node, index, &frame);
 		} else {
 			er_gateway_child_tpdo_state_t *state = &node->child_tpdos[index];
@@ -701,8 +824,11 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 			node->child_state_dirty = true;
 		}
 	}
-	event_sdo_step(gw, node, device, now, elapsed_us, online, blocked);
-	publish_state(gw, node, device);
+	event_sdo_step(gw, node, device, now, elapsed_us, online,
+		       blocked || initial_pending);
+	if (!initial_pending) {
+		publish_state(gw, node, device);
+	}
 }
 
 #else
