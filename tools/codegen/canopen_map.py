@@ -1,0 +1,513 @@
+"""Deterministic CANopen application-object and TPDO mapping.
+
+The input is a validated :class:`contract.DeviceContract`.  Entity, command and
+parameter indices are derived from declaration order; no product-specific
+object dictionary indices are needed.  The rules are documented in
+``docs/CAN.md``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+from contract import (
+    CONFIGURE_COMMAND_ID,
+    Command,
+    ContractError,
+    DeviceContract,
+    Entity,
+    Event,
+    ValueField,
+)
+
+STATE_BASE = 0x2100
+COMMAND_BASE = 0x2200
+PARAMETER_BASE = 0x2300
+EVENT_BASE = 0x2400
+IDENTITY_INDEX = 0x1018
+LIVENESS_TIMEOUT_INDEX = 0x2000
+GAME_ACTIVE_INDEX = 0x2001
+FAILSAFE_INDEX = 0x2002
+
+TPDO_COMMUNICATION_BASE = 0x1800
+TPDO_MAPPING_BASE = 0x1A00
+DEFAULT_TPDO_COB_IDS = (0x180, 0x280, 0x380, 0x480)
+MAX_TPDO_SIZE = 8
+EVENT_DATA_SIZE = 6
+UID_STATE_SIZE = 7
+MAX_ITEMS_PER_INDEX_RANGE = 0x100
+MAX_SUBINDEX = 0xFF
+
+
+@dataclass(frozen=True)
+class ObjectEntry:
+    """One scalar or array subobject in the CANopen object dictionary."""
+
+    index: int
+    subindex: int
+    name: str
+    data_type: str
+    size: int | None
+    access: str
+    kind: str
+    entity: str = ""
+    wire_name: str = ""
+    member: str = ""
+
+
+@dataclass(frozen=True)
+class EventField:
+    """One field in an event's data area; ``offset`` is relative to that area."""
+
+    id: str
+    data_type: str
+    size: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class EventMapping:
+    """The numeric code and data layout of one declared event."""
+
+    index: int
+    entity: str
+    id: str
+    code: int
+    data: tuple[EventField, ...]
+
+
+@dataclass(frozen=True)
+class TPDOEntry:
+    """One object mapped at a byte offset in a TPDO payload."""
+
+    object: ObjectEntry
+    offset: int
+
+
+@dataclass(frozen=True)
+class TPDO:
+    """One entity's transmit PDO and its packed payload layout."""
+
+    entity: str
+    number: int
+    cob_id: int
+    entries: tuple[TPDOEntry, ...]
+    size: int
+
+    @property
+    def communication_index(self) -> int:
+        return TPDO_COMMUNICATION_BASE + self.number - 1
+
+    @property
+    def mapping_index(self) -> int:
+        return TPDO_MAPPING_BASE + self.number - 1
+
+
+@dataclass(frozen=True)
+class CanopenMapping:
+    """Complete deterministic mapping of one device contract."""
+
+    contract_rev: str
+    vendor_id: int
+    product_code: int
+    objects: tuple[ObjectEntry, ...]
+    events: tuple[EventMapping, ...]
+    tpdos: tuple[TPDO, ...]
+
+    @property
+    def revision_number(self) -> int:
+        return int(self.contract_rev, 16)
+
+
+def _commands(device: DeviceContract) -> tuple[Command, ...]:
+    device_commands = tuple(
+        command
+        for command in device.commands
+        if command.entity or command.id != CONFIGURE_COMMAND_ID
+    )
+    return device_commands + tuple(
+        command for entity in device.entities for command in entity.commands
+    )
+
+
+def _parameters(
+    device: DeviceContract,
+) -> tuple[tuple[Entity | None, ValueField], ...]:
+    return tuple(
+        [(None, parameter) for parameter in device.parameters]
+        + [
+            (entity, parameter)
+            for entity in device.entities
+            for parameter in entity.parameters
+        ]
+    )
+
+
+def _event_definitions(entity: Entity) -> tuple[Event, ...]:
+    if len(entity.event_definitions) == len(entity.events):
+        return entity.event_definitions
+    return tuple(Event(id=event_id) for event_id in entity.events)
+
+
+def _field_spec(field: ValueField, string_size: int | None) -> tuple[str, int | None]:
+    if field.type == "bool":
+        return "boolean", 1
+    if field.type == "uint":
+        return "uint32", 4
+    if field.type == "int":
+        return "int32", 4
+    if field.type == "float":
+        return "float32", 4
+    if field.type == "enum":
+        count = len(field.values)
+        if count <= 0x100:
+            return "uint8", 1
+        if count <= 0x10000:
+            return "uint16", 2
+        return "uint32", 4
+    if field.type == "string":
+        return "visible_string", string_size
+    raise ValueError(f"unsupported contract value type {field.type!r}")
+
+
+def _source(device: DeviceContract) -> str:
+    return str(device.source) if device.source is not None else device.id
+
+
+def validate_mapping(
+    device: DeviceContract, extra_cob_ids: Sequence[int] = ()
+) -> list[str]:
+    """Return all CANopen mapping violations; an empty list means the contract fits."""
+
+    errors: list[str] = []
+
+    def error(message: str) -> None:
+        errors.append(f"{_source(device)}: CANopen: {message}")
+
+    commands = _commands(device)
+    parameters = _parameters(device)
+    if len(device.entities) > MAX_ITEMS_PER_INDEX_RANGE:
+        error(
+            f"{len(device.entities)} entities exceed the 256-entity state/event index range"
+        )
+    if len(commands) > MAX_ITEMS_PER_INDEX_RANGE:
+        error(f"{len(commands)} commands exceed the 256-command index range")
+    if len(parameters) > MAX_ITEMS_PER_INDEX_RANGE:
+        error(f"{len(parameters)} parameters exceed the 256-parameter index range")
+
+    tpdo_count = 0
+    for entity in device.entities:
+        where = f"entity '{entity.id}'"
+        if len(entity.state) > MAX_SUBINDEX:
+            error(f"{where} has {len(entity.state)} state fields; at most 255 fit")
+        state_size = 0
+        for field in entity.state:
+            if field.type == "string" and field.id != "uid":
+                error(
+                    f"{where} state '{field.id}' is a string; only 'uid' string state "
+                    f"(up to {UID_STATE_SIZE} bytes) can be mapped"
+                )
+                continue
+            _data_type, size = _field_spec(
+                field, UID_STATE_SIZE if field.id == "uid" else None
+            )
+            state_size += size or 0
+        if len(entity.events) > MAX_SUBINDEX:
+            error(f"{where} has {len(entity.events)} events; at most 255 codes fit")
+        for event in _event_definitions(entity):
+            event_size = 0
+            for field in event.data:
+                _data_type, size = _field_spec(field, EVENT_DATA_SIZE)
+                event_size += size or 0
+            if event_size > EVENT_DATA_SIZE:
+                error(
+                    f"{where} event '{event.id}' needs {event_size} data bytes; "
+                    f"the event record provides at most {EVENT_DATA_SIZE}"
+                )
+        if entity.state:
+            tpdo_count += 1
+            if state_size > MAX_TPDO_SIZE:
+                error(
+                    f"{where} state needs {state_size} TPDO bytes; "
+                    f"the maximum is {MAX_TPDO_SIZE}"
+                )
+        elif entity.events:
+            tpdo_count += 1
+
+    for command in commands:
+        if len(command.params) + 1 > MAX_SUBINDEX:
+            error(
+                f"command '{command.wire_name}' has {len(command.params)} parameters; "
+                "at most 254 fit beside its trigger"
+            )
+
+    extras = tuple(extra_cob_ids)
+    valid_extras: list[int] = []
+    for cob_id in extras:
+        if (
+            isinstance(cob_id, bool)
+            or not isinstance(cob_id, int)
+            or not 0 <= cob_id <= 0x7FF
+        ):
+            error(f"extra TPDO COB-ID {cob_id!r} is not an 11-bit CAN identifier")
+        else:
+            valid_extras.append(cob_id)
+    needed = max(0, tpdo_count - len(DEFAULT_TPDO_COB_IDS))
+    if len(valid_extras) < needed:
+        error(
+            f"mapping needs {tpdo_count} TPDOs but only {len(DEFAULT_TPDO_COB_IDS)} "
+            f"default COB-IDs are configured; provide {needed} extra COB-ID(s) "
+            "with extra_cob_ids"
+        )
+    used_cob_ids = DEFAULT_TPDO_COB_IDS[: min(tpdo_count, 4)] + tuple(
+        valid_extras[:needed]
+    )
+    if len(set(used_cob_ids)) != len(used_cob_ids):
+        error("default and extra TPDO COB-IDs must be unique")
+    return errors
+
+
+def _object(
+    index: int,
+    subindex: int,
+    name: str,
+    field: ValueField,
+    *,
+    string_size: int | None,
+    access: str,
+    kind: str,
+    entity: str = "",
+    wire_name: str = "",
+    member: str = "",
+) -> ObjectEntry:
+    data_type, size = _field_spec(field, string_size)
+    return ObjectEntry(
+        index=index,
+        subindex=subindex,
+        name=name,
+        data_type=data_type,
+        size=size,
+        access=access,
+        kind=kind,
+        entity=entity,
+        wire_name=wire_name,
+        member=member,
+    )
+
+
+def _fixed_object(
+    index: int,
+    name: str,
+    data_type: str,
+    size: int,
+    access: str,
+    kind: str,
+    subindex: int = 1,
+    *,
+    entity: str = "",
+    wire_name: str = "",
+    member: str = "",
+) -> ObjectEntry:
+    return ObjectEntry(
+        index,
+        subindex,
+        name,
+        data_type,
+        size,
+        access,
+        kind,
+        entity=entity,
+        wire_name=wire_name,
+        member=member,
+    )
+
+
+def map_device(
+    device: DeviceContract, extra_cob_ids: Sequence[int] = ()
+) -> CanopenMapping:
+    """Map ``device`` or raise :class:`ContractError` with every fitting violation.
+
+    ``extra_cob_ids`` supplies COB-ID bases for TPDO5 onwards.  The node ID is
+    deliberately left to the object-dictionary generator.
+    """
+
+    errors = validate_mapping(device, extra_cob_ids)
+    if errors:
+        raise ContractError("\n".join(errors))
+
+    revision_number = int(device.contract_rev, 16)
+    config = device.canopen
+    vendor_id = config.vendor_id if config is not None else 0
+    product_code = (
+        config.product_code
+        if config is not None and config.product_code is not None
+        else revision_number
+    )
+    objects: list[ObjectEntry] = [
+        _fixed_object(IDENTITY_INDEX, "vendor_id", "uint32", 4, "ro", "identity"),
+        _fixed_object(
+            IDENTITY_INDEX, "product_code", "uint32", 4, "ro", "identity", subindex=2
+        ),
+        _fixed_object(
+            IDENTITY_INDEX, "revision_number", "uint32", 4, "ro", "identity", subindex=3
+        ),
+        _fixed_object(
+            IDENTITY_INDEX, "serial_number", "uint32", 4, "ro", "identity", subindex=4
+        ),
+        _fixed_object(
+            LIVENESS_TIMEOUT_INDEX, "liveness_timeout", "uint32", 4, "rw", "device"
+        ),
+        _fixed_object(GAME_ACTIVE_INDEX, "game_active", "boolean", 1, "rw", "device"),
+        _fixed_object(FAILSAFE_INDEX, "failsafe", "boolean", 1, "ro", "device"),
+    ]
+    events: list[EventMapping] = []
+    tpdos: list[TPDO] = []
+    cob_ids = DEFAULT_TPDO_COB_IDS + tuple(extra_cob_ids)
+
+    for entity_index, entity in enumerate(device.entities):
+        state_index = STATE_BASE + entity_index
+        state_objects = [
+            _object(
+                state_index,
+                subindex,
+                f"{entity.id}.{field.id}",
+                field,
+                string_size=UID_STATE_SIZE if field.id == "uid" else None,
+                access="ro",
+                kind="state",
+                entity=entity.id,
+                wire_name=f"{entity.id}.{field.id}",
+                member=field.id,
+            )
+            for subindex, field in enumerate(entity.state, start=1)
+        ]
+        objects.extend(state_objects)
+
+        event_index = EVENT_BASE + entity_index
+        event_objects: list[ObjectEntry] = []
+        if entity.events:
+            event_objects = [
+                _fixed_object(
+                    event_index,
+                    f"{entity.id}.event.seq",
+                    "uint8",
+                    1,
+                    "ro",
+                    "event",
+                    entity=entity.id,
+                    wire_name=f"{entity.id}.event",
+                    member="seq",
+                ),
+                _fixed_object(
+                    event_index,
+                    f"{entity.id}.event.code",
+                    "uint8",
+                    1,
+                    "ro",
+                    "event",
+                    subindex=2,
+                    entity=entity.id,
+                    wire_name=f"{entity.id}.event",
+                    member="code",
+                ),
+                _fixed_object(
+                    event_index,
+                    f"{entity.id}.event.data",
+                    "octet_string",
+                    EVENT_DATA_SIZE,
+                    "ro",
+                    "event",
+                    subindex=3,
+                    entity=entity.id,
+                    wire_name=f"{entity.id}.event",
+                    member="data",
+                ),
+            ]
+            objects.extend(event_objects)
+
+        for code, event in enumerate(_event_definitions(entity), start=1):
+            fields: list[EventField] = []
+            offset = 0
+            for field in event.data:
+                data_type, size = _field_spec(field, EVENT_DATA_SIZE)
+                fields.append(EventField(field.id, data_type, size or 0, offset))
+                offset += size or 0
+            events.append(EventMapping(event_index, entity.id, event.id, code, tuple(fields)))
+
+        if state_objects:
+            entries: list[TPDOEntry] = []
+            offset = 0
+            for state_object in state_objects:
+                entries.append(TPDOEntry(state_object, offset))
+                offset += state_object.size or 0
+            tpdos.append(
+                TPDO(entity.id, len(tpdos) + 1, cob_ids[len(tpdos)], tuple(entries), offset)
+            )
+        elif event_objects:
+            entries = [
+                TPDOEntry(event_objects[0], 0),
+                TPDOEntry(event_objects[1], 1),
+                TPDOEntry(event_objects[2], 2),
+            ]
+            tpdos.append(
+                TPDO(entity.id, len(tpdos) + 1, cob_ids[len(tpdos)], tuple(entries), 8)
+            )
+
+    for command_index, command in enumerate(_commands(device)):
+        index = COMMAND_BASE + command_index
+        objects.append(
+            _fixed_object(
+                index,
+                f"{command.wire_name}.trigger",
+                "uint8",
+                1,
+                "wo",
+                "command",
+                entity=command.entity,
+                wire_name=command.wire_name,
+                member="trigger",
+            )
+        )
+        for subindex, field in enumerate(command.params, start=2):
+            objects.append(
+                _object(
+                    index,
+                    subindex,
+                    f"{command.wire_name}.{field.id}",
+                    field,
+                    string_size=None,
+                    access="wo",
+                    kind="command",
+                    entity=command.entity,
+                    wire_name=command.wire_name,
+                    member=field.id,
+                )
+            )
+
+    for parameter_index, (entity, field) in enumerate(_parameters(device)):
+        wire_name = f"{entity.id}.{field.id}" if entity is not None else field.id
+        objects.append(
+            _object(
+                PARAMETER_BASE + parameter_index,
+                1,
+                wire_name,
+                field,
+                string_size=None,
+                access="rw",
+                kind="parameter",
+                entity=entity.id if entity is not None else "",
+                wire_name=wire_name,
+                member=field.id,
+            )
+        )
+
+    objects.sort(key=lambda item: (item.index, item.subindex, item.name))
+    return CanopenMapping(
+        contract_rev=device.contract_rev,
+        vendor_id=vendor_id,
+        product_code=product_code,
+        objects=tuple(objects),
+        events=tuple(events),
+        tpdos=tuple(tpdos),
+    )

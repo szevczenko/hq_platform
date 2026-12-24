@@ -99,3 +99,73 @@ storage to non-volatile memory, LSS, SDO client, LED indicators, ASCII gateway,
 SRDO. This is a communication building block, not a functional-safety element.
 The escape-room reference (`examples/escape_room`) is the first user; its COB-ID
 layout is documented in its README.
+
+### Contract-generated application objects
+
+`tools/codegen/canopen_map.py` maps a validated `DeviceContract` with
+`map_device(device, extra_cob_ids=())`. It returns the application objects,
+event layouts and TPDO layouts; it does not write `OD.c` or `OD.h`. All indices
+and payload offsets are computed from declaration order, so products do not
+maintain a second, hand-written index table.
+
+The optional identity configuration is a top-level device-descriptor section:
+
+```yaml
+device:
+  id: er_rfid_node
+  name: RFID reader node
+canopen:
+  vendor_id: 0x1234       # optional, default 0
+  product_code: 0x42      # optional, default: numeric contract_rev
+```
+
+Both values are unsigned 32-bit integers. Identity object `0x1018` contains
+vendor ID (subindex 1), product code (2), revision number (3, the numeric
+`contract_rev`) and serial number (4, supplied by the application).
+
+| Index | Object | Access and layout |
+| ----- | ------ | ----------------- |
+| `0x2000` | liveness timeout | read/write `uint32`, subindex 1 |
+| `0x2001` | game active | read/write boolean, subindex 1 |
+| `0x2002` | fail-safe flag | read-only boolean, subindex 1 |
+| `0x2100 + k` | state record of zero-based entity `k` | read-only fields at subindices 1..N |
+| `0x2200 + k` | command `k` | write-only trigger at subindex 1, parameters at 2..N |
+| `0x2300 + k` | parameter `k` | read/write value at subindex 1 |
+| `0x2400 + k` | event record of zero-based entity `k` | `seq` at 1, `code` at 2, 6-byte `data` at 3 |
+
+Commands are numbered in device declaration order followed by each entity's
+commands in entity declaration order. The implicit `configure` command has no
+command object: it writes the selected parameter object directly. Parameters
+are numbered in the same device-then-entity order. Commands and parameters are
+SDO-only and never appear in a TPDO. A command is invoked by writing its
+parameters and then its trigger.
+
+Event codes are 1-based in each entity's event declaration order. The event
+record is 8 bytes: one-byte sequence number, one-byte event code and a 6-byte
+data area. Each event's fields are packed from offset zero of that data area;
+`EventMapping` records their types, sizes and offsets. Event data may therefore
+occupy at most 6 bytes, irrespective of the number of events sharing the
+record.
+
+There is at most one TPDO per entity. An entity with state fields uses a TPDO
+containing those fields, packed without padding at consecutive byte offsets.
+An entity with no state but with events uses a TPDO containing `seq`, `code`
+and `data` at offsets 0, 1 and 2. If an entity has both, state takes precedence
+and its event record remains available by SDO. An entity with neither has no
+TPDO. This state-first rule lets the RFID `present` boolean and 7-byte `uid`
+share one exactly 8-byte TPDO.
+
+The scalar widths used for packing are boolean 1 byte, `uint`/`int`/`float` 4
+bytes, and enum 1, 2 or 4 bytes according to its value count. A string state is
+accepted only when its field ID is `uid`, and occupies 7 bytes. String event
+data occupies the 6-byte data area. Command and parameter strings are SDO-only;
+their mapping size is `None` because the contract format declares no string
+length. A state payload over 8 bytes, event payload over 6 bytes, non-`uid`
+string state, or exhausted index/subindex range is rejected with a
+`ContractError` naming the entity, command or event.
+
+TPDO1..4 use COB-ID bases `0x180`, `0x280`, `0x380` and `0x480`; the
+object-dictionary generator adds the node ID. `extra_cob_ids` supplies unique
+11-bit bases for TPDO5 onwards, in TPDO order. A mapping that needs more than
+four TPDOs without enough extra bases is rejected. TPDO `n` also determines its
+communication object `0x1800 + n - 1` and mapping object `0x1A00 + n - 1`.

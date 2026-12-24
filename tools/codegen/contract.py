@@ -67,6 +67,23 @@ class ValueField:
 
 
 @dataclass(frozen=True)
+class Event:
+    """One event and the payload fields carried by its data area."""
+
+    id: str
+    description: str = ""
+    data: tuple[ValueField, ...] = ()
+
+
+@dataclass(frozen=True)
+class CanopenConfig:
+    """Optional CANopen identity overrides from the device contract."""
+
+    vendor_id: int = 0
+    product_code: int | None = None
+
+
+@dataclass(frozen=True)
 class LightMapping:
     """How an actuator entity is presented as a dimmable light."""
 
@@ -90,6 +107,7 @@ class Entity:
     parameters: tuple[ValueField, ...] = ()
     light: LightMapping | None = None
     type: str = ""
+    event_definitions: tuple[Event, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +140,7 @@ class DeviceContract:
     parameters: tuple[ValueField, ...]
     contract_rev: str = ""
     source: Path | None = dataclass_field(default=None, compare=False)
+    canopen: CanopenConfig | None = None
 
 
 # --------------------------------------------------------------------------
@@ -632,6 +651,17 @@ def _build_light(raw: Mapping[str, Any] | None) -> LightMapping | None:
     )
 
 
+def _build_canopen(
+    raw: Mapping[str, Any] | None, revision: str
+) -> CanopenConfig | None:
+    if raw is None:
+        return None
+    return CanopenConfig(
+        vendor_id=raw.get("vendor_id", 0),
+        product_code=raw.get("product_code", int(revision, 16)),
+    )
+
+
 def configure_command() -> Command:
     """Device-level command every device has: write one configuration value."""
 
@@ -686,6 +716,7 @@ def _build_device(
                 description=declared.description,
                 state=declared.state,
                 events=tuple(event.id for event in declared.events),
+                event_definitions=declared.events,
                 commands=tuple(
                     Command(
                         id=command.id,
@@ -710,6 +741,7 @@ def _build_device(
             declared.document if declared is not None and declared.document is not None else {}
         )
 
+    revision = contract_rev(document, referenced_documents)
     return DeviceContract(
         schema_version=document["schema_version"],
         id=device["id"],
@@ -727,6 +759,7 @@ def _build_device(
         )
         + (configure_command(),),
         parameters=tuple(_build_field(item) for item in document["parameters"]),
-        contract_rev=contract_rev(document, referenced_documents),
+        contract_rev=revision,
         source=source,
+        canopen=_build_canopen(document.get("canopen"), revision),
     )

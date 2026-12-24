@@ -30,6 +30,7 @@ import pytest
 import yaml
 
 import asyncapi
+import canopen_map
 import catalog
 import cheader
 import contract
@@ -681,7 +682,7 @@ def _duplicate_enum_value(document: dict) -> None:
             id="missing-commands",
         ),
         pytest.param(
-            lambda document: document.update({"canopen": {}}),
+            lambda document: document.update({"unknown": {}}),
             "Additional properties are not allowed",
             id="unknown-section",
         ),
@@ -2288,3 +2289,203 @@ def test_integration_table_rejects_clashes(tmp_path):
         cheader.integration_entities(
             contract.parse_device(doc, "demo_device.yaml", entities_dirs=[entity_dir])
         )
+
+
+# --------------------------------------------------------------------------
+# CANopen mapping
+# --------------------------------------------------------------------------
+
+
+def _canopen_device(tmp_path, document, entity_document=None):
+    entity_dir = write_entities(tmp_path, entity_document or base_entity_type())
+    return contract.parse_device(
+        document, tmp_path / "demo_device.yaml", entities_dirs=[entity_dir]
+    )
+
+
+def _canopen_entry(mapping, index, subindex=1):
+    return next(
+        item
+        for item in mapping.objects
+        if item.index == index and item.subindex == subindex
+    )
+
+
+def test_canopen_identity_schema_and_default_product_code(tmp_path):
+    document = base_device()
+    document["canopen"] = {"vendor_id": 0x1234}
+    device = _canopen_device(tmp_path, document)
+
+    mapping = canopen_map.map_device(device)
+    assert device.canopen is not None
+    assert device.canopen.product_code == int(device.contract_rev, 16)
+    assert mapping.vendor_id == 0x1234
+    assert mapping.product_code == int(device.contract_rev, 16)
+    assert mapping.revision_number == int(device.contract_rev, 16)
+    assert _canopen_entry(mapping, 0x1018).name == "vendor_id"
+    assert _canopen_entry(mapping, 0x1018, 2).name == "product_code"
+
+    document["canopen"]["product_code"] = 0x42
+    overridden = canopen_map.map_device(_canopen_device(tmp_path, document))
+    assert overridden.product_code == 0x42
+
+
+@pytest.mark.parametrize(
+    "canopen, expected",
+    [
+        ({"vendor_id": -1}, "less than the minimum"),
+        ({"product_code": 2**32}, "greater than the maximum"),
+        ({"serial": 1}, "Additional properties are not allowed"),
+    ],
+)
+def test_canopen_identity_schema_rejects_invalid_values(tmp_path, canopen, expected):
+    document = base_device()
+    document["canopen"] = canopen
+    assert expected in invalid(document, tmp_path)
+
+
+def test_canopen_mapping_derives_all_indices_from_declaration_order(tmp_path):
+    device = _canopen_device(tmp_path, base_device())
+    mapping = canopen_map.map_device(device)
+
+    assert mapping == canopen_map.map_device(device)
+    assert _canopen_entry(mapping, 0x2000).name == "liveness_timeout"
+    assert _canopen_entry(mapping, 0x2001).name == "game_active"
+    assert _canopen_entry(mapping, 0x2002).name == "failsafe"
+    assert _canopen_entry(mapping, 0x2100).wire_name == "light.power"
+    assert _canopen_entry(mapping, 0x2100, 2).wire_name == "light.mode"
+
+    triggers = [
+        item for item in mapping.objects if item.kind == "command" and item.member == "trigger"
+    ]
+    assert [(item.wire_name, item.index) for item in triggers] == [
+        ("set_power", 0x2200),
+        ("light.set_power", 0x2201),
+    ]
+    assert all(item.wire_name != "configure" for item in triggers)
+    parameters = [item for item in mapping.objects if item.kind == "parameter"]
+    assert [(item.wire_name, item.index) for item in parameters] == [
+        ("timeout_ms", 0x2300),
+        ("light.timeout_ms", 0x2301),
+    ]
+
+    assert _canopen_entry(mapping, 0x2400).member == "seq"
+    assert _canopen_entry(mapping, 0x2400).name == "light.event.seq"
+    assert _canopen_entry(mapping, 0x2400, 2).name == "light.event.code"
+    assert _canopen_entry(mapping, 0x2400, 3).size == 6
+    assert [(event.id, event.code) for event in mapping.events] == [("state_changed", 1)]
+
+    assert len(mapping.tpdos) == 1
+    tpdo = mapping.tpdos[0]
+    assert (tpdo.entity, tpdo.number, tpdo.cob_id, tpdo.size) == ("light", 1, 0x180, 2)
+    assert (tpdo.communication_index, tpdo.mapping_index) == (0x1800, 0x1A00)
+    assert [entry.offset for entry in tpdo.entries] == [0, 1]
+    assert all(entry.object.kind == "state" for entry in tpdo.entries)
+    assert all(
+        entry.object.kind not in {"command", "parameter"}
+        for tpdo in mapping.tpdos
+        for entry in tpdo.entries
+    )
+
+
+def test_canopen_uid_state_uses_the_full_eight_byte_tpdo():
+    device = contract.load_device(DEVICES_DIR / "er_rfid_node.yaml")
+    mapping = canopen_map.map_device(device)
+
+    tpdo = mapping.tpdos[0]
+    assert tpdo.size == 8
+    assert [(entry.offset, entry.object.size) for entry in tpdo.entries] == [(0, 1), (1, 7)]
+    assert [entry.object.member for entry in tpdo.entries] == ["present", "uid"]
+    detected, removed = mapping.events
+    assert (detected.id, detected.code) == ("tag_detected", 1)
+    assert [(field.id, field.offset, field.size) for field in detected.data] == [
+        ("uid", 0, 6)
+    ]
+    assert (removed.id, removed.code, removed.data) == ("tag_removed", 2, ())
+
+
+def test_canopen_event_only_entity_uses_an_eight_byte_event_tpdo(tmp_path):
+    entity = base_entity_type()
+    entity["state"] = []
+    entity["events"] = ["ping"]
+    entity["commands"] = []
+    entity["parameters"] = []
+    device = _canopen_device(tmp_path, base_device(), entity)
+
+    mapping = canopen_map.map_device(device)
+    tpdo = mapping.tpdos[0]
+    assert tpdo.size == 8
+    assert [entry.offset for entry in tpdo.entries] == [0, 1, 2]
+    assert [entry.object.member for entry in tpdo.entries] == ["seq", "code", "data"]
+    assert [entry.object.name.rsplit(".", 1)[-1] for entry in tpdo.entries] == [
+        "seq",
+        "code",
+        "data",
+    ]
+
+
+def test_canopen_rejects_non_uid_string_state(tmp_path):
+    entity = base_entity_type()
+    entity["state"].append({"id": "color", "type": "string"})
+    device = _canopen_device(tmp_path, base_device(), entity)
+
+    with pytest.raises(contract.ContractError) as error:
+        canopen_map.map_device(device)
+    assert "state 'color' is a string" in str(error.value)
+    assert "only 'uid'" in str(error.value)
+    assert "7 bytes" in str(error.value)
+
+
+def test_canopen_rejects_state_that_does_not_fit_one_tpdo(tmp_path):
+    entity = base_entity_type()
+    entity["state"] = [{"id": f"value_{index}", "type": "uint"} for index in range(3)]
+    entity["events"] = []
+    device = _canopen_device(tmp_path, base_device(), entity)
+
+    with pytest.raises(contract.ContractError, match="12 TPDO bytes"):
+        canopen_map.map_device(device)
+
+
+def test_canopen_rejects_event_data_over_six_bytes(tmp_path):
+    entity = base_entity_type()
+    entity["state"] = []
+    entity["events"] = [
+        {
+            "id": "large",
+            "data": [
+                {"id": "first", "type": "uint"},
+                {"id": "second", "type": "uint"},
+            ],
+        }
+    ]
+    device = _canopen_device(tmp_path, base_device(), entity)
+
+    with pytest.raises(contract.ContractError) as error:
+        canopen_map.map_device(device)
+    assert "event 'large' needs 8 data bytes" in str(error.value)
+    assert "at most 6" in str(error.value)
+
+
+def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
+    entity = base_entity_type()
+    entity["state"] = [{"id": "power", "type": "bool"}]
+    entity["events"] = []
+    entity["commands"] = []
+    entity["parameters"] = []
+    document = base_device()
+    document["entities"] = [
+        {"id": f"entity_{index}", "name": f"Entity {index}", "type": "demo_type"}
+        for index in range(5)
+    ]
+    device = _canopen_device(tmp_path, document, entity)
+
+    with pytest.raises(contract.ContractError) as error:
+        canopen_map.map_device(device)
+    assert "needs 5 TPDOs" in str(error.value)
+    assert "extra_cob_ids" in str(error.value)
+
+    mapping = canopen_map.map_device(device, [0x580])
+    assert len(mapping.tpdos) == 5
+    fifth = mapping.tpdos[-1]
+    assert (fifth.number, fifth.cob_id) == (5, 0x580)
+    assert (fifth.communication_index, fifth.mapping_index) == (0x1804, 0x1A04)

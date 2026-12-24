@@ -38,13 +38,7 @@ ENTITY_SCHEMA_PATH = ENTITIES_DIR / "schema.json"
 ENTITY_TYPES_DIR = ENTITIES_DIR
 
 
-@dataclass(frozen=True)
-class Event:
-    """One event of an entity type."""
-
-    id: str
-    description: str = ""
-    data: tuple[contract.ValueField, ...] = ()
+Event = contract.Event
 
 
 @dataclass(frozen=True)
