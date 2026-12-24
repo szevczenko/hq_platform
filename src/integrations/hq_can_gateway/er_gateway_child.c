@@ -1,4 +1,5 @@
 #include "er_gateway_child.h"
+#include "er_gateway_command.h"
 
 #if ER_GATEWAY_WITH_CHILDREN
 
@@ -45,6 +46,7 @@ static size_t tpdo_index(const hq_can_gateway_device_t *device, uint8_t node_id,
 
 void er_gateway_child_init_node(er_gateway_node_t *node)
 {
+	er_gateway_command_init_node(node);
 	atomic_init(&node->child_device, 0u);
 	atomic_init(&node->child_ready, false);
 	atomic_init(&node->last_heartbeat_ms, 0u);
@@ -77,6 +79,7 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 
 void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 {
+	er_gateway_command_reset(gw, node);
 	if (node->child_initial_sdo_active || node->child_event_subindex != 0u) {
 		CO_SDOclientClose(&gw->sdo_client[node->node_id]);
 	}
@@ -135,12 +138,16 @@ void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 			device->meta_entities_json :
 			"[]";
 	node->child.unsupported = device == NULL;
+	atomic_store_explicit(&node->child_device, (uintptr_t)device,
+			      memory_order_release);
+	atomic_store_explicit(&node->child_command_ready, true,
+			      memory_order_release);
 	if (hq_integration_add_child(&node->child) != HQ_INTEGRATION_OK) {
+		er_gateway_command_reset(gw, node);
+		atomic_store_explicit(&node->child_device, 0u, memory_order_release);
 		return;
 	}
 	node->child_added = true;
-	atomic_store_explicit(&node->child_device, (uintptr_t)device,
-			      memory_order_release);
 	atomic_store_explicit(&node->child_ready, device == NULL,
 			      memory_order_release);
 }
@@ -757,6 +764,7 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	bool online;
 	bool blocked = false;
 	bool initial_pending;
+	bool command_pending;
 	size_t index;
 
 	if (!node->child_added) {
@@ -777,6 +785,7 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	if (device == NULL) {
 		return;
 	}
+	command_pending = er_gateway_command_step(gw, node, elapsed_us);
 	initial_pending = initial_state_sdo_step(gw, node, device, elapsed_us);
 	if (!initial_pending) {
 		atomic_store_explicit(&node->child_ready, true, memory_order_release);
@@ -825,7 +834,8 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 		}
 	}
 	event_sdo_step(gw, node, device, now, elapsed_us, online,
-		       blocked || initial_pending);
+		       blocked || initial_pending ||
+			       (command_pending && node->child_event_subindex == 0u));
 	if (!initial_pending) {
 		publish_state(gw, node, device);
 	}

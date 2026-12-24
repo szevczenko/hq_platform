@@ -202,6 +202,33 @@ static void test_int_float_and_enum_values_are_typed(void)
 	TEST_ASSERT_EQUAL_UINT(0u, count);
 }
 
+static void test_command_and_parameter_descriptors_carry_sdo_layout(void)
+{
+	const hq_can_gateway_device_t *device = &hq_can_gateway_table[0];
+	const hq_can_gateway_command_t *command = &device->commands[0];
+
+	TEST_ASSERT_EQUAL_STRING("out1.set", command->wire_name);
+	TEST_ASSERT_EQUAL_UINT(0x2200u, command->index);
+	TEST_ASSERT_EQUAL_UINT(2u, command->param_count);
+	TEST_ASSERT_EQUAL_STRING("on", command->params[0].name);
+	TEST_ASSERT_EQUAL_UINT(2u, command->params[0].subindex);
+	TEST_ASSERT_EQUAL_UINT(1u, command->params[0].size);
+	TEST_ASSERT_TRUE(command->params[0].required);
+	TEST_ASSERT_EQUAL_STRING("level", command->params[1].name);
+	TEST_ASSERT_EQUAL_UINT(3u, command->params[1].subindex);
+	TEST_ASSERT_EQUAL_UINT(4u, command->params[1].size);
+	TEST_ASSERT_FALSE(command->params[1].required);
+	TEST_ASSERT_EQUAL_STRING("out1.invert", device->parameters[0].wire_name);
+	TEST_ASSERT_EQUAL_UINT(0x2300u, device->parameters[0].index);
+	TEST_ASSERT_EQUAL_UINT(1u, device->parameters[0].field.subindex);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_VALUE_BOOL,
+			      device->parameters[0].field.type);
+	TEST_ASSERT_EQUAL_STRING("out1.failsafe", device->parameters[1].wire_name);
+	TEST_ASSERT_EQUAL_UINT(3u, device->parameters[1].field.enum_value_count);
+	TEST_ASSERT_EQUAL_STRING("hold",
+				 device->parameters[1].field.enum_values[2]);
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -211,5 +238,6 @@ int main(void)
 	RUN_TEST(test_rfid_event_definitions_include_code_and_data_layout);
 	RUN_TEST(test_decode_rejects_truncation_and_insufficient_output);
 	RUN_TEST(test_int_float_and_enum_values_are_typed);
+	RUN_TEST(test_command_and_parameter_descriptors_carry_sdo_layout);
 	return UNITY_END();
 }

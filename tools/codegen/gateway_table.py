@@ -16,6 +16,9 @@ import cheader
 import contract
 
 
+DEFAULT_SDO_STRING_SIZE = 256
+
+
 def _c_string(text: str) -> str:
     escaped = (
         text.replace("\\", "\\\\")
@@ -57,6 +60,22 @@ def _parameter_fields(
     return fields
 
 
+def _command_fields(
+    device: contract.DeviceContract,
+) -> dict[str, contract.Command]:
+    commands = {command.wire_name: command for command in device.commands}
+    for entity in device.entities:
+        for command in entity.commands:
+            commands[command.wire_name] = command
+    return commands
+
+
+def _sdo_size(obj: canopen_map.ObjectEntry) -> int:
+    if obj.size is not None:
+        return obj.size
+    return DEFAULT_SDO_STRING_SIZE if obj.data_type == "visible_string" else 0
+
+
 def _event_fields(
     device: contract.DeviceContract,
 ) -> dict[tuple[str, str, str], contract.ValueField]:
@@ -81,6 +100,7 @@ def _render_device(
     state_fields = _state_fields(device)
     event_fields = _event_fields(device)
     parameter_fields = _parameter_fields(device)
+    command_fields = _command_fields(device)
     tpdo_names: list[str] = []
 
     for tpdo_index, tpdo in enumerate(mapping.tpdos):
@@ -246,18 +266,82 @@ def _render_device(
     ]
     command_array = f"hq_can_gateway_d{device_index}_commands"
     if commands:
-        definitions.append(
-            f"static const hq_can_gateway_command_t {command_array}[] = {{"
-        )
-        for obj in commands:
-            definitions.extend(
+        command_rows: list[str] = []
+        for command_index, obj in enumerate(commands):
+            prefix = f"hq_can_gateway_d{device_index}_c{command_index}"
+            try:
+                command = command_fields[obj.wire_name]
+            except KeyError as exc:
+                raise contract.ContractError(
+                    f"{_source(device)}: no contract command for '{obj.wire_name}'"
+                ) from exc
+            objects = sorted(
+                (
+                    item
+                    for item in mapping.objects
+                    if item.kind == "command"
+                    and item.index == obj.index
+                    and item.member != "trigger"
+                ),
+                key=lambda item: item.subindex,
+            )
+            if len(objects) != len(command.params):
+                raise contract.ContractError(
+                    f"{_source(device)}: command '{obj.wire_name}' has inconsistent "
+                    "CANopen parameters"
+                )
+            field_name = f"{prefix}_params"
+            rows: list[str] = []
+            for field_index, (param_obj, field) in enumerate(
+                zip(objects, command.params)
+            ):
+                enum_name = "NULL"
+                enum_count = "0u"
+                if field.type == "enum":
+                    enum_name = f"{prefix}_f{field_index}_enum_values"
+                    enum_count = f"{len(field.values)}u"
+                    definitions.append(
+                        f"static const char *const {enum_name}[] = {{"
+                    )
+                    definitions.extend(
+                        f"\t{_c_string(value)}," for value in field.values
+                    )
+                    definitions.extend(["};", ""])
+                rows.extend(
+                    [
+                        "\t{",
+                        f"\t\t.name = {_c_string(field.id)},",
+                        f"\t\t.type = {_type_name(field)},",
+                        f"\t\t.size = {_sdo_size(param_obj)}u,",
+                        f"\t\t.subindex = {param_obj.subindex}u,",
+                        f"\t\t.required = {'true' if field.required else 'false'},",
+                        f"\t\t.enum_values = {enum_name},",
+                        f"\t\t.enum_value_count = {enum_count},",
+                        "\t},",
+                    ]
+                )
+            param_pointer = "NULL"
+            if rows:
+                definitions.append(
+                    f"static const hq_can_gateway_field_t {field_name}[] = {{"
+                )
+                definitions.extend(rows)
+                definitions.extend(["};", ""])
+                param_pointer = field_name
+            command_rows.extend(
                 [
                     "\t{",
                     f"\t\t.wire_name = {_c_string(obj.wire_name)},",
                     f"\t\t.index = 0x{obj.index:X}u,",
+                    f"\t\t.params = {param_pointer},",
+                    f"\t\t.param_count = {len(objects)}u,",
                     "\t},",
                 ]
             )
+        definitions.append(
+            f"static const hq_can_gateway_command_t {command_array}[] = {{"
+        )
+        definitions.extend(command_rows)
         definitions.extend(["};", ""])
         command_pointer = command_array
     else:
@@ -266,10 +350,8 @@ def _render_device(
     parameters = [obj for obj in mapping.objects if obj.kind == "parameter"]
     parameter_array = f"hq_can_gateway_d{device_index}_parameters"
     if parameters:
-        definitions.append(
-            f"static const hq_can_gateway_parameter_t {parameter_array}[] = {{"
-        )
-        for obj in parameters:
+        rows: list[str] = []
+        for parameter_index, obj in enumerate(parameters):
             try:
                 field = parameter_fields[obj.wire_name]
             except KeyError as exc:
@@ -277,15 +359,37 @@ def _render_device(
                     f"{_source(device)}: no contract field for parameter "
                     f"'{obj.wire_name}'"
                 ) from exc
-            definitions.extend(
+            enum_name = "NULL"
+            enum_count = "0u"
+            if field.type == "enum":
+                enum_name = (
+                    f"hq_can_gateway_d{device_index}_p{parameter_index}_enum_values"
+                )
+                enum_count = f"{len(field.values)}u"
+                definitions.append(f"static const char *const {enum_name}[] = {{")
+                definitions.extend(f"\t{_c_string(value)}," for value in field.values)
+                definitions.extend(["};", ""])
+            rows.extend(
                 [
                     "\t{",
                     f"\t\t.wire_name = {_c_string(obj.wire_name)},",
                     f"\t\t.index = 0x{obj.index:X}u,",
-                    f"\t\t.type = {_type_name(field)},",
+                    "\t\t.field = {",
+                    f"\t\t\t.name = {_c_string(field.id)},",
+                    f"\t\t\t.type = {_type_name(field)},",
+                    f"\t\t\t.size = {_sdo_size(obj)}u,",
+                    f"\t\t\t.subindex = {obj.subindex}u,",
+                    "\t\t\t.required = false,",
+                    f"\t\t\t.enum_values = {enum_name},",
+                    f"\t\t\t.enum_value_count = {enum_count},",
+                    "\t\t},",
                     "\t},",
                 ]
             )
+        definitions.append(
+            f"static const hq_can_gateway_parameter_t {parameter_array}[] = {{"
+        )
+        definitions.extend(rows)
         definitions.extend(["};", ""])
         parameter_pointer = parameter_array
     else:

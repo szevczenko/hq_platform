@@ -53,15 +53,27 @@ typedef struct hq_can_gateway_event {
 	size_t field_count;
 } hq_can_gateway_event_t;
 
+typedef struct hq_can_gateway_field {
+	const char *name;
+	hq_can_gateway_value_type_t type;
+	uint16_t size;
+	uint8_t subindex;
+	bool required;
+	const char *const *enum_values;
+	size_t enum_value_count;
+} hq_can_gateway_field_t;
+
 typedef struct hq_can_gateway_command {
 	const char *wire_name;
 	uint16_t index;
+	const hq_can_gateway_field_t *params;
+	size_t param_count;
 } hq_can_gateway_command_t;
 
 typedef struct hq_can_gateway_parameter {
 	const char *wire_name;
 	uint16_t index;
-	hq_can_gateway_value_type_t type;
+	hq_can_gateway_field_t field;
 } hq_can_gateway_parameter_t;
 
 typedef struct hq_can_gateway_device {

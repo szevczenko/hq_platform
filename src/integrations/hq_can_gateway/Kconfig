@@ -14,4 +14,13 @@ config HQ_CAN_GATEWAY
     through SDO, sends NMT and puzzle commands, decodes generated TPDO and
     event tables, and encodes the escape-room status and command frames.
 
+config HQ_CAN_GATEWAY_CMD_QUEUE
+  int "Child command queue depth per CAN node"
+  depends on HQ_CAN_GATEWAY
+  default 4
+  range 1 16
+  help
+    Maximum number of accepted child commands waiting or executing on each
+    CAN node. Further commands are rejected with the result code "busy".
+
 endmenu

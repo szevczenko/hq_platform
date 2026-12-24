@@ -173,6 +173,25 @@ def test_can_gateway_selects_documented_sdo_client(config):
     assert profile.syms["HQ_CANOPEN_SDO_CLIENT"].str_value == "y"
 
 
+def test_can_gateway_command_queue_is_visible_bounded_and_configurable(config, tmp_path):
+    """Each CAN node has a bounded command queue with a default depth of four."""
+
+    symbol = config.syms["HQ_CAN_GATEWAY_CMD_QUEUE"]
+    assert is_prompted(symbol), "HQ_CAN_GATEWAY_CMD_QUEUE"
+    assert is_documented(symbol), "HQ_CAN_GATEWAY_CMD_QUEUE"
+    assert "HQ_CAN_GATEWAY" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("1", "16")
+
+    profile = (REPO_ROOT / "defconfig" / "escape_room_gateway.defconfig").read_text(
+        encoding="utf-8"
+    )
+    tree = loaded(tmp_path, profile)
+    assert tree.syms["HQ_CAN_GATEWAY_CMD_QUEUE"].str_value == "4"
+    tree = loaded(tmp_path, profile + "\nCONFIG_HQ_CAN_GATEWAY_CMD_QUEUE=7\n")
+    assert tree.syms["HQ_CAN_GATEWAY_CMD_QUEUE"].str_value == "7"
+
+
 def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
     """The adapter timeout is configurable only when the adapter is enabled."""
 

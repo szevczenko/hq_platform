@@ -1,5 +1,6 @@
 #include "er_gateway.h"
 #include "er_gateway_child.h"
+#include "er_gateway_command.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -113,6 +114,9 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 	}
 #endif
 	memset(gw, 0, sizeof(*gw));
+#if ER_GATEWAY_WITH_CHILDREN
+	atomic_flag_clear(&gw->child_command_lock);
+#endif
 	gw->config = *config;
 	if (gw->config.publish == NULL) {
 		gw->config.use_child_devices = true;
@@ -201,6 +205,16 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 			return false;
 		}
 		gw->child_consumer_active = true;
+		if (hq_integration_on_child_command(er_gateway_on_child_command, gw) !=
+		    HQ_INTEGRATION_OK) {
+			(void)hq_can_unsubscribe(config->can, gw->child_consumer);
+			gw->child_consumer_active = false;
+			CO_CANmodule_disable(&gw->sdo_can_module);
+			(void)hq_can_unsubscribe(config->can, gw->nmt_consumer);
+			(void)hq_can_unsubscribe(config->can, gw->status_consumer);
+			return false;
+		}
+		gw->child_command_registered = true;
 	}
 #endif
 	gw->boot_id = gw_now(gw);
@@ -217,6 +231,10 @@ void er_gateway_deinit(er_gateway_t *gw)
 	if (gw->config.use_child_devices) {
 		unsigned int id;
 
+		if (gw->child_command_registered) {
+			(void)hq_integration_on_child_command(NULL, NULL);
+			gw->child_command_registered = false;
+		}
 		for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
 			er_gateway_child_reset(gw, &gw->nodes[id]);
 		}

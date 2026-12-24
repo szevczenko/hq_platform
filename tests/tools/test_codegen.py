@@ -2802,8 +2802,15 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert ".cob_id_base = 0x500u" in source
     assert '.wire_name = "out1.set"' in source
     assert ".index = 0x2200u" in source
+    assert ".param_count = 2u" in source
+    assert '.name = "on"' in source
+    assert ".subindex = 2u" in source
+    assert ".required = true" in source
     assert '.wire_name = "out1.invert"' in source
     assert ".index = 0x2300u" in source
+    assert ".field = {" in source
+    assert '.name = "failsafe"' in source
+    assert ".enum_value_count = 3u" in source
     assert '.field = "uid"' in source
     assert ".type = HQ_CAN_GATEWAY_VALUE_STRING" in source
     assert ".size = 7u" in source

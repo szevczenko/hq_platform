@@ -1,5 +1,7 @@
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "er_gateway.h"
@@ -68,6 +70,33 @@ static const hq_can_gateway_event_t s_tag_removed = {
 static const hq_can_gateway_event_t *const s_events[] = {
 	&s_tag_detected, &s_tag_removed,
 };
+static const hq_can_gateway_field_t s_set_params[] = {
+	{ .name = "on", .type = HQ_CAN_GATEWAY_VALUE_BOOL, .size = 1u,
+	  .subindex = 2u, .required = true },
+	{ .name = "level", .type = HQ_CAN_GATEWAY_VALUE_UINT, .size = 4u,
+	  .subindex = 3u },
+};
+static const hq_can_gateway_field_t s_pulse_params[] = {
+	{ .name = "ms", .type = HQ_CAN_GATEWAY_VALUE_UINT, .size = 4u,
+	  .subindex = 2u, .required = true },
+};
+static const hq_can_gateway_command_t s_commands[] = {
+	{ .wire_name = "out1.set", .index = 0x2200u, .params = s_set_params,
+	  .param_count = ARRAY_SIZE(s_set_params) },
+	{ .wire_name = "out1.pulse", .index = 0x2201u, .params = s_pulse_params,
+	  .param_count = ARRAY_SIZE(s_pulse_params) },
+};
+static const char *const s_failsafe_values[] = { "off", "on", "hold" };
+static const hq_can_gateway_parameter_t s_parameters[] = {
+	{ .wire_name = "out1.invert", .index = 0x2300u,
+	  .field = { .name = "invert", .type = HQ_CAN_GATEWAY_VALUE_BOOL,
+		     .size = 1u, .subindex = 1u } },
+	{ .wire_name = "out1.failsafe", .index = 0x2301u,
+	  .field = { .name = "failsafe", .type = HQ_CAN_GATEWAY_VALUE_ENUM,
+		     .size = 1u, .subindex = 1u,
+		     .enum_values = s_failsafe_values,
+		     .enum_value_count = ARRAY_SIZE(s_failsafe_values) } },
+};
 static const hq_can_gateway_device_t s_devices[] = {
 	{
 		.product_code = PRODUCT_CODE,
@@ -76,6 +105,10 @@ static const hq_can_gateway_device_t s_devices[] = {
 				      "{\"id\":\"reader\",\"type\":\"rfid_reader\"}]",
 		.tpdos = s_tpdos,
 		.tpdo_count = ARRAY_SIZE(s_tpdos),
+		.commands = s_commands,
+		.command_count = ARRAY_SIZE(s_commands),
+		.parameters = s_parameters,
+		.parameter_count = ARRAY_SIZE(s_parameters),
 		.events = s_events,
 		.event_count = ARRAY_SIZE(s_events),
 	},
@@ -99,6 +132,18 @@ static atomic_uint s_state_sdo_reads[3];
 static uint16_t s_fake_sdo_index;
 static uint8_t s_fake_sdo_subindex;
 static uint8_t s_fake_sdo_size;
+
+#define COMMAND_WRITES_MAX 16u
+typedef struct {
+	uint16_t index;
+	uint8_t subindex;
+	uint8_t size;
+	uint8_t data[4];
+} command_write_t;
+static command_write_t s_command_writes[COMMAND_WRITES_MAX];
+static atomic_uint s_command_write_count;
+static atomic_uint s_command_abort_code;
+static atomic_bool s_block_command_sdo;
 
 static uint32_t fake_now(void *context)
 {
@@ -230,6 +275,47 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			(void)hq_can_send(can, &response, 0u);
 		}
 	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+		   (frame->data[0] & 0xe0u) == 0x20u) {
+		uint16_t index = (uint16_t)frame->data[1] |
+				 ((uint16_t)frame->data[2] << 8);
+
+		if (index >= 0x2200u && index < 0x2400u) {
+			unsigned int position = atomic_load(&s_command_write_count);
+			command_write_t recorded;
+			hal_can_frame_t response = { 0 };
+			uint32_t abort_code = atomic_load(&s_command_abort_code);
+
+			memset(&recorded, 0, sizeof(recorded));
+			recorded.index = index;
+			recorded.subindex = frame->data[3];
+			if ((frame->data[0] & 0x02u) != 0u) {
+				recorded.size = (uint8_t)(4u - ((frame->data[0] >> 2) & 3u));
+				memcpy(recorded.data, &frame->data[4], recorded.size);
+			}
+			if (position < COMMAND_WRITES_MAX) {
+				s_command_writes[position] = recorded;
+			}
+			atomic_store(&s_command_write_count, position + 1u);
+			if (atomic_load(&s_block_command_sdo)) {
+				return;
+			}
+			response.id = 0x580u + NODE_ID;
+			response.len = 8u;
+			response.data[1] = frame->data[1];
+			response.data[2] = frame->data[2];
+			response.data[3] = frame->data[3];
+			if (abort_code != 0u) {
+				response.data[0] = 0x80u;
+				response.data[4] = (uint8_t)abort_code;
+				response.data[5] = (uint8_t)(abort_code >> 8);
+				response.data[6] = (uint8_t)(abort_code >> 16);
+				response.data[7] = (uint8_t)(abort_code >> 24);
+			} else {
+				response.data[0] = 0x60u;
+			}
+			(void)hq_can_send(can, &response, 0u);
+		}
+	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
 		   (frame->data[0] & 0xe0u) == 0x60u && s_fake_sdo_size > 4u) {
 		uint8_t data[7] = { 0 };
 		size_t size = fake_sdo_value(s_fake_sdo_index, s_fake_sdo_subindex,
@@ -285,6 +371,10 @@ void setUp(void)
 	s_fake_sdo_index = 0u;
 	s_fake_sdo_subindex = 0u;
 	s_fake_sdo_size = 0u;
+	memset(s_command_writes, 0, sizeof(s_command_writes));
+	atomic_init(&s_command_write_count, 0u);
+	atomic_init(&s_command_abort_code, 0u);
+	atomic_init(&s_block_command_sdo, false);
 	memset(s_identity, 0, sizeof(s_identity));
 	s_identity[1] = 0x11111111u;
 	s_identity[2] = PRODUCT_CODE;
@@ -431,6 +521,11 @@ static bool two_events(void)
 	return hq_integration_stub.child_event_count == 2u;
 }
 
+static bool one_result(void)
+{
+	return hq_integration_stub.result_count == 1u;
+}
+
 static bool initial_event_record_processed(void)
 {
 	const er_gateway_child_tpdo_state_t *state =
@@ -453,6 +548,13 @@ static void identify_node(void)
 	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
 	send_heartbeat(ER_NMT_OPERATIONAL);
 	TEST_ASSERT_TRUE(wait_for(child_ready, 1000u));
+}
+
+static void identify_command_node(void)
+{
+	set_sdo_event_record(4u, 1u, "OLD123");
+	identify_node();
+	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
 }
 
 static void test_identification_discovery_heartbeat_state_and_timeout(void)
@@ -690,6 +792,128 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	TEST_ASSERT_FALSE(hq_integration_stub.child_event_has_data[1]);
 }
 
+static void assert_abort_result(uint32_t abort_code)
+{
+	char expected[64];
+
+	(void)snprintf(expected, sizeof(expected), "{\"code\":%" PRIu32 "}",
+		       abort_code);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_REJECTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_EQUAL_STRING(expected, hq_integration_stub.result_responses[0]);
+}
+
+static void test_child_command_writes_params_then_trigger(void)
+{
+	static const uint8_t expected_level[] = { 0x2cu, 0x01u, 0u, 0u };
+
+	identify_command_node();
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_command_registrations);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(
+			CHILD_ID, "out1.set", "{\"on\":true,\"level\":300}"));
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+
+	TEST_ASSERT_EQUAL_UINT(3u, atomic_load(&s_command_write_count));
+	TEST_ASSERT_EQUAL_UINT(0x2200u, s_command_writes[0].index);
+	TEST_ASSERT_EQUAL_UINT(2u, s_command_writes[0].subindex);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[0].size);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[0].data[0]);
+	TEST_ASSERT_EQUAL_UINT(3u, s_command_writes[1].subindex);
+	TEST_ASSERT_EQUAL_UINT(4u, s_command_writes[1].size);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_level, s_command_writes[1].data, 4u);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].subindex);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].size);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].data[0]);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_EQUAL_STRING("{\"code\":0}",
+				 hq_integration_stub.result_responses[0]);
+}
+
+static void test_configure_writes_parameter_object(void)
+{
+	identify_command_node();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(
+			CHILD_ID, "configure",
+			"{\"entity\":\"out1\",\"id\":\"failsafe\",\"value\":\"hold\"}"));
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+	TEST_ASSERT_EQUAL_UINT(0x2301u, s_command_writes[0].index);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[0].subindex);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[0].size);
+	TEST_ASSERT_EQUAL_UINT(2u, s_command_writes[0].data[0]);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_EQUAL_STRING("{\"code\":0}",
+				 hq_integration_stub.result_responses[0]);
+}
+
+static void test_child_command_returns_sdo_abort(void)
+{
+	identify_command_node();
+	atomic_store(&s_command_abort_code, (unsigned int)CO_SDO_AB_INVALID_VALUE);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+						       "{\"ms\":25}"));
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+
+	assert_abort_result((uint32_t)CO_SDO_AB_INVALID_VALUE);
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+	TEST_ASSERT_EQUAL_UINT(2u, s_command_writes[0].subindex);
+}
+
+static void test_child_command_returns_sdo_timeout(void)
+{
+	identify_command_node();
+	atomic_store(&s_block_command_sdo, true);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+						       "{\"ms\":25}"));
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+
+	assert_abort_result((uint32_t)CO_SDO_AB_TIMEOUT);
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+}
+
+static void test_child_command_queue_overflow_is_busy(void)
+{
+	unsigned int index;
+
+	identify_command_node();
+	atomic_store(&s_block_command_sdo, true);
+	for (index = 0u; index < CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE; index++) {
+		TEST_ASSERT_EQUAL_INT(
+			HQ_INTEGRATION_COMMAND_DEFERRED,
+			integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+							       "{\"ms\":25}"));
+	}
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+	pump(5u);
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_REJECTED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+						       "{\"ms\":25}"));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_REJECTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"busy\"}",
+				 hq_integration_stub.result_responses[0]);
+	pump(5u);
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -702,5 +926,10 @@ int main(void)
 	RUN_TEST(test_state_frame_is_accepted_before_event_watermark);
 	RUN_TEST(test_generated_empty_uid_accepts_short_sdo_read);
 	RUN_TEST(test_generated_state_entity_reads_event_record_over_sdo);
+	RUN_TEST(test_child_command_writes_params_then_trigger);
+	RUN_TEST(test_configure_writes_parameter_object);
+	RUN_TEST(test_child_command_returns_sdo_abort);
+	RUN_TEST(test_child_command_returns_sdo_timeout);
+	RUN_TEST(test_child_command_queue_overflow_is_busy);
 	return UNITY_END();
 }

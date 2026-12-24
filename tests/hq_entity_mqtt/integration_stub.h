@@ -29,6 +29,9 @@ typedef struct {
 typedef struct {
 	hq_integration_command_fn_t command_handler;
 	void *command_user;
+	hq_integration_child_command_fn_t child_command_handler;
+	void *child_command_user;
+	unsigned int child_command_registrations;
 	hq_integration_heartbeat_fn_t heartbeat_handler;
 	void *heartbeat_user;
 	unsigned int command_registrations;
@@ -78,6 +81,9 @@ void integration_stub_reset(void);
 hq_integration_stub_child_t *integration_stub_find_child(const char *device_id);
 hq_integration_command_result_t
 integration_stub_deliver_command(const char *name, const char *payload_json);
+hq_integration_command_result_t
+integration_stub_deliver_child_command(const char *device_id, const char *name,
+				       const char *payload_json);
 void integration_stub_deliver_heartbeat(uint32_t seq);
 
 #endif /* HQ_ENTITY_MQTT_INTEGRATION_STUB_H */

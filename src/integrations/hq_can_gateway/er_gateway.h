@@ -46,6 +46,10 @@ extern "C" {
 #define ER_GATEWAY_CHILD_TPDOS_MAX HQ_INTEGRATION_ENTITIES_MAX
 #define ER_GATEWAY_CHILD_EVENT_JSON_MAX 1024u
 
+#ifndef CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE
+#define CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE 4
+#endif
+
 #ifdef CONFIG_HQ_INTEGRATION_NONE
 #define ER_GATEWAY_WITH_CHILDREN 0
 #else
@@ -107,6 +111,21 @@ typedef struct er_gateway_child_tpdo_state {
 	uint8_t pending_code;
 	uint8_t pending_data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE];
 } er_gateway_child_tpdo_state_t;
+
+typedef struct er_gateway_command_slot {
+	const hq_can_gateway_command_t *command;
+	const hq_can_gateway_parameter_t *parameter;
+	void *defer_token;
+	char *payload_json;
+	void *json;
+	size_t next_param;
+	bool transfer_active;
+	bool transfer_final;
+	const uint8_t *transfer_data;
+	size_t transfer_size;
+	size_t transfer_written;
+	uint8_t scalar_data[4];
+} er_gateway_command_slot_t;
 #endif
 
 typedef struct er_gateway_node {
@@ -131,6 +150,7 @@ typedef struct er_gateway_node {
 #if ER_GATEWAY_WITH_CHILDREN
 	atomic_uintptr_t child_device;
 	atomic_bool child_ready;
+	atomic_bool child_command_ready;
 	atomic_uint last_heartbeat_ms;
 	atomic_bool heartbeat_seen;
 	atomic_uint child_frame_head;
@@ -157,6 +177,10 @@ typedef struct er_gateway_node {
 	uint8_t child_event_record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE + 2u];
 	uint32_t child_event_last_poll_ms;
 	bool child_event_poll_valid;
+	atomic_uint child_command_head;
+	atomic_uint child_command_tail;
+	er_gateway_command_slot_t child_commands[CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
+	bool child_command_active;
 #endif
 } er_gateway_node_t;
 
@@ -168,6 +192,8 @@ typedef struct er_gateway {
 #if ER_GATEWAY_WITH_CHILDREN
 	hq_can_consumer_t child_consumer;
 	bool child_consumer_active;
+	atomic_flag child_command_lock;
+	bool child_command_registered;
 #endif
 	CO_CANmodule_t sdo_can_module;
 	CO_CANrx_t sdo_rx[ER_NODE_ID_MAX + 1u];

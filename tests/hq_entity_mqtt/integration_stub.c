@@ -202,6 +202,18 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 }
 
 hq_integration_result_t
+hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
+				void *user_data)
+{
+	hq_integration_stub.child_command_handler = handler;
+	hq_integration_stub.child_command_user = handler != NULL ? user_data : NULL;
+	if (handler != NULL) {
+		hq_integration_stub.child_command_registrations++;
+	}
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
 hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 				       void *user_data)
 {
@@ -307,6 +319,54 @@ integration_stub_deliver_command(const char *name, const char *payload_json)
 	command.defer_token = hq_integration_stub.tokens[index];
 	result = hq_integration_stub.command_handler(
 		&command, response, sizeof(response), hq_integration_stub.command_user);
+	hq_integration_stub.last_callback_result = result;
+	(void)snprintf(hq_integration_stub.callback_response,
+		       sizeof(hq_integration_stub.callback_response), "%s", response);
+	if (result == HQ_INTEGRATION_COMMAND_DEFERRED) {
+		return result;
+	}
+	hq_integration_stub.token_active[index] = false;
+	if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
+	    result == HQ_INTEGRATION_COMMAND_REJECTED) {
+		record_result(result, response);
+	}
+	return result;
+}
+
+hq_integration_command_result_t
+integration_stub_deliver_child_command(const char *device_id, const char *name,
+				       const char *payload_json)
+{
+	hq_integration_command_t command;
+	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES] = { 0 };
+	hq_integration_command_result_t result;
+	size_t index;
+
+	if (hq_integration_stub.child_command_handler == NULL) {
+		return HQ_INTEGRATION_COMMAND_UNHANDLED;
+	}
+	for (index = 0; index < STUB_MAX_TOKENS; index++) {
+		size_t candidate = (hq_integration_stub.next_token + index) %
+				   STUB_MAX_TOKENS;
+
+		if (!hq_integration_stub.token_active[candidate]) {
+			index = candidate;
+			break;
+		}
+	}
+	if (index >= STUB_MAX_TOKENS || hq_integration_stub.token_active[index]) {
+		return HQ_INTEGRATION_COMMAND_UNHANDLED;
+	}
+	hq_integration_stub.tokens[index] = &hq_integration_stub.tokens[index];
+	hq_integration_stub.token_active[index] = true;
+	hq_integration_stub.next_token = (index + 1u) % STUB_MAX_TOKENS;
+	memset(&command, 0, sizeof(command));
+	command.name = name;
+	command.payload_json = payload_json;
+	command.defer_token = hq_integration_stub.tokens[index];
+	result = hq_integration_stub.child_command_handler(
+		device_id, &command, response, sizeof(response),
+		hq_integration_stub.child_command_user);
 	hq_integration_stub.last_callback_result = result;
 	(void)snprintf(hq_integration_stub.callback_response,
 		       sizeof(hq_integration_stub.callback_response), "%s", response);
