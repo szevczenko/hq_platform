@@ -88,6 +88,11 @@ static void detach_blocks(er_device_t *device)
 			(void)hq_entity_on_failsafe(&device->dev, entity_id,
 						    NULL, NULL);
 		}
+		if (device->rfid_initialized[index]) {
+			(void)hq_entity_register_handler(&device->dev, entity_id,
+							 NULL, NULL);
+			device->rfid_initialized[index] = false;
+		}
 	}
 	/* The block registry has no detach call; clearing its handlers makes the
 	 * next poll release every attachment belonging to this device. */
@@ -223,6 +228,14 @@ bool er_device_init(er_device_t *device, const er_device_config_t *config)
 			    HQ_ENTITY_OK) {
 				goto fail;
 			}
+		} else if (strcmp(entity->type, "rfid_reader") == 0) {
+			if (channel->rfid_driver == NULL ||
+			    hq_block_rfid_attach(&device->dev, entity->id,
+						 channel->rfid_driver,
+						 channel->rfid_context) != HQ_ENTITY_OK) {
+				goto fail;
+			}
+			device->rfid_initialized[entity_index] = true;
 		} else {
 			goto fail;
 		}

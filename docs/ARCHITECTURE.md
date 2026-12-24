@@ -185,8 +185,8 @@ builds exactly that closure.
 every profile. The full profiles select the ThingsBoard implementation through
 `HQ_INTEGRATION_THINGSBOARD`; the `smart_home_ha` profiles select the Home
 Assistant implementation through `HQ_INTEGRATION_HOMEASSISTANT`; the
-`posix_nodered` and `escape_room_node_mqtt` profiles select the Node-RED bridge
-through `HQ_INTEGRATION_NODERED`; the
+`posix_nodered`, `escape_room_node_mqtt` and `escape_room_gateway` profiles select
+the Node-RED bridge through `HQ_INTEGRATION_NODERED`; the
 no-network/core-only profiles select `HQ_INTEGRATION_NONE`, so no integration
 component and none of its integration-specific headers are built.
 
@@ -198,7 +198,7 @@ component and none of its integration-specific headers are built.
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
 | `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_can_gateway`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
-| `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway: CAN nodes to MQTT (`examples/escape_room`) |
+| `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_nodered`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway with its own entities and CAN child devices on Node-RED (`examples/escape_room`) |
 | `escape_room_node_mqtt` | POSIX | `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Contract-generated four-input/four-output node directly on MQTT, with HAL blocks and active-game heartbeat fail-safe (`examples/escape_room`) |
 | `posix_nodered` | POSIX | `hq_entity`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Host image with the entity adapter and Node-RED bridge (`hq/v1` topic contract) |
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |

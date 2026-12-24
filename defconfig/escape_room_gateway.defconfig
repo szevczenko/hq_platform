@@ -1,7 +1,7 @@
-# Escape-room gateway (examples/escape_room): CAN on one side, MQTT on the
-# other. POSIX host build; the Wi-Fi link is simulated, the broker is reached
-# at ER_MQTT_URL. The gateway talks to the broker directly through hq_mqtt, so
-# there is no broker integration (HQ_INTEGRATION_NONE).
+# Escape-room gateway (examples/escape_room): CANopen children on one side and
+# the gateway's own entity contract on the other. POSIX host build; the broker
+# is reached at ER_MQTT_URL through hq_nodered. er_device owns heartbeat
+# supervision through hq_liveness, so the adapter's separate timeout is disabled.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n
@@ -19,6 +19,12 @@ CONFIG_HQ_CAN_GATEWAY=y
 CONFIG_HQ_LIVENESS=y
 CONFIG_HQ_PUZZLE=y
 CONFIG_HQ_ENTITY=y
+CONFIG_HQ_ENTITY_BLOCKS=y
+CONFIG_HQ_INPUT=y
+CONFIG_HQ_OUTPUT=y
+CONFIG_HQ_ENTITY_MQTT=y
+CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS=0
+CONFIG_HQ_ENTITY_CANOPEN=y
 
 # --- network and MQTT ------------------------------------------------------
 CONFIG_HQ_WIFI=y
@@ -28,7 +34,12 @@ CONFIG_HQ_NET=y
 CONFIG_HQ_NET_WIFI=y
 CONFIG_HQ_MQTT=y
 CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
-CONFIG_HQ_INTEGRATION_NONE=y
+CONFIG_MQTT_APP_MESSAGE_MAX_LEN=4224
+CONFIG_HQ_INTEGRATION_NODERED=y
+CONFIG_HQ_NODERED=y
+# CONFIG_HQ_INTEGRATION_NONE is not set
+# CONFIG_HQ_INTEGRATION_THINGSBOARD is not set
+# CONFIG_HQ_INTEGRATION_HOMEASSISTANT is not set
 # CONFIG_HQ_WIFI_PROVISIONING is not set
 
 CONFIG_OSAL_LOG_LEVEL=0

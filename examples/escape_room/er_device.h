@@ -7,6 +7,7 @@
 
 #include "hal_gpio.h"
 #include "hq_entity.h"
+#include "hq_entity_blocks.h"
 #include "hq_liveness.h"
 #include "hq_level_input.h"
 #include "hq_output.h"
@@ -17,12 +18,14 @@ extern "C" {
 
 #define ER_DEVICE_MAX_CHANNELS HQ_ENTITY_MAX_HANDLERS
 
-/** One contract entity and its simulated or physical HAL channel. */
+/** One contract entity and its simulated or physical I/O channel. */
 typedef struct er_device_channel {
 	const char *entity_id;
 	hal_pin_t pin;
 	hal_gpio_pull_t pull; /**< Inputs only. */
 	uint32_t pwm_frequency_hz; /**< Outputs: zero selects GPIO, non-zero PWM. */
+	const hq_rfid_driver_t *rfid_driver; /**< RFID readers only. */
+	void *rfid_context;
 } er_device_channel_t;
 
 /** Transport callbacks; start and step return zero on success. */
@@ -56,6 +59,7 @@ typedef struct er_device {
 	hq_output_t outputs[ER_DEVICE_MAX_CHANNELS];
 	bool input_initialized[ER_DEVICE_MAX_CHANNELS];
 	bool output_initialized[ER_DEVICE_MAX_CHANNELS];
+	bool rfid_initialized[ER_DEVICE_MAX_CHANNELS];
 	er_device_integration_t integration;
 	bool integration_started;
 	bool initialized;

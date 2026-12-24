@@ -1,16 +1,13 @@
-/*
- * Escape-room gateway (POSIX reference).
- *
- * Tracks the puzzle nodes on CAN, sends the game-master heartbeat and bridges
- * node state and commands to MQTT (contracts/mqtt.asyncapi.yaml).
+/* POSIX escape-room gateway: own entities plus CANopen child devices.
  *
  * Environment:
  *   ER_CAN_IFACE      CAN interface, default "vcan0"
  *   ER_MQTT_URL       broker, default "mqtt://127.0.0.1:1883"
- *   ER_SITE, ER_ROOM, ER_DEVICE_ID   topic ids, default "site1", "room1", "gw1"
- *   ER_GM_TIMEOUT_MS  0 (default): the gateway is the game master and always
- *                     sends the CAN heartbeat; otherwise it forwards only
- *                     while the MQTT game-master heartbeat is this fresh
+ *   ER_SITE, ER_ROOM, ER_DEVICE_ID   ids, default "site1", "room1", "gw1"
+ *   ER_RFID_UID       fixed hexadecimal tag; without it, read tags from stdin
+ *   ER_GM_TIMEOUT_MS  0 (default): gateway is game master; otherwise forward
+ *                     only while the MQTT controller heartbeat is this fresh
+ *   ER_HB_TIMEOUT_MS  own-entity controller heartbeat timeout, default 3000
  *   ER_RUN_SECONDS    exit after this many seconds, 0: run until a signal
  */
 
@@ -18,18 +15,78 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#define HQ_CONTRACT_ENTITY_TABLE
+#include "hq_contract_er_gateway.h"
+#include "hq_can_gateway_table.h"
+
+#include "er_device.h"
 #include "er_gateway.h"
+#include "er_rfid_fake_posix.h"
 #include "hal_posix_can.h"
-#include "mqtt_app.h"
+#include "hq_entity_mqtt.h"
 #include "mongoose_process.h"
-#include "mqtt_config.h"
 #include "osal_task.h"
 
-#define LOOP_PERIOD_MS 10
+#define LOOP_PERIOD_MS 10u
+#define FW_VERSION "0.1.0"
 
 static volatile sig_atomic_t s_stop;
+static hq_can_t s_can;
+static er_device_t s_device;
 static er_gateway_t s_gateway;
+static er_rfid_fake_t s_rfid;
+static hq_entity_value_t
+	s_storage[HQ_CONTRACT_ER_GATEWAY_STATE_COUNT +
+		  HQ_CONTRACT_ER_GATEWAY_PARAMETER_COUNT];
+
+static const er_device_channel_t s_channels[] = {
+	{ .entity_id = "rfid", .rfid_driver = &er_rfid_fake_driver,
+	  .rfid_context = &s_rfid },
+	{ .entity_id = "in1", .pin = 10u, .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in2", .pin = 11u, .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "out1", .pin = 2u },
+	{ .entity_id = "out2", .pin = 3u },
+};
+
+static void on_controller_heartbeat(uint32_t seq, void *user)
+{
+	er_device_on_controller_heartbeat(user, seq);
+}
+
+static int mqtt_start(hq_entity_t *dev, void *context)
+{
+	hq_integration_result_t result = hq_entity_mqtt_start(dev);
+
+	if (result == HQ_INTEGRATION_OK) {
+		result = hq_entity_mqtt_set_heartbeat_observer(
+			dev, on_controller_heartbeat, context);
+		if (result != HQ_INTEGRATION_OK) {
+			hq_entity_mqtt_stop(dev);
+		}
+	}
+	return result;
+}
+
+static int mqtt_step(hq_entity_t *dev, uint32_t now_ms, void *context)
+{
+	(void)context;
+	return hq_entity_mqtt_step(dev, now_ms);
+}
+
+static void mqtt_stop(hq_entity_t *dev, void *context)
+{
+	(void)context;
+	hq_entity_mqtt_stop(dev);
+}
+
+static const er_device_integration_t s_integration = {
+	.context = &s_device,
+	.start = mqtt_start,
+	.step = mqtt_step,
+	.stop = mqtt_stop,
+};
 
 static void on_signal(int sig)
 {
@@ -41,107 +98,135 @@ static const char *env_or(const char *name, const char *fallback)
 {
 	const char *value = getenv(name);
 
-	return (value != NULL && value[0] != '\0') ? value : fallback;
+	return value != NULL && value[0] != '\0' ? value : fallback;
 }
 
-static bool mqtt_publish(const char *topic, const char *payload, int qos,
-			 bool retain, void *user)
+static uint32_t env_uint(const char *name, uint32_t fallback)
 {
-	(void)user;
-	return mqtt_app_publish(topic, payload, qos, retain);
-}
+	const char *value = getenv(name);
 
-static void on_mqtt_message(const char *topic, const char *message,
-			    size_t message_len)
-{
-	(void)er_gateway_on_mqtt_message(&s_gateway, topic, message, message_len);
+	return value != NULL && value[0] != '\0' ?
+		       (uint32_t)strtoul(value, NULL, 10) : fallback;
 }
 
 int main(void)
 {
-	static hq_can_t can;
-	const char *iface = env_or("ER_CAN_IFACE", "vcan0");
+	hq_integration_config_t integration_config = { 0 };
+	er_device_config_t device_config = { 0 };
+	er_gateway_config_t gateway_config = { 0 };
 	hq_can_config_t can_config;
-	er_gateway_config_t config = { 0 };
-	char command_filter[ER_GATEWAY_TOPIC_MAX];
-	char heartbeat_filter[ER_GATEWAY_TOPIC_MAX];
-	unsigned run_seconds = (unsigned)strtoul(env_or("ER_RUN_SECONDS", "0"),
-						 NULL, 10);
-	uint32_t start = osal_task_get_time_ms();
+	const char *iface = env_or("ER_CAN_IFACE", "vcan0");
+	const char *device_id = env_or("ER_DEVICE_ID", "gw1");
+	uint32_t run_seconds = env_uint("ER_RUN_SECONDS", 0u);
+	uint32_t started_at = osal_task_get_time_ms();
+	bool can_initialized = false;
+	bool mongoose_initialized = false;
+	bool integration_initialized = false;
+	bool device_initialized = false;
+	bool gateway_initialized = false;
+	int exit_code = 1;
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-
-	if (hal_posix_can_bind(0, iface) != HAL_OK) {
-		fprintf(stderr, "[er-gateway] cannot bind CAN interface %s\n",
-			iface);
+	if (hal_posix_can_bind(0u, iface) != HAL_OK) {
+		fprintf(stderr, "[er-gateway] cannot bind CAN interface %s\n", iface);
 		return 1;
 	}
-	hq_can_config_default(&can_config, 0);
-	if (hq_can_init(&can, &can_config) != HQ_CAN_OK ||
-	    hq_can_start(&can) != HQ_CAN_OK) {
+	hq_can_config_default(&can_config, 0u);
+	if (hq_can_init(&s_can, &can_config) != HQ_CAN_OK) {
+		fprintf(stderr, "[er-gateway] CAN init failed\n");
+		return 1;
+	}
+	can_initialized = true;
+	if (hq_can_start(&s_can) != HQ_CAN_OK) {
 		fprintf(stderr, "[er-gateway] CAN start failed\n");
-		return 1;
+		goto cleanup;
 	}
 
-	config.can = &can;
-	config.site_id = env_or("ER_SITE", "site1");
-	config.room_id = env_or("ER_ROOM", "room1");
-	config.device_id = env_or("ER_DEVICE_ID", "gw1");
-	config.publish = mqtt_publish;
-	config.gm_timeout_ms =
-		(uint32_t)strtoul(env_or("ER_GM_TIMEOUT_MS", "0"), NULL, 10);
-	if (!er_gateway_init(&s_gateway, &config)) {
-		fprintf(stderr, "[er-gateway] gateway init failed\n");
-		(void)hq_can_deinit(&can);
-		return 1;
-	}
-
-	mqtt_config_init();
-	(void)mqtt_config_set_string(env_or("ER_MQTT_URL",
-					    "mqtt://127.0.0.1:1883"),
-				     MQTT_CONFIG_VALUE_ADDRESS);
-	(void)mqtt_config_set_string(config.device_id,
-				     MQTT_CONFIG_VALUE_CLIENT_ID);
-	(void)mqtt_config_set_bool(false, MQTT_CONFIG_VALUE_SSL);
+	integration_config.endpoint =
+		env_or("ER_MQTT_URL", "mqtt://127.0.0.1:1883");
+	integration_config.integration_id = device_id;
+	integration_config.device_name = HQ_CONTRACT_ER_GATEWAY_NAME;
+	integration_config.site_id = env_or("ER_SITE", "site1");
+	integration_config.room_id = env_or("ER_ROOM", "room1");
+	integration_config.device_type = HQ_CONTRACT_ER_GATEWAY_ID;
+	integration_config.contract_rev = HQ_CONTRACT_ER_GATEWAY_REV;
+	integration_config.fw_version = FW_VERSION;
+	integration_config.meta_entities_json =
+		HQ_CONTRACT_ER_GATEWAY_META_ENTITIES_JSON;
 	MongooseProcess_Init();
-	mqtt_app_init();
-	er_gateway_command_filter(&s_gateway, command_filter,
-				  sizeof(command_filter));
-	er_gateway_gm_heartbeat_filter(&s_gateway, heartbeat_filter,
-				       sizeof(heartbeat_filter));
-	if (!mqtt_app_subscribe_persistent(command_filter, 1,
-					   on_mqtt_message) ||
-	    !mqtt_app_subscribe_persistent(heartbeat_filter, 0,
-					   on_mqtt_message)) {
-		fprintf(stderr, "[er-gateway] MQTT subscribe failed\n");
-		(void)mqtt_app_unsubscribe_persistent(command_filter);
-	(void)mqtt_app_unsubscribe_persistent(heartbeat_filter);
-	mqtt_app_deinit();
-		MongooseProcess_Deinit();
-		er_gateway_deinit(&s_gateway);
-		(void)hq_can_deinit(&can);
-		return 1;
+	mongoose_initialized = true;
+	if (hq_integration_init(&integration_config) != HQ_INTEGRATION_OK) {
+		fprintf(stderr, "[er-gateway] integration init failed\n");
+		goto cleanup;
 	}
-	printf("[er-gateway] %s/%s/%s on %s, game master: %s\n", config.site_id,
-	       config.room_id, config.device_id, iface,
-	       config.gm_timeout_ms == 0 ? "this gateway" : "MQTT");
-	fflush(stdout);
+	integration_initialized = true;
 
+	if (!er_rfid_fake_init(&s_rfid, STDIN_FILENO)) {
+		fprintf(stderr, "[er-gateway] RFID fake init failed\n");
+		goto cleanup;
+	}
+	device_config.contract = &hq_contract_er_gateway_entity_table;
+	device_config.storage = s_storage;
+	device_config.storage_capacity = sizeof(s_storage) / sizeof(s_storage[0]);
+	device_config.channels = s_channels;
+	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
+	device_config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000u);
+	device_config.integration = &s_integration;
+	if (!er_device_init(&s_device, &device_config)) {
+		fprintf(stderr, "[er-gateway] device init failed\n");
+		goto cleanup;
+	}
+	device_initialized = true;
+
+	gateway_config.can = &s_can;
+	gateway_config.site_id = integration_config.site_id;
+	gateway_config.room_id = integration_config.room_id;
+	gateway_config.device_id = device_id;
+	gateway_config.node_device_prefix = env_or("ER_NODE_PREFIX", "node");
+	gateway_config.use_child_devices = true;
+	gateway_config.devices = hq_can_gateway_table;
+	gateway_config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
+	gateway_config.entity_device = &s_device.dev;
+	gateway_config.fw_version = FW_VERSION;
+	gateway_config.gm_timeout_ms = env_uint("ER_GM_TIMEOUT_MS", 0u);
+	if (!er_gateway_init(&s_gateway, &gateway_config)) {
+		fprintf(stderr, "[er-gateway] CAN gateway init failed\n");
+		goto cleanup;
+	}
+	gateway_initialized = true;
+
+	printf("[er-gateway] %s/%s on %s, game master: %s\n",
+	       integration_config.site_id, device_id, iface,
+	       gateway_config.gm_timeout_ms == 0u ? "this gateway" : "MQTT");
+	fflush(stdout);
 	while (!s_stop) {
+		(void)er_device_step(&s_device);
 		er_gateway_step(&s_gateway);
-		if (run_seconds != 0 &&
-		    osal_task_get_time_ms() - start >= run_seconds * 1000u) {
+		if (run_seconds != 0u &&
+		    osal_task_get_time_ms() - started_at >= run_seconds * 1000u) {
 			break;
 		}
 		(void)osal_task_delay_ms(LOOP_PERIOD_MS);
 	}
+	exit_code = 0;
 
-	(void)mqtt_app_unsubscribe_persistent(command_filter);
-	(void)mqtt_app_unsubscribe_persistent(heartbeat_filter);
-	mqtt_app_deinit();
-	MongooseProcess_Deinit();
-	er_gateway_deinit(&s_gateway);
-	(void)hq_can_deinit(&can);
-	return 0;
+cleanup:
+	if (gateway_initialized) {
+		er_gateway_deinit(&s_gateway);
+	}
+	if (device_initialized) {
+		er_device_deinit(&s_device);
+	}
+	er_rfid_fake_deinit(&s_rfid);
+	if (integration_initialized) {
+		hq_integration_deinit();
+	}
+	if (can_initialized) {
+		(void)hq_can_deinit(&s_can);
+	}
+	if (mongoose_initialized) {
+		MongooseProcess_Deinit();
+	}
+	return exit_code;
 }

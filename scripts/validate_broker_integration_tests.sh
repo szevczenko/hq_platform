@@ -54,6 +54,11 @@
 #                                   (broker last will on an unclean kill,
 #                                   `offline` published by
 #                                   hq_integration_deinit() on a clean shutdown)
+#   * escape_room_broker_test        plaintext Mosquitto on 127.0.0.1:1891 and
+#                                   a preconfigured SocketCAN interface; runs the
+#                                   Node-RED gateway and two POSIX CAN nodes and
+#                                   checks live and retained meta, availability
+#                                   and state for the gateway and both children
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -641,6 +646,73 @@ EOF
             fi
         fi
         docker rm -f "$NR_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1g) Escape-room gateway and two POSIX CAN nodes on SocketCAN. The separate
+# gateway profile supplies hq_nodered and both generated node identities. The
+# test checks live publications and their retained replay for all three devices.
+# -----------------------------------------------------------------------------
+note "escape_room_broker_test — gateway and two CAN nodes on 127.0.0.1:1891"
+ER_BROKER="hq_escape_room_broker"
+ER_IFACE="${ER_CAN_IFACE:-vcan0}"
+ER_BUILD_DIR="$BUILD_DIR/escape_room_gateway_profile"
+if [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; escape-room broker on 1891 not started"
+elif ! command -v mosquitto_sub >/dev/null 2>&1; then
+    skip "mosquitto_sub unavailable; escape-room broker test not run"
+elif ! command -v ip >/dev/null 2>&1 || ! ip link show "$ER_IFACE" >/dev/null 2>&1; then
+    skip "SocketCAN interface $ER_IFACE unavailable; create it with 'ip link add dev $ER_IFACE type vcan && ip link set up dev $ER_IFACE'"
+else
+    mkdir -p "$ER_BUILD_DIR"
+    if ! cmake -S "$PROJECT_DIR" -B "$ER_BUILD_DIR" \
+        -DHQ_DEFCONFIG="$PROJECT_DIR/defconfig/escape_room_gateway.defconfig" \
+        -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON \
+        > "$ER_BUILD_DIR/configure.log" 2>&1; then
+        bad "escape-room gateway profile configuration failed; see $ER_BUILD_DIR/configure.log"
+    elif ! cmake --build "$ER_BUILD_DIR" --parallel 2 \
+        --target escape_room_gateway escape_room_node escape_room_node_2 \
+        > "$ER_BUILD_DIR/build.log" 2>&1; then
+        bad "escape-room broker executables failed to build; see $ER_BUILD_DIR/build.log"
+    else
+        mkdir -p "$ER_BUILD_DIR/broker"
+        cat > "$ER_BUILD_DIR/broker/mosquitto.conf" <<EOF
+listener 1891 0.0.0.0
+allow_anonymous true
+EOF
+        docker rm -f "$ER_BROKER" >/dev/null 2>&1
+        if ! docker run -d --name "$ER_BROKER" \
+            -p 1891:1891 \
+            -v "$ER_BUILD_DIR/broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+            "$BROKER_IMAGE" > "$ER_BUILD_DIR/broker/run.log" 2>&1; then
+            erwhy=$(grep -m1 -E '^docker: Error|Bind for' \
+                "$ER_BUILD_DIR/broker/run.log" 2>/dev/null)
+            skip "escape-room broker container failed to start, port 1891 taken? ${erwhy:-see $ER_BUILD_DIR/broker/run.log}"
+        else
+            sleep 2
+            if ! docker ps --format '{{.Names}}' | grep -qx "$ER_BROKER"; then
+                skip "escape-room broker did not stay up; broker test not run"
+            else
+                erlog="$BUILD_DIR/escape_room.broker.log"
+                (cd "$PROJECT_DIR" && \
+                    timeout 90 python3 \
+                    "$PROJECT_DIR/tests/escape_room/escape_room_broker_test.py" \
+                    --build-dir "$ER_BUILD_DIR" \
+                    --broker-url "mqtt://127.0.0.1:1891" \
+                    --interface "$ER_IFACE") > "$erlog" 2>&1
+                er_rc=$?
+                if [ "$er_rc" -eq 77 ]; then
+                    skip "escape-room broker prerequisites unavailable; not run"
+                elif [ "$er_rc" -eq 0 ]; then
+                    ok "gateway and two CAN nodes published retained meta, availability and state"
+                else
+                    bad "escape-room broker test failed (exit $er_rc); see $erlog"
+                    tail -n 40 "$erlog" | sed -e 's/^/         | /'
+                fi
+            fi
+            docker rm -f "$ER_BROKER" >/dev/null 2>&1
+        fi
     fi
 fi
 
