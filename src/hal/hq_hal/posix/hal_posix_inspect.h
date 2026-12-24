@@ -78,6 +78,14 @@ extern "C" {
 hal_status_t hal_posix_gpio_get_raw_state(hal_pin_t pin, int *raw_level);
 
 /**
+ * @brief Inject an electrical level into an initialized simulated input pin.
+ *
+ * This is the host/test-only counterpart of an external signal edge. Output
+ * pins and levels other than zero or one are rejected.
+ */
+hal_status_t hal_posix_gpio_set_input_raw_level(hal_pin_t pin, int raw_level);
+
+/**
  * @brief Read the pull configuration retained by an initialized GPIO pin.
  *
  * @param[in]  pin  Initialized pin identifier.

@@ -1,37 +1,88 @@
-/*
- * Escape-room puzzle node (POSIX reference).
- *
- * One GPIO-input puzzle supervised by the game-master heartbeat, on CAN.
- * The "GPIO" is a flag the operator sets from the terminal.
+/* Contract-generated escape-room multi-I/O node on CANopen (POSIX reference).
  *
  * Environment:
- *   ER_CAN_IFACE    CAN interface, default "vcan0" ("loop:<name>" is an
- *                   in-process bus and only reaches this process)
- *   ER_NODE_ID      1..31, default 1
- *   ER_HB_TIMEOUT_MS  game-master heartbeat timeout while ACTIVE, default 3000
- *   ER_RUN_SECONDS  exit after this many seconds, 0 (default): run until EOF
- *                   on stdin or a signal
- *
- * Terminal: "s" = the players solve the puzzle (input goes active),
- *           "c" = input inactive, "q" = quit.
+ *   ER_CAN_IFACE      CAN interface, default "vcan0"
+ *   ER_NODE_ID        must match the generated OD node ID (default 1)
+ *   ER_SERIAL_NUMBER  identity serial number, default the node ID
+ *   ER_HB_TIMEOUT_MS  game-master heartbeat timeout while active, default 3000
+ *   ER_RUN_SECONDS    exit after this many seconds, 0: run until a signal
  */
 
-#include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 
-#include "er_node.h"
+#define HQ_CONTRACT_ENTITY_TABLE
+#include "hq_contract_er_multi_io.h"
+#include "hq_contract_er_multi_io_canopen.h"
+
+#include "er_device.h"
 #include "hal_posix_can.h"
-#include "hq_puzzle.h"
+#include "hq_entity_canopen.h"
 #include "osal_task.h"
 
-#define LOOP_PERIOD_MS 10
+#define LOOP_PERIOD_MS 10u
+#define GM_HEARTBEAT_ID (0x700u + 100u)
+
+typedef struct {
+	hq_entity_canopen_config_t adapter;
+	atomic_bool heartbeat_pending;
+} canopen_context_t;
 
 static volatile sig_atomic_t s_stop;
-static atomic_bool s_input_level;
+static hq_can_t s_can;
+static er_device_t s_device;
+static canopen_context_t s_canopen;
+static hq_can_consumer_t s_heartbeat_consumer = HQ_CAN_CONSUMER_INVALID;
+static hq_entity_value_t
+	s_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
+		  HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+
+static const er_device_channel_t s_channels[] = {
+	{ .entity_id = "out1", .pin = 2u },
+	{ .entity_id = "out2", .pin = 3u },
+	{ .entity_id = "out3", .pin = 4u },
+	{ .entity_id = "out4", .pin = 5u },
+	{ .entity_id = "in1", .pin = 10u, .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in2", .pin = 11u, .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in3", .pin = 12u, .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in4", .pin = 13u, .pull = HAL_GPIO_PULL_DOWN },
+};
+
+static int canopen_start(hq_entity_t *dev, void *context)
+{
+	canopen_context_t *canopen = context;
+
+	return hq_entity_canopen_start(dev, &canopen->adapter);
+}
+
+static int canopen_step(hq_entity_t *dev, uint32_t now_ms, void *context)
+{
+	(void)context;
+	return hq_entity_canopen_step(dev, now_ms);
+}
+
+static void canopen_stop(hq_entity_t *dev, void *context)
+{
+	(void)context;
+	hq_entity_canopen_stop(dev);
+}
+
+static bool take_heartbeat(void *context)
+{
+	canopen_context_t *canopen = context;
+
+	return atomic_exchange(&canopen->heartbeat_pending, false);
+}
+
+static const er_device_integration_t s_integration = {
+	.context = &s_canopen,
+	.start = canopen_start,
+	.step = canopen_step,
+	.stop = canopen_stop,
+	.take_heartbeat = take_heartbeat,
+};
 
 static void on_signal(int sig)
 {
@@ -39,129 +90,107 @@ static void on_signal(int sig)
 	s_stop = 1;
 }
 
-static bool read_level(void *context)
-{
-	(void)context;
-	return atomic_load(&s_input_level);
-}
-
 static unsigned env_uint(const char *name, unsigned fallback)
 {
 	const char *value = getenv(name);
 
-	return (value != NULL && value[0] != '\0') ?
+	return value != NULL && value[0] != '\0' ?
 		       (unsigned)strtoul(value, NULL, 10) :
 		       fallback;
 }
 
-static void handle_key(int key)
+static void on_heartbeat_frame(hq_can_t *can, const hal_can_frame_t *frame,
+			       void *user)
 {
-	if (key == 's') {
-		atomic_store(&s_input_level, true);
-	} else if (key == 'c') {
-		atomic_store(&s_input_level, false);
-	} else if (key == 'q') {
-		s_stop = 1;
+	canopen_context_t *canopen = user;
+
+	(void)can;
+	if (!frame->extended && !frame->remote && frame->id == GM_HEARTBEAT_ID &&
+	    frame->len >= 1u) {
+		atomic_store(&canopen->heartbeat_pending, true);
 	}
 }
 
 int main(void)
 {
-	static hq_can_t can;
-	static er_node_t node;
 	const char *iface = getenv("ER_CAN_IFACE");
-	er_node_config_t config = { 0 };
+	unsigned node_id = env_uint("ER_NODE_ID",
+				    HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID);
+	unsigned run_seconds = env_uint("ER_RUN_SECONDS", 0u);
+	er_device_config_t device_config = { 0 };
 	hq_can_config_t can_config;
-	er_status_t status;
-	er_status_t shown = { 0xff, 0xff, 0xffff, 0xff };
-	unsigned run_seconds = env_uint("ER_RUN_SECONDS", 0);
-	uint32_t start = osal_task_get_time_ms();
-	bool stdin_open = true;
+	hal_can_filter_t heartbeat_filter = {
+		.id = GM_HEARTBEAT_ID,
+		.mask = 0x7ffu,
+		.extended = false,
+	};
+	uint32_t started_at = osal_task_get_time_ms();
 
-	atomic_init(&s_input_level, false);
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
-
+	atomic_init(&s_canopen.heartbeat_pending, false);
 	if (iface == NULL || iface[0] == '\0') {
 		iface = "vcan0";
 	}
-	if (hal_posix_can_bind(0, iface) != HAL_OK) {
+	if (node_id != HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID) {
+		fprintf(stderr, "[er-node] ER_NODE_ID must match generated OD node %u\n",
+			(unsigned)HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID);
+		return 1;
+	}
+	if (hal_posix_can_bind(0u, iface) != HAL_OK) {
 		fprintf(stderr, "[er-node] cannot bind CAN interface %s\n", iface);
 		return 1;
 	}
-	hq_can_config_default(&can_config, 0);
-	if (hq_can_init(&can, &can_config) != HQ_CAN_OK ||
-	    hq_can_start(&can) != HQ_CAN_OK) {
+	hq_can_config_default(&can_config, 0u);
+	can_config.rx_poll_ms = 1u;
+	if (hq_can_init(&s_can, &can_config) != HQ_CAN_OK ||
+	    hq_can_start(&s_can) != HQ_CAN_OK) {
 		fprintf(stderr, "[er-node] CAN start failed\n");
+		(void)hq_can_deinit(&s_can);
+		return 1;
+	}
+	if (hq_can_subscribe(&s_can, &heartbeat_filter, on_heartbeat_frame,
+			     &s_canopen, &s_heartbeat_consumer) != HQ_CAN_OK) {
+		fprintf(stderr, "[er-node] heartbeat subscription failed\n");
+		(void)hq_can_deinit(&s_can);
 		return 1;
 	}
 
-	config.can = &can;
-	{
-		unsigned id = env_uint("ER_NODE_ID", 1);
-
-		if (id == 0 || id > ER_NODE_ID_MAX) {
-			fprintf(stderr, "[er-node] ER_NODE_ID must be 1..%u\n",
-				ER_NODE_ID_MAX);
-			(void)hq_can_deinit(&can);
-			return 1;
-		}
-		config.node_id = (uint8_t)id;
-	}
-	config.read_level = read_level;
-	config.active_level = true;
-	config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000);
-	config.policy = HQ_LIVENESS_POLICY_FAIL_SAFE;
-	if (!er_node_init(&node, &config)) {
-		fprintf(stderr, "[er-node] node init failed (id %u)\n",
-			(unsigned)config.node_id);
-		(void)hq_can_deinit(&can);
+	s_canopen.adapter.can = &s_can;
+	s_canopen.adapter.node_id = (uint8_t)node_id;
+	s_canopen.adapter.vendor_id = HQ_CONTRACT_ER_MULTI_IO_CANOPEN_VENDOR_ID;
+	s_canopen.adapter.product_code =
+		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PRODUCT_CODE;
+	s_canopen.adapter.contract_rev = HQ_CONTRACT_ER_MULTI_IO_REV_U32;
+	s_canopen.adapter.serial_number = env_uint("ER_SERIAL_NUMBER", node_id);
+	device_config.contract = &hq_contract_er_multi_io_entity_table;
+	device_config.storage = s_storage;
+	device_config.storage_capacity = sizeof(s_storage) / sizeof(s_storage[0]);
+	device_config.channels = s_channels;
+	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
+	device_config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000u);
+	device_config.integration = &s_integration;
+	if (!er_device_init(&s_device, &device_config)) {
+		fprintf(stderr, "[er-node] device init failed\n");
+		(void)hq_can_unsubscribe(&s_can, s_heartbeat_consumer);
+		(void)hq_can_deinit(&s_can);
 		return 1;
 	}
-	printf("[er-node] node %u on %s, heartbeat timeout %u ms\n",
-	       (unsigned)config.node_id, iface, config.heartbeat_timeout_ms);
+
+	printf("[er-node] multi-I/O node %u on %s, heartbeat timeout %u ms\n",
+	       node_id, iface, (unsigned)device_config.heartbeat_timeout_ms);
 	fflush(stdout);
-
 	while (!s_stop) {
-		struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
-
-		if (stdin_open && poll(&pfd, 1, 0) > 0 &&
-		    (pfd.revents & (POLLIN | POLLHUP)) != 0) {
-			char key;
-
-			if (read(STDIN_FILENO, &key, 1) == 1) {
-				handle_key(key);
-			} else {
-				stdin_open = false;
-			}
-		}
-		er_node_step(&node);
-
-		er_node_get_status(&node, &status);
-		if (status.state != shown.state ||
-		    status.solve_reason != shown.solve_reason ||
-		    status.flags != shown.flags) {
-			printf("[er-node] state=%s reason=%s attempts=%u%s\n",
-			       hq_puzzle_state_name(
-				       (hq_puzzle_state_t)status.state),
-			       hq_puzzle_solve_reason_name(
-				       (hq_puzzle_solve_reason_t)
-					       status.solve_reason),
-			       (unsigned)status.attempts,
-			       (status.flags & ER_STATUS_FLAG_FAILSAFE) ?
-				       " FAILSAFE" :
-				       "");
-			fflush(stdout);
-			shown = status;
-		}
-		if (run_seconds != 0 &&
-		    osal_task_get_time_ms() - start >= run_seconds * 1000u) {
+		(void)er_device_step(&s_device);
+		if (run_seconds != 0u &&
+		    osal_task_get_time_ms() - started_at >= run_seconds * 1000u) {
 			break;
 		}
 		(void)osal_task_delay_ms(LOOP_PERIOD_MS);
 	}
 
-	er_node_deinit(&node);
-	(void)hq_can_deinit(&can);
+	er_device_deinit(&s_device);
+	(void)hq_can_unsubscribe(&s_can, s_heartbeat_consumer);
+	(void)hq_can_deinit(&s_can);
 	return 0;
 }

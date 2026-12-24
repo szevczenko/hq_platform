@@ -1,8 +1,8 @@
 # examples/escape_room/CMakeLists.txt — escape-room reference (POSIX)
 #
-# The CAN applications are a puzzle node and a gateway that bridges nodes to
-# MQTT. Their logic is the static library `escape_room_lib`; the tests link it
-# too. A separate contract-driven multi-I/O node uses MQTT directly.
+# The legacy puzzle node and gateway remain in `escape_room_lib` with their
+# hand-written OD. Contract-driven multi-I/O nodes use `er_device` below with
+# either the MQTT adapter or a separately linked generated CANopen OD.
 #
 # Profiles: defconfig/escape_room_node.defconfig (CAN node),
 # defconfig/escape_room_gateway.defconfig (gateway), and
@@ -35,13 +35,6 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_PUZZLE AND
   target_compile_options(escape_room_lib PRIVATE -Wall -Wextra -Werror -Wpedantic)
   target_link_libraries(escape_room_lib PUBLIC escape_room_canopen hq_can hq_puzzle hq_liveness hq_osal)
 
-  add_executable(escape_room_node ${ER_DIR}/escape_room_node.c)
-  target_include_directories(escape_room_node PRIVATE ${ER_HAL_POSIX_DIR})
-  target_compile_options(escape_room_node PRIVATE -Wall -Wextra -Werror -Wpedantic)
-  target_link_libraries(escape_room_node escape_room_lib hq_hal pthread)
-  set_target_properties(escape_room_node PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
-
   if(CONFIG_HQ_MQTT)
     add_executable(escape_room_gateway ${ER_DIR}/escape_room_gateway.c)
     target_include_directories(escape_room_gateway PRIVATE ${ER_HAL_POSIX_DIR})
@@ -67,10 +60,11 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_PUZZLE AND
 
 endif()
 
-# Direct MQTT multi-I/O node: the same device library is exercised with the
-# integration stub in host tests and with hq_nodered in the reference main.
+# Contract-driven multi-I/O nodes share the same HAL block setup and liveness.
+# The transport is selected at runtime so the full POSIX profile can build both.
 if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
-   CONFIG_HQ_ENTITY_BLOCKS AND CONFIG_HQ_ENTITY_MQTT)
+   CONFIG_HQ_ENTITY_BLOCKS AND
+   (CONFIG_HQ_ENTITY_MQTT OR CONFIG_HQ_ENTITY_CANOPEN))
   set(ER_DEVICE_DIR ${CMAKE_CURRENT_LIST_DIR})
   set(ER_DEVICE_HAL_POSIX_DIR ${CMAKE_CURRENT_LIST_DIR}/../../src/hal/hq_hal/posix)
   hq_codegen_require_python()
@@ -79,14 +73,46 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
     ER_MULTI_IO_CONTRACT_HEADER
   )
 
+  if(CONFIG_HQ_ENTITY_CANOPEN)
+    hq_codegen_canopen_od(
+      ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
+      ER_MULTI_IO_OD_SOURCES 0x500 0x580 0x680 0x780)
+    list(GET ER_MULTI_IO_OD_SOURCES 2 ER_MULTI_IO_INDEX_HEADER)
+    add_library(escape_room_multi_io_canopen STATIC
+      ${HQ_CANOPEN_NODE_SOURCE}
+      ${ER_MULTI_IO_OD_SOURCES})
+    target_include_directories(escape_room_multi_io_canopen PUBLIC
+      ${HQ_CODEGEN_OUT_DIR}/canopen_er_multi_io)
+    target_link_libraries(escape_room_multi_io_canopen PUBLIC hq_canopen)
+  endif()
+
   add_library(escape_room_device_lib STATIC ${ER_DEVICE_DIR}/er_device.c)
   target_include_directories(escape_room_device_lib PUBLIC ${ER_DEVICE_DIR})
   target_compile_options(escape_room_device_lib PRIVATE
     -Wall -Wextra -Werror -Wpedantic)
   target_link_libraries(escape_room_device_lib
-    PUBLIC hq_entity hq_entity_blocks hq_entity_mqtt hq_liveness hq_hal hq_osal)
+    PUBLIC hq_entity hq_entity_blocks hq_liveness hq_hal hq_osal)
 
-  if(CONFIG_HQ_INTEGRATION_NODERED AND CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
+  if(CONFIG_HQ_ENTITY_CANOPEN)
+    add_executable(escape_room_node
+      ${ER_DEVICE_DIR}/escape_room_node.c
+      ${ER_MULTI_IO_CONTRACT_HEADER}
+      ${ER_MULTI_IO_INDEX_HEADER})
+    target_include_directories(escape_room_node PRIVATE
+      ${HQ_CODEGEN_OUT_DIR}
+      ${HQ_CODEGEN_OUT_DIR}/canopen_er_multi_io
+      ${ER_DEVICE_HAL_POSIX_DIR})
+    target_compile_options(escape_room_node PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(escape_room_node
+      escape_room_device_lib hq_entity_canopen escape_room_multi_io_canopen
+      hq_can hq_hal hq_osal pthread)
+    set_target_properties(escape_room_node PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
+  endif()
+
+  if(CONFIG_HQ_ENTITY_MQTT AND CONFIG_HQ_INTEGRATION_NODERED AND
+     CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
     add_executable(escape_room_mqtt_node
       ${ER_DEVICE_DIR}/escape_room_mqtt_node.c
       ${ER_MULTI_IO_CONTRACT_HEADER})
@@ -94,12 +120,12 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
     target_compile_options(escape_room_mqtt_node PRIVATE
       -Wall -Wextra -Werror -Wpedantic)
     target_link_libraries(escape_room_mqtt_node
-      escape_room_device_lib hq_nodered hq_mongoose hq_osal pthread)
+      escape_room_device_lib hq_entity_mqtt hq_nodered hq_mongoose hq_osal pthread)
     set_target_properties(escape_room_mqtt_node PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
   endif()
 
-  if(HQ_BUILD_TESTS)
+  if(HQ_BUILD_TESTS AND CONFIG_HQ_ENTITY_MQTT)
     add_executable(er_device_tests
       ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_device_test.c
       ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt/integration_stub.c
@@ -111,11 +137,32 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
     target_compile_options(er_device_tests PRIVATE
       -Wall -Wextra -Werror -Wpedantic)
     target_link_libraries(er_device_tests
-      escape_room_device_lib hq_cjson hq_hal unity pthread)
+      escape_room_device_lib hq_entity_mqtt hq_cjson hq_hal unity pthread)
     set_target_properties(er_device_tests PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
     add_test(NAME er_device_tests COMMAND er_device_tests)
     set_tests_properties(er_device_tests PROPERTIES
       LABELS "unit;escape_room" TIMEOUT 60)
+  endif()
+
+  if(HQ_BUILD_TESTS AND CONFIG_HQ_ENTITY_CANOPEN)
+    add_executable(er_canopen_node_tests
+      ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_canopen_node_test.c
+      ${ER_MULTI_IO_CONTRACT_HEADER}
+      ${ER_MULTI_IO_INDEX_HEADER})
+    target_include_directories(er_canopen_node_tests PRIVATE
+      ${HQ_CODEGEN_OUT_DIR}
+      ${HQ_CODEGEN_OUT_DIR}/canopen_er_multi_io
+      ${ER_DEVICE_HAL_POSIX_DIR})
+    target_compile_options(er_canopen_node_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(er_canopen_node_tests
+      escape_room_device_lib hq_entity_canopen escape_room_multi_io_canopen
+      hq_can hq_hal hq_osal unity pthread)
+    set_target_properties(er_canopen_node_tests PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
+    add_test(NAME er_canopen_node_tests COMMAND er_canopen_node_tests)
+    set_tests_properties(er_canopen_node_tests PROPERTIES
+      LABELS "unit;escape_room;canopen" TIMEOUT 60)
   endif()
 endif()

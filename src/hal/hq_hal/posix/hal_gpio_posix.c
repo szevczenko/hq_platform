@@ -241,6 +241,29 @@ hal_status_t hal_posix_gpio_get_raw_state(hal_pin_t pin_id, int *raw_level)
 	return HAL_OK;
 }
 
+hal_status_t hal_posix_gpio_set_input_raw_level(hal_pin_t pin_id, int raw_level)
+{
+	hal_gpio_posix_pin_t *pin;
+
+	if (raw_level != 0 && raw_level != 1) {
+		return HAL_ERR_INVALID_ARGUMENT;
+	}
+	if (!hal_gpio_posix_is_valid_pin(pin_id)) {
+		return HAL_ERR_INVALID_PIN;
+	}
+	pin = &s_pins[pin_id];
+	if (!pin->initialized) {
+		return HAL_ERR_NOT_INITIALIZED;
+	}
+	if (pin->output) {
+		return HAL_ERR_NOT_SUPPORTED;
+	}
+	pin->raw_level = raw_level;
+	pin->logical_active =
+		hal_gpio_posix_logical_for_raw(pin->polarity, raw_level);
+	return HAL_OK;
+}
+
 hal_status_t hal_posix_gpio_get_pull(hal_pin_t pin_id, hal_gpio_pull_t *pull)
 {
 	hal_gpio_posix_pin_t *pin;

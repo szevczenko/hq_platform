@@ -7,6 +7,7 @@
 
 #include "er_device.h"
 #include "hal_posix_inspect.h"
+#include "hq_entity_mqtt.h"
 #include "integration_stub.h"
 #include "unity.h"
 
@@ -28,6 +29,44 @@ static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "in2", .pin = 11u, .pull = HAL_GPIO_PULL_DOWN },
 	{ .entity_id = "in3", .pin = 12u, .pull = HAL_GPIO_PULL_DOWN },
 	{ .entity_id = "in4", .pin = 13u, .pull = HAL_GPIO_PULL_DOWN },
+};
+
+static void on_controller_heartbeat(uint32_t seq, void *user)
+{
+	er_device_on_controller_heartbeat(user, seq);
+}
+
+static int mqtt_start(hq_entity_t *dev, void *context)
+{
+	hq_integration_result_t result = hq_entity_mqtt_start(dev);
+
+	if (result == HQ_INTEGRATION_OK) {
+		result = hq_entity_mqtt_set_heartbeat_observer(
+			dev, on_controller_heartbeat, context);
+		if (result != HQ_INTEGRATION_OK) {
+			hq_entity_mqtt_stop(dev);
+		}
+	}
+	return result;
+}
+
+static int mqtt_step(hq_entity_t *dev, uint32_t now_ms, void *context)
+{
+	(void)context;
+	return hq_entity_mqtt_step(dev, now_ms);
+}
+
+static void mqtt_stop(hq_entity_t *dev, void *context)
+{
+	(void)context;
+	hq_entity_mqtt_stop(dev);
+}
+
+static const er_device_integration_t s_integration = {
+	.context = &s_device,
+	.start = mqtt_start,
+	.step = mqtt_step,
+	.stop = mqtt_stop,
 };
 
 static uint32_t fake_now_ms(void *context)
@@ -61,6 +100,7 @@ void setUp(void)
 	config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
 	config.heartbeat_timeout_ms = HEARTBEAT_TIMEOUT_MS;
 	config.now_ms = fake_now_ms;
+	config.integration = &s_integration;
 	TEST_ASSERT_TRUE(er_device_init(&s_device, &config));
 }
 

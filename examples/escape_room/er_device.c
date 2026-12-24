@@ -17,10 +17,9 @@ static uint32_t er_device_now_ms(const er_device_t *device)
 	return device->clock.now_ms(device->clock.context);
 }
 
-static void keep_first_error(hq_integration_result_t *first,
-			     hq_integration_result_t result)
+static void keep_first_error(int *first, int result)
 {
-	if (*first == HQ_INTEGRATION_OK && result != HQ_INTEGRATION_OK) {
+	if (*first == 0 && result != 0) {
 		*first = result;
 	}
 }
@@ -42,10 +41,8 @@ static bool find_entity_index(const er_device_t *device, const char *entity_id,
 	return false;
 }
 
-static void on_controller_heartbeat(uint32_t seq, void *user)
+void er_device_on_controller_heartbeat(er_device_t *device, uint32_t seq)
 {
-	er_device_t *device = user;
-
 	(void)seq;
 	if (hq_entity_is_game_active(&device->dev)) {
 		if (hq_entity_is_failsafe(&device->dev)) {
@@ -115,11 +112,27 @@ static void detach_blocks(er_device_t *device)
 	}
 }
 
+static int start_integration(er_device_t *device)
+{
+	return device->integration.start(&device->dev, device->integration.context);
+}
+
+static int step_integration(er_device_t *device, uint32_t now_ms)
+{
+	return device->integration.step(&device->dev, now_ms,
+					device->integration.context);
+}
+
+static void stop_integration(er_device_t *device)
+{
+	device->integration.stop(&device->dev, device->integration.context);
+}
+
 static void cleanup(er_device_t *device)
 {
-	if (device->mqtt_started) {
-		hq_entity_mqtt_stop(&device->dev);
-		device->mqtt_started = false;
+	if (device->integration_started) {
+		stop_integration(device);
+		device->integration_started = false;
 	}
 	detach_blocks(device);
 	if (device->liveness.initialized) {
@@ -142,9 +155,12 @@ bool er_device_init(er_device_t *device, const er_device_config_t *config)
 	    config->contract->entity_count == 0u ||
 	    config->contract->entity_count > ER_DEVICE_MAX_CHANNELS ||
 	    config->channels == NULL || config->channel_count == 0u ||
-	    config->channel_count > ER_DEVICE_MAX_CHANNELS) {
+	    config->channel_count > ER_DEVICE_MAX_CHANNELS ||
+	    config->integration == NULL || config->integration->start == NULL ||
+	    config->integration->step == NULL || config->integration->stop == NULL) {
 		return false;
 	}
+	device->integration = *config->integration;
 	device->clock.now_ms = config->now_ms != NULL ? config->now_ms : osal_now_ms;
 	device->clock.context = config->now_ms_context;
 	if (hq_entity_init(&device->dev, config->contract, config->storage,
@@ -219,15 +235,10 @@ bool er_device_init(er_device_t *device, const er_device_config_t *config)
 		}
 	}
 
-	if (hq_entity_mqtt_start(&device->dev) != HQ_INTEGRATION_OK) {
+	if (start_integration(device) != 0) {
 		goto fail;
 	}
-	device->mqtt_started = true;
-	if (hq_entity_mqtt_set_heartbeat_observer(&device->dev,
-						  on_controller_heartbeat,
-						  device) != HQ_INTEGRATION_OK) {
-		goto fail;
-	}
+	device->integration_started = true;
 	device->initialized = true;
 	return true;
 
@@ -246,27 +257,31 @@ void er_device_deinit(er_device_t *device)
 	memset(device, 0, sizeof(*device));
 }
 
-hq_integration_result_t er_device_step(er_device_t *device)
+int er_device_step(er_device_t *device)
 {
-	hq_integration_result_t result;
+	int result;
 	uint32_t now_ms;
 	bool was_failsafe;
 
 	if (device == NULL || !device->initialized) {
-		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+		return -1;
 	}
 	now_ms = er_device_now_ms(device);
 	was_failsafe = hq_entity_is_failsafe(&device->dev);
 
 	hq_blocks_poll(&device->dev, now_ms);
-	result = hq_entity_mqtt_step(&device->dev, now_ms);
+	if (device->integration.take_heartbeat != NULL &&
+	    device->integration.take_heartbeat(device->integration.context)) {
+		er_device_on_controller_heartbeat(device, 0u);
+	}
+	result = step_integration(device, now_ms);
 	if (hq_entity_is_game_active(&device->dev)) {
 		(void)hq_liveness_poll(&device->liveness);
 	} else {
 		(void)hq_liveness_reset(&device->liveness);
 	}
 	if (was_failsafe != hq_entity_is_failsafe(&device->dev)) {
-		keep_first_error(&result, hq_entity_mqtt_step(&device->dev, now_ms));
+		keep_first_error(&result, step_integration(device, now_ms));
 	}
 	return result;
 }

@@ -16,6 +16,7 @@
 #include "hq_contract_er_multi_io.h"
 
 #include "er_device.h"
+#include "hq_entity_mqtt.h"
 #include "mongoose_process.h"
 #include "osal_task.h"
 
@@ -35,6 +36,44 @@ static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "in2", .pin = 11u, .pull = HAL_GPIO_PULL_DOWN },
 	{ .entity_id = "in3", .pin = 12u, .pull = HAL_GPIO_PULL_DOWN },
 	{ .entity_id = "in4", .pin = 13u, .pull = HAL_GPIO_PULL_DOWN },
+};
+
+static void on_controller_heartbeat(uint32_t seq, void *user)
+{
+	er_device_on_controller_heartbeat(user, seq);
+}
+
+static int mqtt_start(hq_entity_t *dev, void *context)
+{
+	hq_integration_result_t result = hq_entity_mqtt_start(dev);
+
+	if (result == HQ_INTEGRATION_OK) {
+		result = hq_entity_mqtt_set_heartbeat_observer(
+			dev, on_controller_heartbeat, context);
+		if (result != HQ_INTEGRATION_OK) {
+			hq_entity_mqtt_stop(dev);
+		}
+	}
+	return result;
+}
+
+static int mqtt_step(hq_entity_t *dev, uint32_t now_ms, void *context)
+{
+	(void)context;
+	return hq_entity_mqtt_step(dev, now_ms);
+}
+
+static void mqtt_stop(hq_entity_t *dev, void *context)
+{
+	(void)context;
+	hq_entity_mqtt_stop(dev);
+}
+
+static const er_device_integration_t s_integration = {
+	.context = &s_device,
+	.start = mqtt_start,
+	.step = mqtt_step,
+	.stop = mqtt_stop,
 };
 
 static void on_signal(int sig)
@@ -85,6 +124,7 @@ int main(void)
 	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
 	device_config.heartbeat_timeout_ms =
 		(uint32_t)strtoul(env_or("ER_HB_TIMEOUT_MS", "3000"), NULL, 10);
+	device_config.integration = &s_integration;
 
 	MongooseProcess_Init();
 	integration_result = hq_integration_init(&integration_config);

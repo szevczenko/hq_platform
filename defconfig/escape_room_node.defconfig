@@ -1,6 +1,7 @@
-# Escape-room puzzle node (examples/escape_room): CAN, one puzzle, heartbeat
-# supervision. No Wi-Fi, no MQTT, no integration. POSIX host build; the CAN
-# bus is a SocketCAN interface (vcan0) or the in-process "loop:<name>" bus.
+# Escape-room multi-I/O node (examples/escape_room): generated CANopen OD,
+# entity input/output blocks and game-master heartbeat supervision. The legacy
+# puzzle sources remain built for their compatibility tests. No Wi-Fi or MQTT.
+# POSIX host build; CAN uses SocketCAN (vcan0) or an in-process "loop:<name>" bus.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n
@@ -13,9 +14,14 @@ CONFIG_HQ_HAL_CAN=y
 CONFIG_HQ_CAN=y
 CONFIG_HQ_CANOPEN=y
 
-# --- domain logic ----------------------------------------------------------
+# --- domain logic and entity runtime ---------------------------------------
 CONFIG_HQ_LIVENESS=y
 CONFIG_HQ_PUZZLE=y
+CONFIG_HQ_ENTITY=y
+CONFIG_HQ_ENTITY_BLOCKS=y
+CONFIG_HQ_INPUT=y
+CONFIG_HQ_OUTPUT=y
+CONFIG_HQ_ENTITY_CANOPEN=y
 
 # --- no connectivity -------------------------------------------------------
 # CONFIG_HQ_WIFI is not set
