@@ -13,9 +13,11 @@ status.
 
 ``--out`` writes ``hq_mqtt_topics.h`` and ``hq_contract_<id>.h``.
 ``--canopen-od`` writes ``OD.c``, ``OD.h`` and
-``hq_contract_<id>_canopen.h`` for exactly one device. Repeat
-``--canopen-extra-cob-id`` to supply COB-ID bases for TPDO5 onwards;
-``--canopen-node-id`` selects the node ID added to every TPDO base.
+``hq_contract_<id>_canopen.h`` for exactly one device. ``--gateway-table``
+writes one C header containing the decode tables of all supplied devices.
+Repeat ``--canopen-extra-cob-id`` to supply COB-ID bases for TPDO5 onwards;
+``--canopen-node-id`` selects the node ID added to every generated node TPDO
+base (gateway tables retain the bases and add the node ID at decode time).
 
 Output directories are build directories; generated files are never committed
 to the repository. The contract format is documented in ``docs/CONTRACTS.md``
@@ -34,6 +36,7 @@ import canopen_od
 import catalog
 import cheader
 import contract
+import gateway_table
 
 
 def _integer(value: str) -> int:
@@ -72,6 +75,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="write OD.c, OD.h and the CANopen index header for one device to DIR",
     )
     parser.add_argument(
+        "--gateway-table",
+        metavar="FILE",
+        type=Path,
+        default=None,
+        help="write one gateway decode table header for all DEVICE.yaml files",
+    )
+    parser.add_argument(
         "--canopen-node-id",
         metavar="ID",
         type=_integer,
@@ -85,7 +95,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="append",
         type=_integer,
         default=[],
-        help="COB-ID base for TPDO5 onwards (repeatable, decimal or 0x-prefixed)",
+        help="COB-ID base for TPDO5 onwards in OD and gateway output "
+        "(repeatable, decimal or 0x-prefixed)",
     )
     parser.add_argument(
         "--catalog",
@@ -137,13 +148,21 @@ def _entity_search_dirs(device: Path, extra_dirs: Sequence[Path]) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if not args.devices and args.catalog is None:
+    if not args.devices and args.catalog is None and args.gateway_table is None:
         print("error: give at least one DEVICE.yaml or --catalog FILE", file=sys.stderr)
+        return 2
+    if args.gateway_table is not None and not args.devices:
+        print("error: --gateway-table FILE requires at least one DEVICE.yaml", file=sys.stderr)
         return 2
     if args.canopen_od is not None and len(args.devices) != 1:
         print("error: --canopen-od DIR requires exactly one DEVICE.yaml", file=sys.stderr)
         return 2
-    if args.devices and args.out is None and args.canopen_od is None:
+    if (
+        args.devices
+        and args.out is None
+        and args.canopen_od is None
+        and args.gateway_table is None
+    ):
         print("error: --out DIR is required to generate device headers", file=sys.stderr)
         return 2
 
@@ -182,6 +201,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.canopen_od is not None
             else None
         )
+        gateway_document = (
+            gateway_table.render_gateway_table(
+                [device for _path, device in devices],
+                args.canopen_extra_cob_ids,
+            )
+            if args.gateway_table is not None
+            else None
+        )
     except contract.ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -205,6 +232,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if canopen_documents is not None:
         written.extend(canopen_od.write_documents(args.canopen_od, canopen_documents))
+
+    if gateway_document is not None:
+        gateway_path: Path = args.gateway_table
+        gateway_path.parent.mkdir(parents=True, exist_ok=True)
+        gateway_path.write_text(gateway_document, encoding="utf-8")
+        written.append(gateway_path)
 
     if args.catalog is not None:
         written.append(

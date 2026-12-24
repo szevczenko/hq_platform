@@ -1,6 +1,7 @@
 set(HQ_CAN_GATEWAY_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/er_gateway.c
   ${CMAKE_CURRENT_SOURCE_DIR}/er_proto.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/hq_can_gateway.c
 )
 
 if(ESP_PLATFORM)

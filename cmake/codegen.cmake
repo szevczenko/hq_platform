@@ -51,6 +51,7 @@ set(HQ_CODEGEN_SOURCES
   "${HQ_CODEGEN_TOOL_DIR}/catalog.py"
   "${HQ_CODEGEN_TOOL_DIR}/canopen_map.py"
   "${HQ_CODEGEN_TOOL_DIR}/canopen_od.py"
+  "${HQ_CODEGEN_TOOL_DIR}/gateway_table.py"
 )
 
 # hq_codegen_require_python()

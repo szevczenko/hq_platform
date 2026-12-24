@@ -37,6 +37,7 @@ import cheader
 import contract
 import entity_type
 import generate
+import gateway_table
 import validate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -2728,3 +2729,124 @@ def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path
     assert linked.returncode == 0, linked.stderr
     result = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+# --------------------------------------------------------------------------
+# Gateway decode table generation
+# --------------------------------------------------------------------------
+
+GATEWAY_EXTRA_COB_IDS = (0x500, 0x580, 0x680, 0x780)
+
+
+def _gateway_arguments(output: Path, *devices: Path) -> list[str]:
+    arguments = [str(path) for path in devices]
+    arguments.extend(["--gateway-table", str(output)])
+    for cob_id in GATEWAY_EXTRA_COB_IDS:
+        arguments.extend(["--canopen-extra-cob-id", hex(cob_id)])
+    return arguments
+
+
+def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
+    output = tmp_path / "generated" / "hq_can_gateway_table.h"
+    multi_path = DEVICES_DIR / "er_multi_io.yaml"
+    rfid_path = DEVICES_DIR / "er_rfid_node.yaml"
+
+    assert generate.main(_gateway_arguments(output, multi_path, rfid_path)) == 0
+    source = output.read_text(encoding="utf-8")
+    multi = contract.load_device(multi_path)
+    rfid = contract.load_device(rfid_path)
+    multi_mapping = canopen_map.map_device(multi, GATEWAY_EXTRA_COB_IDS)
+    rfid_mapping = canopen_map.map_device(rfid, GATEWAY_EXTRA_COB_IDS)
+
+    assert "#include \"hq_can_gateway.h\"" in source
+    assert "#define HQ_CAN_GATEWAY_TABLE_COUNT 2u" in source
+    assert f".product_code = 0x{multi_mapping.product_code:08X}u" in source
+    assert f".product_code = 0x{rfid_mapping.product_code:08X}u" in source
+    assert '.device_type = "er_multi_io"' in source
+    assert '.device_type = "er_rfid_node"' in source
+    assert f".meta_entities_json = {json.dumps(cheader.meta_entities_json(multi))}," in source
+    assert f".meta_entities_json = {json.dumps(cheader.meta_entities_json(rfid))}," in source
+    assert '.entity = "out1"' in source
+    assert '.field = "on"' in source
+    assert '.field = "level"' in source
+    assert ".type = HQ_CAN_GATEWAY_VALUE_BOOL" in source
+    assert ".type = HQ_CAN_GATEWAY_VALUE_UINT" in source
+    assert ".offset = 1u" in source
+    assert ".size = 4u" in source
+    assert ".cob_id_base = 0x500u" in source
+    assert '.wire_name = "out1.set"' in source
+    assert ".index = 0x2200u" in source
+    assert '.wire_name = "out1.invert"' in source
+    assert ".index = 0x2300u" in source
+    assert '.field = "uid"' in source
+    assert ".type = HQ_CAN_GATEWAY_VALUE_STRING" in source
+    assert ".size = 7u" in source
+    assert source == gateway_table.render_gateway_table(
+        [multi, rfid], GATEWAY_EXTRA_COB_IDS
+    )
+
+
+def test_gateway_table_preserves_enum_domains(tmp_path):
+    output = tmp_path / "hq_can_gateway_table.h"
+
+    assert generate.main(_gateway_arguments(output, DEVICES_DIR / "puzzle_rfid.yaml")) == 0
+    source = output.read_text(encoding="utf-8")
+
+    assert ".type = HQ_CAN_GATEWAY_VALUE_ENUM" in source
+    assert "static const char *const" in source
+    assert '"gm_override"' in source
+
+
+def test_gateway_table_rejects_duplicate_product_codes_without_output(tmp_path, capsys):
+    output = tmp_path / "hq_can_gateway_table.h"
+    device = DEVICES_DIR / "er_multi_io.yaml"
+
+    assert generate.main(_gateway_arguments(output, device, device)) == 1
+    assert "duplicate product code" in capsys.readouterr().err
+    assert not output.exists()
+    assert generate.main(["--gateway-table", str(output)]) == 2
+    assert not output.exists()
+
+
+def test_gateway_table_and_decoder_compile_and_run_as_c99(tmp_path):
+    output = tmp_path / "hq_can_gateway_table.h"
+    assert (
+        generate.main(
+            _gateway_arguments(
+                output,
+                DEVICES_DIR / "er_multi_io.yaml",
+                DEVICES_DIR / "er_rfid_node.yaml",
+            )
+        )
+        == 0
+    )
+    gateway_dir = REPO_ROOT / "src" / "integrations" / "hq_can_gateway"
+    unity_dir = REPO_ROOT / "tests" / "unity" / "src"
+    binary = tmp_path / "er_gateway_decode_test"
+    compiled = subprocess.run(
+        [
+            _compiler(),
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-I",
+            str(tmp_path),
+            "-I",
+            str(gateway_dir),
+            "-I",
+            str(unity_dir),
+            str(REPO_ROOT / "tests" / "escape_room" / "er_gateway_decode_test.c"),
+            str(gateway_dir / "hq_can_gateway.c"),
+            str(unity_dir / "unity.c"),
+            "-o",
+            str(binary),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    result = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr

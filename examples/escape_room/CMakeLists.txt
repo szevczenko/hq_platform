@@ -53,6 +53,43 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
     add_test(NAME escape_room_tests COMMAND escape_room_tests)
     set_tests_properties(escape_room_tests PROPERTIES
       LABELS "unit;escape_room" TIMEOUT 60)
+
+    hq_codegen_require_python()
+    set(ER_GATEWAY_TABLE ${HQ_CODEGEN_OUT_DIR}/hq_can_gateway_table.h)
+    file(GLOB ER_GATEWAY_ENTITY_CONTRACTS CONFIGURE_DEPENDS
+      ${HQ_ENTITY_CONTRACTS_DIR}/*.yaml)
+    add_custom_command(
+      OUTPUT ${ER_GATEWAY_TABLE}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${HQ_CODEGEN_OUT_DIR}
+      COMMAND ${HQ_PYTHON_EXECUTABLE} ${HQ_CODEGEN_TOOL_DIR}/generate.py
+        ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
+        ${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml
+        --gateway-table ${ER_GATEWAY_TABLE}
+        --entities-dir ${HQ_ENTITY_CONTRACTS_DIR}
+        --canopen-extra-cob-id 0x500
+        --canopen-extra-cob-id 0x580
+        --canopen-extra-cob-id 0x680
+        --canopen-extra-cob-id 0x780
+      DEPENDS
+        ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
+        ${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml
+        ${HQ_DEVICE_SCHEMA} ${HQ_ENTITY_SCHEMA}
+        ${ER_GATEWAY_ENTITY_CONTRACTS} ${HQ_CODEGEN_SOURCES}
+      COMMENT "Generating gateway decode tables"
+      VERBATIM
+    )
+    add_executable(er_gateway_decode_tests
+      ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_gateway_decode_test.c
+      ${ER_GATEWAY_TABLE})
+    target_include_directories(er_gateway_decode_tests PRIVATE ${HQ_CODEGEN_OUT_DIR})
+    target_compile_options(er_gateway_decode_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(er_gateway_decode_tests hq_can_gateway unity pthread)
+    set_target_properties(er_gateway_decode_tests PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
+    add_test(NAME er_gateway_decode_tests COMMAND er_gateway_decode_tests)
+    set_tests_properties(er_gateway_decode_tests PROPERTIES
+      LABELS "unit;escape_room;canopen;gateway" TIMEOUT 60)
   endif()
 
 endif()
