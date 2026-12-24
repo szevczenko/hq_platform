@@ -1,8 +1,6 @@
 #include "er_gateway_child.h"
 #include "er_gateway_command.h"
 
-#if ER_GATEWAY_WITH_CHILDREN
-
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -844,41 +842,3 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 		publish_state(gw, node, device);
 	}
 }
-
-#else
-
-void er_gateway_child_init_node(er_gateway_node_t *node)
-{
-	(void)node;
-}
-
-void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
-{
-	(void)gw;
-	(void)node;
-}
-
-void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
-{
-	(void)gw;
-	(void)node;
-}
-
-void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
-			   uint32_t now, uint32_t elapsed_us)
-{
-	(void)gw;
-	(void)node;
-	(void)now;
-	(void)elapsed_us;
-}
-
-void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
-			       void *user)
-{
-	(void)can;
-	(void)frame;
-	(void)user;
-}
-
-#endif

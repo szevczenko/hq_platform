@@ -144,15 +144,15 @@ def test_entity_canopen_component_is_documented_and_requires_entity_and_canopen(
 
 
 def test_can_gateway_component_is_documented_and_requires_can_stack(config):
-    """The CAN gateway requires its fieldbus, puzzle and entity dependencies."""
+    """The CAN gateway requires its fieldbus, entity and integration dependencies."""
 
     symbol = config.syms["HQ_CAN_GATEWAY"]
     assert is_prompted(symbol), "HQ_CAN_GATEWAY"
     assert is_documented(symbol), "HQ_CAN_GATEWAY"
     assert symbol.str_value == "n"
-    assert {"HQ_CAN", "HQ_CANOPEN", "HQ_PUZZLE", "HQ_ENTITY"} <= expression_names(
-        symbol.direct_dep
-    )
+    dependencies = expression_names(symbol.direct_dep)
+    assert {"HQ_CAN", "HQ_CANOPEN", "HQ_ENTITY", "HQ_INTEGRATION_API"} <= dependencies
+    assert "HQ_PUZZLE" not in dependencies
 
 
 def test_can_gateway_selects_documented_sdo_client(config):

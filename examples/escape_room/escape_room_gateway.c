@@ -180,11 +180,7 @@ int main(void)
 	device_initialized = true;
 
 	gateway_config.can = &s_can;
-	gateway_config.site_id = integration_config.site_id;
-	gateway_config.room_id = integration_config.room_id;
-	gateway_config.device_id = device_id;
 	gateway_config.node_device_prefix = env_or("ER_NODE_PREFIX", "node");
-	gateway_config.use_child_devices = true;
 	gateway_config.devices = hq_can_gateway_table;
 	gateway_config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
 	gateway_config.entity_device = &s_device.dev;

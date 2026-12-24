@@ -1,7 +1,5 @@
 #include "er_gateway_command.h"
 
-#if ER_GATEWAY_WITH_CHILDREN
-
 #include <ctype.h>
 #include <errno.h>
 #include <float.h>
@@ -950,9 +948,3 @@ er_gateway_on_child_command(const char *device_id,
 	unlock_commands(gw);
 	return HQ_INTEGRATION_COMMAND_DEFERRED;
 }
-
-#else
-
-#include "er_gateway_command.h"
-
-#endif

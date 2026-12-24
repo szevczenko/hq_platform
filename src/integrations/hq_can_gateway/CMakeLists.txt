@@ -11,7 +11,7 @@ if(ESP_PLATFORM)
     SRCS ${HQ_CAN_GATEWAY_SOURCES}
     INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
     REQUIRES hq_can hq_canopen hq_entity hq_integration
-    PRIV_REQUIRES hq_puzzle hq_osal json
+    PRIV_REQUIRES hq_osal json
   )
 else()
   add_library(hq_can_gateway STATIC ${HQ_CAN_GATEWAY_SOURCES})
@@ -24,6 +24,6 @@ else()
   )
   target_link_libraries(hq_can_gateway
     PUBLIC hq_can hq_canopen hq_entity hq_integration
-    PRIVATE hq_puzzle hq_osal hq_cjson
+    PRIVATE hq_osal hq_cjson
   )
 endif()

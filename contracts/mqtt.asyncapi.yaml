@@ -1,4 +1,4 @@
-# hq_platform MQTT topic and payload contract, version 2.
+# hq_platform MQTT topic and payload contract, version 3.
 #
 # Source of truth for the broker-facing interface of every hq_platform device.
 # Format documentation: docs/CONTRACTS.md.
@@ -10,8 +10,6 @@
 #   define:
 #     x-hq-qos       - quality of service of the channel (0, 1 or 2)
 #     x-hq-retained  - whether the broker keeps the last message of the channel
-# * A channel marked `deprecated: true` stays in the contract only for an
-#   existing consumer (the puzzle_* channels, superseded by child devices).
 # * `meta` and `state` are one document per device, not one per entity: a
 #   retained topic holds one message. A command of an entity instance is
 #   addressed as `<entity>.<command>`, a device-level command keeps its plain
@@ -34,7 +32,7 @@ id: 'urn:hq:platform:mqtt'
 
 info:
   title: hq_platform MQTT contract
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Topic contract of hq_platform. Devices, the escape-room gateway and the
     screen controller exchange JSON documents over a single MQTT broker; the
@@ -44,7 +42,8 @@ info:
     Version 2.0.0 replaces the one-entity `meta` and `state` documents by one
     document per device and addresses an entity command as
     `<entity>.<command>`; the topic namespace and the payload schema version
-    `v` are unchanged.
+    `v` are unchanged. Version 3.0.0 removes the deprecated puzzle-specific
+    channels; CAN nodes use their child-device topics instead.
 
 defaultContentType: application/json
 
@@ -200,75 +199,6 @@ channels:
       heartbeat:
         $ref: '#/components/messages/heartbeat'
 
-  puzzle_state:
-    address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/state'
-    title: Puzzle state
-    description: |
-      Retained state of one puzzle instance of a gateway or node. Deprecated:
-      superseded by the device-level `state` document of a child device.
-    deprecated: true
-    parameters:
-      site_id:
-        $ref: '#/components/parameters/site_id'
-      room_id:
-        $ref: '#/components/parameters/room_id'
-      device_id:
-        $ref: '#/components/parameters/device_id'
-      puzzle_id:
-        $ref: '#/components/parameters/puzzle_id'
-    x-hq-qos: 1
-    x-hq-retained: true
-    messages:
-      state:
-        $ref: '#/components/messages/state'
-
-  puzzle_event:
-    address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/event'
-    title: Puzzle event
-    description: |
-      Event of one puzzle instance (solved, attempt, fault). Deprecated:
-      superseded by the device-level `event` document of a child device.
-    deprecated: true
-    parameters:
-      site_id:
-        $ref: '#/components/parameters/site_id'
-      room_id:
-        $ref: '#/components/parameters/room_id'
-      device_id:
-        $ref: '#/components/parameters/device_id'
-      puzzle_id:
-        $ref: '#/components/parameters/puzzle_id'
-    x-hq-qos: 1
-    x-hq-retained: false
-    messages:
-      event:
-        $ref: '#/components/messages/event'
-
-  puzzle_command:
-    address: 'hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/cmd/{name}'
-    title: Puzzle command
-    description: |
-      Command of one puzzle instance. `name` is one of the puzzle commands of
-      the device contract (start, stop, reset, solve, write). Deprecated:
-      superseded by `device_command` with an `<entity>.<command>` name.
-    deprecated: true
-    parameters:
-      site_id:
-        $ref: '#/components/parameters/site_id'
-      room_id:
-        $ref: '#/components/parameters/room_id'
-      device_id:
-        $ref: '#/components/parameters/device_id'
-      puzzle_id:
-        $ref: '#/components/parameters/puzzle_id'
-      name:
-        $ref: '#/components/parameters/command_name'
-    x-hq-qos: 1
-    x-hq-retained: false
-    messages:
-      command:
-        $ref: '#/components/messages/command'
-
   screen_command:
     address: 'hq/v1/{site_id}/{room_id}/screen/{screen_id}/cmd/{name}'
     title: Screen command
@@ -407,30 +337,6 @@ operations:
       - $ref: '#/channels/game_heartbeat/messages/heartbeat'
     summary: The gateway and the nodes receive the heartbeat of the game controller.
 
-  publish_puzzle_state:
-    action: send
-    channel:
-      $ref: '#/channels/puzzle_state'
-    messages:
-      - $ref: '#/channels/puzzle_state/messages/state'
-    summary: The gateway publishes the state of one puzzle instance.
-
-  publish_puzzle_event:
-    action: send
-    channel:
-      $ref: '#/channels/puzzle_event'
-    messages:
-      - $ref: '#/channels/puzzle_event/messages/event'
-    summary: The gateway publishes an event of one puzzle instance.
-
-  subscribe_puzzle_command:
-    action: receive
-    channel:
-      $ref: '#/channels/puzzle_command'
-    messages:
-      - $ref: '#/channels/puzzle_command/messages/command'
-    summary: The gateway receives a command for one puzzle instance.
-
   publish_screen_command:
     action: send
     channel:
@@ -475,9 +381,6 @@ components:
     device_id:
       description: Stable device identifier, independent of any fieldbus address.
       examples: [puzzle_rfid_1]
-    puzzle_id:
-      description: Puzzle instance identifier inside the device contract.
-      examples: [rfid_1]
     screen_id:
       description: Screen controller identifier inside a room.
       examples: [screen_1]

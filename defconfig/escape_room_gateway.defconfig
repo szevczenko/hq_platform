@@ -17,7 +17,6 @@ CONFIG_HQ_CAN_GATEWAY=y
 
 # --- domain logic ----------------------------------------------------------
 CONFIG_HQ_LIVENESS=y
-CONFIG_HQ_PUZZLE=y
 CONFIG_HQ_ENTITY=y
 CONFIG_HQ_ENTITY_BLOCKS=y
 CONFIG_HQ_INPUT=y

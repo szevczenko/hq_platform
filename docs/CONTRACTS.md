@@ -372,7 +372,7 @@ Entity types are validated by the same rules in `tools/codegen/entity_type.py`
 
 `contracts/mqtt.asyncapi.yaml` is an AsyncAPI 3.0 document. It describes the
 topic namespace of `03-protokoly-i-kontrakty.md` section 5 and the JSON payloads
-of the messages. Current `info.version`: `2.0.0`.
+of the messages. Current `info.version`: `3.0.0`.
 
 ### 4.1 Channels
 
@@ -421,9 +421,6 @@ consumer is gone, and is removed with the next contract version bump.
 | `device_command_result` | `hq/v1/{site_id}/{device_id}/cmd/{name}/res` | 1 | no |
 | `device_health` | `hq/v1/{site_id}/{device_id}/health` | 0 | no |
 | `game_heartbeat` | `hq/v1/{site_id}/{room_id}/gm/heartbeat` | 0 | no |
-| `puzzle_state` | `hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/state` | 1 | yes |
-| `puzzle_event` | `hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/event` | 1 | no |
-| `puzzle_command` | `hq/v1/{site_id}/{room_id}/{device_id}/puzzle/{puzzle_id}/cmd/{name}` | 1 | no |
 | `screen_command` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/cmd/{name}` | 1 | no |
 | `screen_state` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/state` | 1 | yes |
 | `screen_event` | `hq/v1/{site_id}/{room_id}/screen/{screen_id}/event` | 1 | no |
@@ -431,11 +428,9 @@ consumer is gone, and is removed with the next contract version bump.
 
 The eight device and game-controller topics are the **core set of contract v1**:
 `tools/codegen/asyncapi.py` (`REQUIRED_ADDRESSES`) fails the validation when one
-of them disappears, so a consumer cannot lose a topic silently.
-
-The three `puzzle_*` channels are `deprecated: true`: they are superseded by the
-device channels of the child devices behind the gateway (ESCAPE_ROOM_POC §5.2)
-and are removed with the next contract version bump.
+of them disappears, so a consumer cannot lose a topic silently. Contract 3.0.0
+removed the former puzzle-specific channels; CAN nodes behind a gateway use the
+same device channels as every other child device.
 
 ### 4.3 Payload conventions
 

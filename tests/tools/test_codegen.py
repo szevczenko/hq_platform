@@ -144,7 +144,7 @@ def test_repository_contracts_are_valid():
     addresses = [topic.address for topic in mqtt.topics]
 
     assert mqtt.spec_version.startswith("3.")
-    assert len(mqtt.topics) == 15
+    assert len(mqtt.topics) == 12
     for required in asyncapi.REQUIRED_ADDRESSES:
         assert required in addresses
 
@@ -387,7 +387,7 @@ def test_generate_writes_headers_with_the_contract_identifiers(tmp_path):
         '#define HQ_MQTT_TOPIC_DEVICE_STATE "hq/v1/{site_id}/{device_id}/state"'
         in topics_text
     )
-    assert "HQ_MQTT_TOPIC_COUNT 15u" in topics_text
+    assert "HQ_MQTT_TOPIC_COUNT 12u" in topics_text
 
 
 def test_generated_meta_entities_json_parses(tmp_path):
@@ -1654,30 +1654,29 @@ def test_mqtt_contract_topics_carry_qos_and_retention():
     assert topics["device_availability"].qos == 1
     assert topics["device_event"].retained is False
     assert topics["device_health"].qos == 0
-    assert topics["puzzle_command"].placeholders == (
+    assert topics["device_command"].placeholders == (
         "site_id",
-        "room_id",
         "device_id",
-        "puzzle_id",
         "name",
     )
 
 
-def test_mqtt_contract_deprecates_the_puzzle_channels():
-    """The puzzle_* channels survive for the gateway, marked deprecated."""
+def test_mqtt_contract_removes_the_puzzle_channels():
+    """CAN nodes use child-device topics, not puzzle-specific channels."""
 
     mqtt = asyncapi.load_mqtt_contract(MQTT_CONTRACT)
-    deprecated = {topic.key for topic in mqtt.topics if topic.deprecated}
+    keys = {topic.key for topic in mqtt.topics}
 
-    assert deprecated == {"puzzle_state", "puzzle_event", "puzzle_command"}
+    assert keys.isdisjoint({"puzzle_state", "puzzle_event", "puzzle_command"})
+    assert all("/puzzle/" not in address for address in asyncapi.REQUIRED_ADDRESSES)
 
 
 def test_mqtt_contract_version_follows_the_payload_change():
-    """The one-document-per-device payloads are a new contract version."""
+    """Removing the deprecated puzzle channels requires a new major version."""
 
     mqtt = asyncapi.load_mqtt_contract(MQTT_CONTRACT)
 
-    assert mqtt.version == "2.0.0"
+    assert mqtt.version == "3.0.0"
 
 
 def mqtt_schema(name: str) -> dict:
@@ -1949,7 +1948,7 @@ def test_mqtt_contract_documents_entity_scoped_command_names():
             id="unknown-message",
         ),
         pytest.param(
-            lambda document: document["channels"]["puzzle_state"].update({"deprecated": "yes"}),
+            lambda document: document["channels"]["device_state"].update({"deprecated": "yes"}),
             "'deprecated' must be a boolean",
             id="wrong-deprecated",
         ),

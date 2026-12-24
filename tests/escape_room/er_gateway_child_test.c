@@ -427,9 +427,6 @@ void setUp(void)
 		hq_can_subscribe(&s_node_can, &filter, fake_node_on_frame,
 				 (void *)(uintptr_t)NODE2_ID, &s_fake2_consumer));
 	config.can = &s_gateway_can;
-	config.site_id = "s";
-	config.room_id = "r";
-	config.device_id = "gw";
 	config.node_device_prefix = "node";
 	config.devices = s_devices;
 	config.device_count = ARRAY_SIZE(s_devices);
