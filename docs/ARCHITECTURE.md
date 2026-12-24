@@ -198,6 +198,7 @@ component and none of its integration-specific headers are built.
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
 | `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_input`, `hq_output`, `hq_entity_canopen` | Contract-generated multi-I/O node over CAN: no Wi-Fi, MQTT or gateway (`examples/escape_room`) |
+| `escape_room_node_esp` | ESP32, ESP32-S3, ESP32-C6 | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_input`, `hq_output`, `hq_entity_canopen`, `hq_cmd` | Standalone contract-generated multi-I/O CANopen node (`examples/escape_room/esp/node`); serial from the base MAC and I/O pins from Kconfig |
 | `escape_room_gateway` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_can_gateway`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_input`, `hq_output`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_nodered`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway with its own entities and CAN child devices on Node-RED (`examples/escape_room`) |
 | `escape_room_node_mqtt` | POSIX | `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Contract-generated four-input/four-output node directly on MQTT, with HAL blocks and active-game heartbeat fail-safe (`examples/escape_room`) |
 | `posix_nodered` | POSIX | `hq_entity`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Host image with the entity adapter and Node-RED bridge (`hq/v1` topic contract) |
@@ -236,10 +237,11 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-expected gate result without ESP-IDF is **28 passed, 0 failed, 7 skipped**
-(the seven skipped checks are the ESP profiles and the ESP `core_cli` build; the last
-full run with ESP-IDF predates the CAN profiles); the recorded results are in
-`docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification is
+expected gate result without ESP-IDF is **28 passed, 0 failed, 10 skipped**
+(the ten skipped checks are the nine ESP profile/target builds and the ESP
+`core_cli` build; the last full run with ESP-IDF predates the CAN profiles); the
+recorded results are in `docs/archive/MIGRATION_BASELINE.md`. The broker-backed
+half of the verification is
 `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,
 the Home Assistant mTLS suite and the two ThingsBoard suites) against local

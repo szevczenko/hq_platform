@@ -1,0 +1,131 @@
+menu "Escape-room CAN node"
+
+config ER_NODE_OUT1_GPIO
+    int "Output 1 GPIO"
+    default 13
+    range 0 33 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_OUT2_GPIO
+    int "Output 2 GPIO"
+    default 14
+    range 0 33 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_OUT3_GPIO
+    int "Output 3 GPIO"
+    default 18
+    range 0 33 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_OUT4_GPIO
+    int "Output 4 GPIO"
+    default 21
+    range 0 33 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_IN1_GPIO
+    int "Input 1 GPIO"
+    default 22
+    range 0 39 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_IN2_GPIO
+    int "Input 2 GPIO"
+    default 23
+    range 0 39 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_IN3_GPIO
+    int "Input 3 GPIO"
+    default 25
+    range 0 39 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_IN4_GPIO
+    int "Input 4 GPIO"
+    default 27
+    range 0 39 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 30 if IDF_TARGET_ESP32C6
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
+        defaults for those targets and check the board schematic; numeric
+        range checks cannot detect pin mux conflicts.
+
+config ER_NODE_HEARTBEAT_TIMEOUT_MS
+    int "Game-controller heartbeat timeout (ms)"
+    default 3000
+    range 0 60000
+    help
+        Zero selects the hq_liveness default. The timeout is supervised only
+        while the game is active.
+
+endmenu
