@@ -121,6 +121,13 @@ mosquitto_pub -t hq/v1/site1/node-00000001/cmd/out1.set -m \
   '{"v":1,"ts":1760000000000,"command_id":"cmd-1","corr_id":"corr-1","expires_at":1760000060000,"params":{"on":true,"level":80}}'
 ```
 
+## ESP hardware bench
+
+Flashing the CAN node, direct Wi-Fi node, and gateway images, CAN wiring, broker
+discovery, commands, and heartbeat loss are covered by the
+[escape-room bench checklist](../../docs/tests/ESCAPE_ROOM_BENCH_CHECKLIST.md).
+This is a **human follow-up and has not been run** by the automated tests.
+
 ## Tests
 
 `escape_room_tests` runs a real generated CANopen entity node and the entity
