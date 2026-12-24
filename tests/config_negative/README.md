@@ -30,6 +30,7 @@ test below requires the configure step to fail with its expected message.
 | `provisioning_without_net_wifi.defconfig` | `HQ_WIFI_PROVISIONING` without `HQ_NET_WIFI` |
 | `network_without_wifi.defconfig` | `HQ_NET` without any network backend |
 | `eth_backend_without_wifi.defconfig` | the ESP-only Ethernet backend requested on a POSIX profile |
+| `escape_room_gateway_eth_only.defconfig` | POSIX gateway with `HQ_NET_ETH` as its only uplink; the ESP skeleton cannot be selected on the host |
 | `gate_tls_without_mqtt.defconfig` | `HQ_APP_GATE_TLS` without `HQ_MQTT` |
 | `gate_sync_without_integration.defconfig` | `HQ_APP_GATE_SYNC` without the integration (`HQ_THINGSBOARD`) |
 | `can_service_without_hal_can.defconfig` | `HQ_CAN` (the CAN service) without `HQ_HAL_CAN` (the CAN HAL) |

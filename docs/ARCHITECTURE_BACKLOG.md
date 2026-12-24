@@ -100,7 +100,7 @@ messages only.
 
 ```text
 Phase 3          core flexibility    ARCH-30, ARCH-31 (on hold), ARCH-34
-Future release   remainder of done packages: F-03, F-05, F-12, F-13, F-14, F-22
+Future release   remainder of done packages: F-03, F-05, F-13, F-14, F-22
 ```
 
 The `F-nn` entries keep the number of the package they come from (F-13 is the
@@ -240,15 +240,6 @@ the history and must be treated as public.
 
 **To do (human).** Decide whether to rewrite history. Until then nothing but
 tests may trust that CA.
-
-### F-12 ESP build of the escape-room apps (rest of ARCH-12)
-
-Gateway and puzzle node build and run on POSIX only (virtual bus and
-SocketCAN). `examples/esp/can_demo` shows `hq_can` on the ESP, but the two
-reference applications have no ESP project.
-
-**To do.** ESP-IDF projects for the node and the gateway, built by
-`check_profiles.sh` when `IDF_PATH` is set, and a bench run of both.
 
 ### F-13 CANopen follow-ups (rest of ARCH-13)
 

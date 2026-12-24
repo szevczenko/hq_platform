@@ -1,0 +1,98 @@
+menu "Escape-room Wi-Fi/CAN gateway"
+
+config ER_GATEWAY_OUT1_GPIO
+    int "Output 1 GPIO"
+    default 13
+    range 0 33 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. Override
+        conflicting defaults for the target and check the board schematic;
+        numeric range checks cannot detect pin mux conflicts.
+
+config ER_GATEWAY_OUT2_GPIO
+    int "Output 2 GPIO"
+    default 14
+    range 0 33 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. Override
+        conflicting defaults for the target and check the board schematic;
+        numeric range checks cannot detect pin mux conflicts.
+
+config ER_GATEWAY_IN1_GPIO
+    int "Input 1 GPIO"
+    default 22
+    range 0 39 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. Override
+        conflicting defaults for the target and check the board schematic;
+        numeric range checks cannot detect pin mux conflicts.
+
+config ER_GATEWAY_IN2_GPIO
+    int "Input 2 GPIO"
+    default 23
+    range 0 39 if IDF_TARGET_ESP32
+    range 0 48 if IDF_TARGET_ESP32S3
+    range 0 48
+    help
+        Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
+        GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
+        On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. Override
+        conflicting defaults for the target and check the board schematic;
+        numeric range checks cannot detect pin mux conflicts.
+
+config ER_GATEWAY_HEARTBEAT_TIMEOUT_MS
+    int "Game-controller heartbeat timeout (ms)"
+    default 3000
+    range 0 60000
+    help
+        Zero selects the hq_liveness default. The timeout is supervised only
+        while the game is active.
+
+config ER_GATEWAY_GM_TIMEOUT_MS
+    int "Forwarded game-master heartbeat timeout (ms)"
+    default 0
+    range 0 60000
+    help
+        Zero makes this gateway the game master and always sends the CAN
+        heartbeat. Non-zero forwards it only while the MQTT controller
+        heartbeat is younger than this timeout.
+
+config ER_GATEWAY_DEVICE_PREFIX
+    string "Gateway device ID prefix"
+    default "gw"
+    help
+        The gateway ID is this prefix, a dash, and the twelve lower-case hex
+        digits of the base MAC. Use lower-case a-z, 0-9, '_' or '-' and at
+        most 51 characters so the complete ID fits the integration limit.
+
+config ER_GATEWAY_NODE_DEVICE_PREFIX
+    string "CAN child device ID prefix"
+    default "node"
+    help
+        Prefix for CAN child IDs of the form <prefix>-<eight hex serial digits>.
+
+config ER_GATEWAY_SITE_ID
+    string "Site ID"
+    default "site1"
+    help
+        Site namespace of the hq/v1 MQTT topics.
+
+config ER_GATEWAY_ROOM_ID
+    string "Room ID"
+    default "room1"
+    help
+        Room namespace of the game-controller heartbeat topic.
+
+endmenu
