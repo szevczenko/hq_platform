@@ -25,11 +25,44 @@ hq_register_component(my_product
   SYMBOL MY_PRODUCT)                                    # symbol from the product Kconfig
 ```
 
-and may add its own targets. A component is built only when its symbol is
-enabled, exactly like a platform component. ESP-IDF builds use the product's
-own project `CMakeLists.txt` and `hq_components_esp_dirs()` as in
-`examples/esp/external_consumer_demo`; the root-project hook above is
-host-only.
+and may add its own targets in a host build. A component is built only when its
+symbol is enabled, exactly like a platform component.
+
+An ESP-IDF product project uses `cmake/hq_product_esp.cmake` instead of
+repeating the configuration and registry includes:
+
+```cmake
+set(HQ_REPO_ROOT "/path/to/hq_platform")
+set(HQ_PRODUCT_DIR "/path/to/my_product")
+set(HQ_DEFCONFIG "${HQ_PRODUCT_DIR}/esp.defconfig")
+
+include("${HQ_REPO_ROOT}/cmake/hq_product_esp.cmake")
+set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(my_product)
+```
+
+The hook runs the configuration with `HQ_PRODUCT_DIR`, loads the ESP helpers and
+platform registry, and includes `<dir>/CMakeLists.txt` when present. It returns
+all enabled platform and product component directories in `HQ_COMPONENT_DIRS`.
+The product file is included before `project()`, so there it registers
+components; their targets remain in the component directories. `HQ_PRODUCT_DIR`
+is optional for platform-only consumers, as in
+`examples/esp/external_consumer_demo`.
+
+`HQ_REPO_ROOT` and `HQ_DEFCONFIG` are required. To return only a requested
+subset instead of every enabled component, set `HQ_COMPONENTS` to a CMake list
+before including the hook:
+
+```cmake
+set(HQ_COMPONENTS hq_osal my_product)
+```
+
+The hook forwards this list to `hq_components_esp_dirs(... COMPONENTS ...)`;
+every named component must be registered and enabled by the configuration. The
+external consumer demo uses this input to retain its original seven-component
+selection. Repeated includes of the hook are ignored.
 
 ## 3. Dependency check over platform plus product
 

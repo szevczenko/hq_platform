@@ -100,7 +100,7 @@ messages only.
 
 ```text
 Phase 3          core flexibility    ARCH-30, ARCH-31 (on hold), ARCH-34
-Future release   remainder of done packages: F-03, F-05, F-12, F-13, F-14, F-22, F-32
+Future release   remainder of done packages: F-03, F-05, F-12, F-13, F-14, F-22
 ```
 
 The `F-nn` entries keep the number of the package they come from (F-13 is the
@@ -289,14 +289,6 @@ Child devices work for Home Assistant. Open:
   with an empty payload that the broker does not keep.
 - Limit to document or lift: one command subscription per device, so gateway
   plus children must fit `MAX_SUBSCRIPTIONS` (10).
-
-### F-32 ESP-IDF hook for product extension (rest of ARCH-32)
-
-The product Kconfig and component entry point (`HQ_PRODUCT_DIR`) works for the
-host/POSIX build. ESP products still follow the `external_consumer_demo`
-pattern.
-
-**To do.** An equivalent hook in the ESP-IDF root project.
 
 ---
 

@@ -78,7 +78,7 @@ Gaps that block the POC:
 | G7 | `meta_payload` lists command names only | `contracts/mqtt.asyncapi.yaml` |
 | G8 | The CANopen object dictionary is written by hand and is puzzle-specific | F-13 |
 | G9 | Gateway and node logic lives in `examples/escape_room`; a product cannot depend on it | — |
-| G10 | No ESP-IDF project for node and gateway; the product hook is host-only; only `esp32` is built | F-12, F-32 |
+| G10 | No ESP-IDF project for node and gateway; only `esp32` is built | F-12 |
 | G11 | Nothing on the Node-RED side | F-03 |
 
 ## 3. System
@@ -519,7 +519,6 @@ needs it.
 
 ### 9.3 What the submodule model needs from the platform
 
-- F-32: the product hook for ESP-IDF builds.
 - G9: gateway and node logic as components.
 - Release tags and a compatibility statement: platform tag ↔ contract version
   (`hq/v1`, device `schema_version`) ↔ Node-RED package version.
@@ -609,9 +608,9 @@ main. The existing `escape_room_tests` cases are ported, not deleted.
 
 ### ER-07 ESP builds and the product hook
 
-Closes G10: F-12, F-32, a target per profile in `check_profiles.sh`, profiles
-for CAN node, Wi-Fi node and gateway, bench run with the `esp32-can-bench`
-set-up. Ethernet stays a skeleton.
+Builds on the delivered F-32 product hook. Closes G10: F-12, a target per profile
+in `check_profiles.sh`, profiles for CAN node, Wi-Fi node and gateway, bench run
+with the `esp32-can-bench` set-up. Ethernet stays a skeleton.
 
 ### ER-08 Node-RED package: registry and generic nodes
 
