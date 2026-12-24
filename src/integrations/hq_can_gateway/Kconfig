@@ -6,9 +6,11 @@ config HQ_CAN_GATEWAY
   depends on HQ_CAN
   depends on HQ_CANOPEN
   depends on HQ_PUZZLE
+  select HQ_CANOPEN_SDO_CLIENT
   help
     Bridge CANopen puzzle nodes to a transport-neutral publish interface.
-    The component tracks node state and heartbeats, sends NMT and puzzle
-    commands, and encodes the escape-room CANopen status and command frames.
+    The component tracks node state and heartbeats, identifies booting nodes
+    through SDO, sends NMT and puzzle commands, and encodes the escape-room
+    CANopen status and command frames.
 
 endmenu

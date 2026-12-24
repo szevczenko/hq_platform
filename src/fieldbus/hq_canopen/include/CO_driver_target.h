@@ -18,6 +18,7 @@
 
 #include "hal_can.h"
 #include "hq_can.h"
+#include "hq_config.h"
 #include "osal_mutex.h"
 
 #ifdef __cplusplus
@@ -28,7 +29,13 @@ extern "C" {
 #define CO_CONFIG_STORAGE 0
 #define CO_CONFIG_LEDS 0
 #define CO_CONFIG_LSS 0
+#ifdef CONFIG_HQ_CANOPEN_SDO_CLIENT
+#define CO_CONFIG_SDO_CLI (CO_CONFIG_SDO_CLI_ENABLE)
+#define CO_CONFIG_FIFO (CO_CONFIG_FIFO_ENABLE)
+#else
 #define CO_CONFIG_SDO_CLI (0)
+#define CO_CONFIG_FIFO (0)
+#endif
 
 #define CO_LITTLE_ENDIAN
 #define CO_SWAP_16(x) x

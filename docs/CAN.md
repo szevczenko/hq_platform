@@ -94,10 +94,12 @@ The object dictionary belongs to the product, and CANopenNode's `CANopen.c`
 includes it, so a product compiles `${HQ_CANOPEN_NODE_SOURCE}` with its own
 `OD.c` and uses `hq_canopen` for the rest (see `examples/escape_room/CMakeLists.txt`).
 The stack allocates its objects with `calloc` once in `CO_new()`; the object
-dictionary is global, so one CANopen node per process. Not built:
-storage to non-volatile memory, LSS, SDO client, LED indicators, ASCII gateway,
-SRDO. This is a communication building block, not a functional-safety element.
-The escape-room reference (`examples/escape_room`) is the first user; its COB-ID
+dictionary is global, so one CANopen node per process. The SDO client and its
+FIFO support are optional through `HQ_CANOPEN_SDO_CLIENT`, which
+`HQ_CAN_GATEWAY` selects for non-blocking node identification. Not built:
+storage to non-volatile memory, LSS, LED indicators, ASCII gateway and SRDO.
+This is a communication building block, not a functional-safety element. The
+escape-room reference (`examples/escape_room`) is the first user; its COB-ID
 layout is documented in its README.
 
 ### Contract-generated application objects

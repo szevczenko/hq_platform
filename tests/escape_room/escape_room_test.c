@@ -22,6 +22,7 @@
 #include "er_gateway.h"
 #include "er_node.h"
 #include "hal_posix_can.h"
+#include "OD.h"
 #include "unity.h"
 
 #define BUS "loop:escape_room"
@@ -30,6 +31,15 @@
 #define SITE "s"
 #define ROOM "r"
 #define DEV "gw"
+#define NODE_PREFIX "puzzle"
+#define NODE_A_VENDOR 0x11111111u
+#define NODE_A_PRODUCT 0x12345678u
+#define NODE_A_REVISION 0x00000102u
+#define NODE_A_SERIAL 0x1234abcdu
+#define NODE_B_VENDOR 0x22222222u
+#define NODE_B_PRODUCT 0x87654321u
+#define NODE_B_REVISION 0x00000203u
+#define NODE_B_SERIAL 0x89abcdefu
 #define STATE_TOPIC(n) "hq/v1/" SITE "/" ROOM "/" DEV "/puzzle/node" #n "/state"
 #define EVENT_TOPIC(n) "hq/v1/" SITE "/" ROOM "/" DEV "/puzzle/node" #n "/event"
 #define CMD_TOPIC(n, c) "hq/v1/" SITE "/" ROOM "/" DEV "/puzzle/node" #n "/cmd/" c
@@ -56,9 +66,12 @@ typedef struct fake_node {
 	uint8_t node_id;
 	atomic_bool operational;
 	atomic_uint cmd_head, cmd_tail;
+	atomic_uint sdo_requests;
 	uint8_t cmds[16];
 	uint32_t last_status_ms;
+	uint32_t identity[5];
 	bool bootup_sent;
+	bool sdo_respond;
 	hq_can_consumer_t consumer;
 } fake_node_t;
 static fake_node_t s_node_b;
@@ -66,6 +79,7 @@ static er_gateway_t s_gw;
 static bool s_level_a, s_level_b;
 static bool s_publish_fails;
 static uint32_t s_clock_offset;
+static uint16_t s_sdo_timeout_ms;
 
 static uint32_t offset_clock(void *context)
 {
@@ -128,6 +142,29 @@ static void fake_on_frame(hq_can_t *can, const hal_can_frame_t *frame, void *use
 
 		n->cmds[head % 16u] = frame->data[0];
 		atomic_store(&n->cmd_head, head + 1u);
+	} else if (frame->id == 0x600u + n->node_id && frame->len == 8u &&
+		   frame->data[0] == 0x40u && frame->data[1] == 0x18u &&
+		   frame->data[2] == 0x10u && frame->data[3] >= 1u &&
+		   frame->data[3] <= 4u) {
+		uint8_t subindex = frame->data[3];
+		uint32_t value = n->identity[subindex];
+		hal_can_frame_t response = { 0 };
+
+		atomic_fetch_add(&n->sdo_requests, 1u);
+		if (!n->sdo_respond) {
+			return;
+		}
+		response.id = 0x580u + n->node_id;
+		response.len = 8u;
+		response.data[0] = 0x43u;
+		response.data[1] = 0x18u;
+		response.data[2] = 0x10u;
+		response.data[3] = subindex;
+		response.data[4] = (uint8_t)value;
+		response.data[5] = (uint8_t)(value >> 8);
+		response.data[6] = (uint8_t)(value >> 16);
+		response.data[7] = (uint8_t)(value >> 24);
+		(void)hq_can_send(can, &response, 0u);
 	}
 }
 
@@ -143,6 +180,12 @@ static void fake_node_init(fake_node_t *n, hq_can_t *can, uint8_t node_id,
 	atomic_init(&n->operational, false);
 	atomic_init(&n->cmd_head, 0);
 	atomic_init(&n->cmd_tail, 0);
+	atomic_init(&n->sdo_requests, 0);
+	n->identity[1] = NODE_B_VENDOR;
+	n->identity[2] = NODE_B_PRODUCT;
+	n->identity[3] = NODE_B_REVISION;
+	n->identity[4] = NODE_B_SERIAL;
+	n->sdo_respond = true;
 	snprintf(n->id, sizeof(n->id), "node%u", (unsigned)node_id);
 	input.id = n->id;
 	input.read_level = read_level;
@@ -265,6 +308,11 @@ static void init_node_policy(er_node_t *node, hq_can_t *can, uint8_t id,
 	config.heartbeat_timeout_ms = hb_timeout_ms;
 	config.status_period_ms = 100;
 	config.policy = policy;
+	OD_PERSIST_COMM.x1018_identity.highestSub_indexSupported = 4u;
+	OD_PERSIST_COMM.x1018_identity.vendor_ID = NODE_A_VENDOR;
+	OD_PERSIST_COMM.x1018_identity.productCode = NODE_A_PRODUCT;
+	OD_PERSIST_COMM.x1018_identity.revisionNumber = NODE_A_REVISION;
+	OD_PERSIST_COMM.x1018_identity.serialNumber = NODE_A_SERIAL;
 	TEST_ASSERT_TRUE(er_node_init(node, &config));
 }
 
@@ -283,8 +331,10 @@ static void init_gateway(uint32_t gm_timeout_ms)
 	config.site_id = SITE;
 	config.room_id = ROOM;
 	config.device_id = DEV;
+	config.node_device_prefix = NODE_PREFIX;
 	config.publish = record;
 	config.heartbeat_period_ms = 20;
+	config.sdo_timeout_ms = s_sdo_timeout_ms;
 	config.gm_timeout_ms = gm_timeout_ms;
 	config.node_timeout_ms = 400;
 	config.now_ms = offset_clock;
@@ -297,6 +347,7 @@ void setUp(void)
 	s_pub_count = 0;
 	s_publish_fails = false;
 	s_clock_offset = 0;
+	s_sdo_timeout_ms = 20u;
 	s_level_a = false;
 	s_level_b = false;
 	start_can(&s_can_a, 0);
@@ -336,7 +387,60 @@ static bool node_a_failsafe(void)
 	return find_pub(STATE_TOPIC(1), "\"failsafe\":true") != NULL;
 }
 
+static bool nodes_identified(void)
+{
+	return s_gw.nodes[NODE_A].ident_state == ER_GATEWAY_IDENT_READY &&
+	       s_gw.nodes[NODE_B].ident_state == ER_GATEWAY_IDENT_READY;
+}
+
+static bool identification_timeout_settled(void)
+{
+	return s_gw.nodes[NODE_A].ident_state == ER_GATEWAY_IDENT_READY &&
+	       s_gw.nodes[NODE_B].ident_state == ER_GATEWAY_IDENT_FAILED;
+}
+
 /* ---- tests -------------------------------------------------------------- */
+
+static void test_bootup_identifies_two_nodes(void)
+{
+	const er_gateway_node_t *a;
+	const er_gateway_node_t *b;
+
+	init_gateway(0);
+	TEST_ASSERT_TRUE(pump_until(nodes_identified, 1000));
+	a = &s_gw.nodes[NODE_A];
+	b = &s_gw.nodes[NODE_B];
+
+	TEST_ASSERT_EQUAL_UINT(NODE_A, a->node_id);
+	TEST_ASSERT_EQUAL_UINT32(NODE_A_VENDOR, a->vendor_id);
+	TEST_ASSERT_EQUAL_UINT32(NODE_A_PRODUCT, a->product_code);
+	TEST_ASSERT_EQUAL_UINT32(NODE_A_REVISION, a->revision);
+	TEST_ASSERT_EQUAL_UINT32(NODE_A_SERIAL, a->serial);
+	TEST_ASSERT_EQUAL_STRING("puzzle-1234abcd", a->device_id);
+
+	TEST_ASSERT_EQUAL_UINT(NODE_B, b->node_id);
+	TEST_ASSERT_EQUAL_UINT32(NODE_B_VENDOR, b->vendor_id);
+	TEST_ASSERT_EQUAL_UINT32(NODE_B_PRODUCT, b->product_code);
+	TEST_ASSERT_EQUAL_UINT32(NODE_B_REVISION, b->revision);
+	TEST_ASSERT_EQUAL_UINT32(NODE_B_SERIAL, b->serial);
+	TEST_ASSERT_EQUAL_STRING("puzzle-89abcdef", b->device_id);
+}
+
+static void test_identification_timeout_is_retried_then_failed(void)
+{
+	s_node_b.sdo_respond = false;
+	s_sdo_timeout_ms = 10u;
+	init_gateway(0);
+
+	TEST_ASSERT_TRUE(pump_until(identification_timeout_settled, 500));
+	TEST_ASSERT_EQUAL_UINT(ER_GATEWAY_IDENT_READY,
+			       s_gw.nodes[NODE_A].ident_state);
+	TEST_ASSERT_EQUAL_UINT(ER_GATEWAY_IDENT_FAILED,
+			       s_gw.nodes[NODE_B].ident_state);
+	TEST_ASSERT_EQUAL_UINT(2u, s_gw.nodes[NODE_B].ident_retries);
+	TEST_ASSERT_EQUAL_UINT(3u, atomic_load(&s_node_b.sdo_requests));
+	TEST_ASSERT_EQUAL_STRING("", s_gw.nodes[NODE_B].device_id);
+}
 
 static void test_node_state_reaches_gateway_and_mqtt(void)
 {
@@ -784,6 +888,8 @@ int main(void)
 	RUN_TEST(test_protocol_round_trip);
 	RUN_TEST(test_node_boots_preoperational_and_waits_for_nmt_start);
 	RUN_TEST(test_sdo_reads_and_writes_a_node_parameter);
+	RUN_TEST(test_bootup_identifies_two_nodes);
+	RUN_TEST(test_identification_timeout_is_retried_then_failed);
 	RUN_TEST(test_node_state_reaches_gateway_and_mqtt);
 	RUN_TEST(test_mqtt_command_changes_node_state);
 	RUN_TEST(test_unknown_or_foreign_messages_are_ignored);

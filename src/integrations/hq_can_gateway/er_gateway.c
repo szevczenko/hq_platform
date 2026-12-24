@@ -9,6 +9,8 @@
 
 #define ER_GATEWAY_DEFAULT_HEARTBEAT_PERIOD_MS 200u
 #define ER_GATEWAY_DEFAULT_NODE_TIMEOUT_MS 3000u
+#define ER_GATEWAY_DEFAULT_SDO_TIMEOUT_MS 100u
+#define ER_GATEWAY_SDO_MAX_RETRIES 2u
 #define ER_GATEWAY_TX_TIMEOUT_MS 20u
 
 /*
@@ -82,6 +84,9 @@ static void on_node_heartbeat(hq_can_t *can, const hal_can_frame_t *frame,
 
 	(void)can;
 	if (er_proto_decode_node_heartbeat(frame, &node_id, &state)) {
+		if (state == ER_NMT_BOOTUP) {
+			atomic_store(&gw->nodes[node_id].ident_requested, true);
+		}
 		atomic_store(&gw->nodes[node_id].nmt_event, 0x100u | state);
 	}
 }
@@ -108,12 +113,23 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 	if (gw->config.node_timeout_ms == 0) {
 		gw->config.node_timeout_ms = ER_GATEWAY_DEFAULT_NODE_TIMEOUT_MS;
 	}
+	if (gw->config.node_device_prefix == NULL) {
+		gw->config.node_device_prefix = "node";
+	}
+	if (gw->config.node_device_prefix[0] == '\0') {
+		return false;
+	}
+	if (gw->config.sdo_timeout_ms == 0u) {
+		gw->config.sdo_timeout_ms = ER_GATEWAY_DEFAULT_SDO_TIMEOUT_MS;
+	}
 	atomic_init(&gw->last_gm_ms, 0);
 	atomic_init(&gw->gm_seen, false);
 	for (i = 0; i <= ER_NODE_ID_MAX; i++) {
 		atomic_init(&gw->nodes[i].packed, 0);
 		atomic_init(&gw->nodes[i].last_seen_ms, 0);
 		atomic_init(&gw->nodes[i].nmt_event, 0);
+		atomic_init(&gw->nodes[i].ident_requested, false);
+		gw->nodes[i].node_id = (uint8_t)i;
 	}
 
 	/* One consumer for all status ids: 0x180 .. 0x19f. */
@@ -132,6 +148,32 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		(void)hq_can_unsubscribe(config->can, gw->status_consumer);
 		return false;
 	}
+	if (CO_CANmodule_init(&gw->sdo_can_module, config->can, gw->sdo_rx,
+			      ER_NODE_ID_MAX + 1u, gw->sdo_tx,
+			      ER_NODE_ID_MAX + 1u, 0u) != CO_ERROR_NO) {
+		(void)hq_can_unsubscribe(config->can, gw->nmt_consumer);
+		(void)hq_can_unsubscribe(config->can, gw->status_consumer);
+		return false;
+	}
+	/* No local object dictionary is needed for remote expedited uploads. */
+	for (i = 1u; i <= ER_NODE_ID_MAX; i++) {
+		CO_SDOclient_t *client = &gw->sdo_client[i];
+
+		CO_fifo_init(&client->bufFifo, client->buf, sizeof(client->buf));
+		client->CANdevRx = &gw->sdo_can_module;
+		client->CANdevRxIdx = (uint16_t)i;
+		client->CANdevTx = &gw->sdo_can_module;
+		client->CANdevTxIdx = (uint16_t)i;
+		if (CO_SDOclient_setup(client, CO_CAN_ID_SDO_CLI + i,
+				       CO_CAN_ID_SDO_SRV + i, (uint8_t)i) !=
+		    CO_SDO_RT_ok_communicationEnd) {
+			CO_CANmodule_disable(&gw->sdo_can_module);
+			(void)hq_can_unsubscribe(config->can, gw->nmt_consumer);
+			(void)hq_can_unsubscribe(config->can, gw->status_consumer);
+			return false;
+		}
+	}
+	CO_CANsetNormalMode(&gw->sdo_can_module);
 	gw->boot_id = gw_now(gw);
 	gw->initialized = true;
 	return true;
@@ -142,6 +184,7 @@ void er_gateway_deinit(er_gateway_t *gw)
 	if (gw == NULL || !gw->initialized) {
 		return;
 	}
+	CO_CANmodule_disable(&gw->sdo_can_module);
 	(void)hq_can_unsubscribe(gw->config.can, gw->nmt_consumer);
 	(void)hq_can_unsubscribe(gw->config.can, gw->status_consumer);
 	gw->initialized = false;
@@ -221,6 +264,143 @@ static void send_heartbeat(er_gateway_t *gw, uint32_t now)
 	    HQ_CAN_OK) {
 		gw->last_heartbeat_ms = now;
 		gw->heartbeat_sent = true;
+	}
+}
+
+/* ---- node identification ------------------------------------------------ */
+
+static bool identification_start_read(er_gateway_t *gw, uint8_t node_id)
+{
+	er_gateway_node_t *node = &gw->nodes[node_id];
+	CO_SDOclient_t *client = &gw->sdo_client[node_id];
+
+	CO_SDOclientClose(client);
+	if (CO_SDOclientUploadInitiate(client, 0x1018u, node->ident_subindex,
+				       gw->config.sdo_timeout_ms, false) !=
+	    CO_SDO_RT_ok_communicationEnd) {
+		return false;
+	}
+	node->ident_state = ER_GATEWAY_IDENT_READING;
+	return true;
+}
+
+static void identification_fail(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	CO_SDOclientClose(&gw->sdo_client[node->node_id]);
+	node->ident_state = ER_GATEWAY_IDENT_FAILED;
+}
+
+static void identification_retry(er_gateway_t *gw, uint8_t node_id,
+				 CO_SDO_abortCode_t abort_code)
+{
+	er_gateway_node_t *node = &gw->nodes[node_id];
+
+	if (abort_code == CO_SDO_AB_TIMEOUT &&
+	    node->ident_retries < ER_GATEWAY_SDO_MAX_RETRIES) {
+		node->ident_retries++;
+		if (identification_start_read(gw, node_id)) {
+			return;
+		}
+	}
+	identification_fail(gw, node);
+}
+
+static void identification_reset(er_gateway_node_t *node, uint8_t node_id)
+{
+	node->node_id = node_id;
+	node->vendor_id = 0u;
+	node->product_code = 0u;
+	node->revision = 0u;
+	node->serial = 0u;
+	node->device_id[0] = '\0';
+	node->ident_state = ER_GATEWAY_IDENT_QUEUED;
+	node->ident_subindex = 1u;
+	node->ident_retries = 0u;
+}
+
+static void identification_store(er_gateway_node_t *node, uint32_t value)
+{
+	switch (node->ident_subindex) {
+	case 1u:
+		node->vendor_id = value;
+		break;
+	case 2u:
+		node->product_code = value;
+		break;
+	case 3u:
+		node->revision = value;
+		break;
+	case 4u:
+		node->serial = value;
+		break;
+	default:
+		break;
+	}
+}
+
+static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
+{
+	unsigned id;
+
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		er_gateway_node_t *node = &gw->nodes[id];
+		CO_SDOclient_t *client = &gw->sdo_client[id];
+		CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
+		CO_SDO_return_t result;
+		uint8_t data[4];
+		uint32_t value;
+		bool started = false;
+
+		if (atomic_exchange(&node->ident_requested, false)) {
+			identification_reset(node, (uint8_t)id);
+		}
+		if (node->ident_state == ER_GATEWAY_IDENT_QUEUED) {
+			if (!identification_start_read(gw, (uint8_t)id)) {
+				identification_fail(gw, node);
+				continue;
+			}
+			started = true;
+		} else if (node->ident_state != ER_GATEWAY_IDENT_READING) {
+			continue;
+		}
+
+		result = CO_SDOclientUpload(client, started ? 0u : elapsed_us,
+					    false, &abort_code, NULL, NULL, NULL);
+		if (result > 0) {
+			continue;
+		}
+		if (result < 0) {
+			identification_retry(gw, (uint8_t)id, abort_code);
+			continue;
+		}
+		if (CO_SDOclientUploadBufRead(client, data, sizeof(data)) !=
+		    sizeof(data)) {
+			identification_fail(gw, node);
+			continue;
+		}
+		value = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+			((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+		identification_store(node, value);
+		CO_SDOclientClose(client);
+
+		if (node->ident_subindex == 4u) {
+			int written = snprintf(node->device_id, sizeof(node->device_id),
+					       "%s-%08" PRIx32,
+					       gw->config.node_device_prefix, node->serial);
+
+			if (written < 0 || (size_t)written >= sizeof(node->device_id)) {
+				identification_fail(gw, node);
+				continue;
+			}
+			node->ident_state = ER_GATEWAY_IDENT_READY;
+			continue;
+		}
+
+		node->ident_subindex++;
+		node->ident_retries = 0u;
+		if (!identification_start_read(gw, (uint8_t)id)) {
+			identification_fail(gw, node);
+		}
 	}
 }
 
@@ -336,14 +516,22 @@ static void step_node(er_gateway_t *gw, unsigned node_id, uint32_t now)
 void er_gateway_step(er_gateway_t *gw)
 {
 	uint32_t now;
+	uint32_t elapsed_us;
 	unsigned id;
 
 	if (gw == NULL || !gw->initialized) {
 		return;
 	}
 	now = gw_now(gw);
+	elapsed_us = gw->sdo_stepped ?
+			     elapsed_ms(now, gw->last_sdo_step_ms) * 1000u :
+			     0u;
+	gw->last_sdo_step_ms = now;
+	gw->sdo_stepped = true;
 
 	start_waiting_nodes(gw);
+	CO_CANmodule_process(&gw->sdo_can_module);
+	identification_step(gw, elapsed_us);
 
 	if (game_master_present(gw, now) &&
 	    (!gw->heartbeat_sent ||

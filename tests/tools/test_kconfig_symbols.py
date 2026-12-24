@@ -155,6 +155,24 @@ def test_can_gateway_component_is_documented_and_requires_can_stack(config):
     )
 
 
+def test_can_gateway_selects_documented_sdo_client(config):
+    """The gateway derives the stack's SDO client feature from its Kconfig."""
+
+    gateway = config.syms["HQ_CAN_GATEWAY"]
+    client = config.syms["HQ_CANOPEN_SDO_CLIENT"]
+    assert is_documented(client)
+    assert client.str_value == "n"
+    assert "HQ_CANOPEN" in expression_names(client.direct_dep)
+    assert "HQ_CANOPEN_SDO_CLIENT" in {
+        selected.name for selected, _ in gateway.selects
+    }
+
+    profile = kconfiglib.Kconfig(str(KCONFIG))
+    profile.load_config(str(REPO_ROOT / "defconfig" / "escape_room_gateway.defconfig"))
+    assert profile.syms["HQ_CAN_GATEWAY"].str_value == "y"
+    assert profile.syms["HQ_CANOPEN_SDO_CLIENT"].str_value == "y"
+
+
 def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
     """The adapter timeout is configurable only when the adapter is enabled."""
 

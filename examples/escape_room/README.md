@@ -47,9 +47,10 @@ pre-operational heartbeat. TPDO1 goes out on every change and every second
 (event timer). RPDO1 is accepted only in operational.
 
 Limits of this stage: one CANopenNode instance per process (global object
-dictionary), no object storage to flash (`CO_CONFIG_STORAGE` off), no LSS, no
-SDO client and no SYNC in use; the gateway does not run a full NMT master
-(no node guarding, no SDO configuration of nodes yet).
+dictionary), no object storage to flash (`CO_CONFIG_STORAGE` off), no LSS and
+no SYNC in use. On boot-up the gateway reads identity object `0x1018`
+sub-objects 1..4 with its non-blocking SDO client. The gateway does not run a
+full NMT master (no node guarding, no other SDO configuration of nodes yet).
 
 ## Behaviour
 
