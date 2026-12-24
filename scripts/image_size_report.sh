@@ -20,6 +20,8 @@
 #
 # Environment:
 #   HQ_PROFILE_BUILD_DIR   - build directory root (default: <repo>/build_profiles)
+#   IDF_TARGET             - target suffix of the profile build directories
+#                            (default: esp32)
 #   HQ_SIZE_BASELINE       - baseline profile (default: esp_core_only)
 #   HQ_SIZE_FEATURE        - feature profile (default: smart_home_wifi)
 #
@@ -43,11 +45,11 @@ fi
 
 image_for_profile() {
   local profile=$1 dir image
-  dir="${BUILD_ROOT}/${profile}"
+  dir="${BUILD_ROOT}/${profile}_${IDF_TARGET:-esp32}"
   [ -d "$dir" ] || return 1
 
-  # The root project writes build/<profile>/hq_platform.bin; fall back to the
-  # first application binary for a differently named ESP-IDF project.
+  # The root project writes build/<profile>_<target>/hq_platform.bin; fall back
+  # to the first application binary for a differently named ESP-IDF project.
   image="${dir}/hq_platform.bin"
   if [ ! -f "$image" ]; then
     image="$(find "$dir" -maxdepth 1 -type f -name '*.bin' | head -n 1)"
@@ -84,7 +86,7 @@ for profile in "${PROFILES[@]}"; do
   }
 
   # Prefer the root project's application binary if several images exist.
-  preferred="${BUILD_ROOT}/${profile}/hq_platform.bin"
+  preferred="${BUILD_ROOT}/${profile}_${IDF_TARGET:-esp32}/hq_platform.bin"
   if [ -f "$preferred" ]; then
     image="$preferred"
   fi

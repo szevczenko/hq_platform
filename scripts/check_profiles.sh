@@ -12,7 +12,8 @@
 #          developer build).
 #        * ESP profiles need ESP-IDF: they are built with the root ESP-IDF
 #          project when IDF_PATH is exported and skipped (never reported as
-#          passed) otherwise.
+#          passed) otherwise. A `# hq-idf-targets:` comment selects the targets;
+#          without one, IDF_TARGET (or esp32) is used.
 #        * The *_core_only profiles additionally run their unit tests
 #          (`ctest -L unit`): they are the reference images of the M2 exit
 #          criterion (core only, no connectivity), and a green build alone does
@@ -52,7 +53,8 @@
 #
 # Environment:
 #   IDF_PATH               — ESP-IDF location; ESP profiles are built only when set
-#   IDF_TARGET             — ESP chip for the ESP profile builds (default: esp32)
+#   IDF_TARGET             — default ESP chip when a profile lists no targets
+#                            (default: esp32)
 #   HQ_PROFILE_BUILD_DIR   — build directory root (default: <repo>/build_profiles)
 #   PYTHON / HQ_PYTHON     — interpreter used for the Kconfig tooling and
 #                            tools/check_deps.py (it needs kconfiglib and PyYAML,
@@ -66,6 +68,9 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+
+# shellcheck source=profile_targets.sh
+. "${SCRIPT_DIR}/profile_targets.sh"
 
 DEFCONFIG_DIR="${PROJECT_DIR}/defconfig"
 NEGATIVE_DIR="${PROJECT_DIR}/tests/config_negative"
@@ -147,8 +152,13 @@ defconfig_platform() {
 }
 
 build_dir_for() {
-  local defconfig=$1
-  printf '%s/%s\n' "$BUILD_ROOT" "$(basename "$defconfig" .defconfig)"
+  local defconfig=$1 target=${2:-}
+  local name
+  name="$(basename "$defconfig" .defconfig)"
+  if [ -n "$target" ]; then
+    name="${name}_${target}"
+  fi
+  printf '%s/%s\n' "$BUILD_ROOT" "$name"
 }
 
 # --- dependency architecture check -----------------------------------------
@@ -251,36 +261,36 @@ run_escape_room_tests() {
 }
 
 build_esp_profile() {
-  local defconfig=$1
+  local defconfig=$1 target=$2
   local build_dir log
-  build_dir="$(build_dir_for "$defconfig")"
+  build_dir="$(build_dir_for "$defconfig" "$target")"
   log="${build_dir}.log"
 
   rm -rf "$build_dir"
   mkdir -p "$BUILD_ROOT"
 
   # The root project builds every component enabled in the configuration; each
-  # ESP profile gets its own build directory and its own sdkconfig, so the
-  # ESP-IDF configuration of one profile can never leak into another and the
-  # checked-in sdkconfig of a developer's tree is never touched.
+  # profile and target gets its own build directory and sdkconfig, so one
+  # ESP-IDF configuration cannot leak into another and the checked-in sdkconfig
+  # of a developer's tree is never touched.
   #
   # HQ_DEFCONFIG is passed through the environment because idf.py accepts only
   # one -D cache entry; IDF_TARGET is pinned so a stale local sdkconfig cannot
   # change the target of the check.
-  if ! HQ_DEFCONFIG="$defconfig" IDF_TARGET="$ESP_TARGET" \
+  if ! HQ_DEFCONFIG="$defconfig" IDF_TARGET="$target" \
       idf.py -C "$PROJECT_DIR" -B "$build_dir" \
         -D SDKCONFIG="$build_dir/sdkconfig" \
         build >"$log" 2>&1; then
-    failed "build $(basename "$defconfig")"
+    failed "build $(basename "$defconfig") (target $target)"
     show_log "$log"
     return 1
   fi
 
-  ok "esp profile $(basename "$defconfig")"
+  ok "esp profile $(basename "$defconfig") (target $target)"
 }
 
 check_profiles() {
-  local defconfig platform
+  local defconfig platform targets target
   printf 'Profiles (%s):\n' "${DEFCONFIG_DIR#"${PROJECT_DIR}/"}"
 
   for defconfig in "$DEFCONFIG_DIR"/*.defconfig; do
@@ -288,15 +298,22 @@ check_profiles() {
     platform="$(defconfig_platform "$defconfig")"
     case "$platform" in
       esp)
+        targets="$(profile_idf_targets "$defconfig")"
         if [ -z "${IDF_PATH:-}" ]; then
-          skip "$(basename "$defconfig") (IDF_PATH is not set)"
+          while IFS= read -r target; do
+            [ -n "$target" ] || continue
+            skip "$(basename "$defconfig") (target $target; IDF_PATH is not set)"
+          done <<< "$targets"
           continue
         fi
         if ! prepare_idf; then
           failed "$(basename "$defconfig") (idf.py is not available; source \$IDF_PATH/export.sh)"
           continue
         fi
-        build_esp_profile "$defconfig"
+        while IFS= read -r target; do
+          [ -n "$target" ] || continue
+          build_esp_profile "$defconfig" "$target"
+        done <<< "$targets"
         ;;
       *)
         build_posix_profile "$defconfig"

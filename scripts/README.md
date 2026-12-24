@@ -22,6 +22,17 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
 - Builds every defconfig in `defconfig/`: POSIX profiles with the host
   toolchain, ESP profiles with ESP-IDF only when `IDF_PATH` is set (otherwise
   they are reported as skipped, never as passed).
+- An ESP defconfig can list several targets on a comment line:
+
+  ```text
+  # hq-idf-targets: esp32 esp32s3 esp32c6
+  ```
+
+  The profile is built once per listed target, with independent build directories
+  and logs named `build_profiles/<profile>_<target>` and
+  `build_profiles/<profile>_<target>.log`. Without this comment, the profile uses
+  `IDF_TARGET`, defaulting to `esp32`. An explicit target list takes precedence
+  over `IDF_TARGET`.
 - Runs the unit tests (`ctest -L unit`) of the `*_core_only` profiles after
   their build — the core platform with no connectivity stack is the reference
   image of the M2 exit criterion, and the profile's test tree is its complete
@@ -31,7 +42,7 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).
 - Build artefacts and logs stay in `build_profiles/` (git-ignored).
-- Environment: `IDF_PATH`, `IDF_TARGET` (default `esp32`),
+- Environment: `IDF_PATH`, `IDF_TARGET` (fallback target, default `esp32`),
   `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON` (the interpreter needs
   `kconfiglib` and `pyyaml`, both declared in `pyproject.toml`).
 
@@ -47,9 +58,10 @@ bash scripts/image_size_report.sh
 ```
 
 - Reads the `hq_platform.bin` of `esp_core_only` (baseline) and
-  `smart_home_wifi` (feature) from `build_profiles/` and prints the byte/KiB
-  sizes and the delta.
-- `HQ_PROFILE_BUILD_DIR` points the report at a different build root;
+  `smart_home_wifi` (feature) from their target-specific `build_profiles/`
+  directories and prints the byte/KiB sizes and the delta.
+- `HQ_PROFILE_BUILD_DIR` points the report at a different build root and
+  `IDF_TARGET` selects the target directory suffix (default `esp32`);
   `HQ_SIZE_BASELINE` / `HQ_SIZE_FEATURE` override the two profiles, and
   positional arguments select arbitrary profiles.
 - Exits non-zero when an image is missing (the profiles were not built).
