@@ -49,6 +49,8 @@ set(HQ_CODEGEN_SOURCES
   "${HQ_CODEGEN_TOOL_DIR}/asyncapi.py"
   "${HQ_CODEGEN_TOOL_DIR}/cheader.py"
   "${HQ_CODEGEN_TOOL_DIR}/catalog.py"
+  "${HQ_CODEGEN_TOOL_DIR}/canopen_map.py"
+  "${HQ_CODEGEN_TOOL_DIR}/canopen_od.py"
 )
 
 # hq_codegen_require_python()
@@ -114,4 +116,42 @@ function(hq_codegen_contract_header device output)
   )
 
   set(${output} "${_hq_header}" PARENT_SCOPE)
+endfunction()
+
+# hq_codegen_canopen_od(<device.yaml> <output variable> [extra COB-ID ...])
+#
+# Generates OD.c, OD.h and hq_contract_<id>_canopen.h in HQ_CODEGEN_OUT_DIR.
+# The output variable contains all three paths for use as target sources; add
+# HQ_CODEGEN_OUT_DIR to the target's include directories. Extra arguments are
+# COB-ID bases for TPDO5 onwards. The generated node ID defaults to 1.
+function(hq_codegen_canopen_od device output)
+  get_filename_component(_hq_device "${device}" ABSOLUTE)
+  get_filename_component(_hq_id "${_hq_device}" NAME_WE)
+  set(_hq_od_dir "${HQ_CODEGEN_OUT_DIR}/canopen_${_hq_id}")
+  set(_hq_od_c "${_hq_od_dir}/OD.c")
+  set(_hq_od_h "${_hq_od_dir}/OD.h")
+  set(_hq_index_header "${_hq_od_dir}/hq_contract_${_hq_id}_canopen.h")
+  set(_hq_cob_id_args)
+  foreach(_hq_cob_id IN LISTS ARGN)
+    list(APPEND _hq_cob_id_args --canopen-extra-cob-id "${_hq_cob_id}")
+  endforeach()
+  file(GLOB _hq_entity_documents CONFIGURE_DEPENDS
+       "${HQ_ENTITY_CONTRACTS_DIR}/*.yaml")
+
+  add_custom_command(
+    OUTPUT "${_hq_od_c}" "${_hq_od_h}" "${_hq_index_header}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${HQ_CODEGEN_OUT_DIR}"
+    COMMAND "${HQ_PYTHON_EXECUTABLE}" "${HQ_CODEGEN_TOOL_DIR}/generate.py"
+            "${_hq_device}"
+            --canopen-od "${HQ_CODEGEN_OUT_DIR}"
+            --entities-dir "${HQ_ENTITY_CONTRACTS_DIR}"
+            ${_hq_cob_id_args}
+    DEPENDS "${_hq_device}" "${HQ_DEVICE_SCHEMA}"
+            "${HQ_ENTITY_SCHEMA}" ${_hq_entity_documents}
+            ${HQ_CODEGEN_SOURCES}
+    COMMENT "Generating CANopen object dictionary for ${_hq_id}"
+    VERBATIM
+  )
+
+  set(${output} "${_hq_od_c};${_hq_od_h};${_hq_index_header}" PARENT_SCOPE)
 endfunction()

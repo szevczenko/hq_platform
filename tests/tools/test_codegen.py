@@ -31,6 +31,7 @@ import yaml
 
 import asyncapi
 import canopen_map
+import canopen_od
 import catalog
 import cheader
 import contract
@@ -2489,3 +2490,240 @@ def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
     fifth = mapping.tpdos[-1]
     assert (fifth.number, fifth.cob_id) == (5, 0x580)
     assert (fifth.communication_index, fifth.mapping_index) == (0x1804, 0x1A04)
+
+
+# --------------------------------------------------------------------------
+# CANopen object dictionary generation
+# --------------------------------------------------------------------------
+
+CANOPEN_NODE = REPO_ROOT / "third_party" / "CANopenNode"
+MULTI_IO_EXTRA_COB_IDS = (0x500, 0x580, 0x680, 0x780)
+
+
+def _generate_multi_io_od(out_dir: Path) -> None:
+    arguments = [str(DEVICES_DIR / "er_multi_io.yaml"), "--canopen-od", str(out_dir)]
+    for cob_id in MULTI_IO_EXTRA_COB_IDS:
+        arguments.extend(["--canopen-extra-cob-id", hex(cob_id)])
+    assert generate.main(arguments) == 0
+
+
+def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsys):
+    out_dir = tmp_path / "od"
+    assert (
+        generate.main(
+            [str(DEVICES_DIR / "er_multi_io.yaml"), "--canopen-od", str(out_dir)]
+        )
+        == 1
+    )
+    assert "extra_cob_ids" in capsys.readouterr().err
+    assert not out_dir.exists()
+
+    _generate_multi_io_od(out_dir)
+    assert {path.name for path in out_dir.iterdir()} == {
+        "OD.c",
+        "OD.h",
+        "hq_contract_er_multi_io_canopen.h",
+    }
+    source = (out_dir / "OD.c").read_text(encoding="utf-8")
+    header = (out_dir / "OD.h").read_text(encoding="utf-8")
+    constants = (out_dir / "hq_contract_er_multi_io_canopen.h").read_text(
+        encoding="utf-8"
+    )
+
+    assert "#define OD_CNT_RPDO 4" in header
+    assert "#define OD_CNT_TPDO 8" in header
+    assert ".applicationObject1 = 0x21000108u" in source
+    assert ".applicationObject2 = 0x21000220u" in source
+    assert ".COB_IDUsedByTPDO = 0x00000781u" in source
+    assert (
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_STATE_INDEX 0x2100u"
+        in constants
+    )
+    assert (
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_STATE_ON_SUBINDEX 1u"
+        in constants
+    )
+    assert (
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_COMMAND_OUT1_SET_INDEX 0x2200u"
+        in constants
+    )
+    assert (
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_IN1_EVENT_ACTIVATED_CODE 1u"
+        in constants
+    )
+    assert (
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_TPDO_LEVEL_OFFSET 1u"
+        in constants
+    )
+    assert (
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_IN4_TPDO_COB_ID 0x781u"
+        in constants
+    )
+
+    device = contract.load_device(DEVICES_DIR / "er_multi_io.yaml")
+    assert canopen_od.render_object_dictionary(
+        device, MULTI_IO_EXTRA_COB_IDS
+    ) == canopen_od.render_object_dictionary(device, MULTI_IO_EXTRA_COB_IDS)
+
+
+def test_canopen_od_cmake_helper_generates_all_outputs(tmp_path):
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("no CMake available")
+    out_dir = tmp_path / "gen"
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\n"
+        "project(codegen_od_test C)\n"
+        f"set(HQ_REPO_ROOT {json.dumps(str(REPO_ROOT))})\n"
+        f"set(HQ_PYTHON_EXECUTABLE {json.dumps(sys.executable)})\n"
+        f"set(HQ_CODEGEN_OUT_DIR {json.dumps(str(out_dir))} CACHE PATH '' FORCE)\n"
+        "include(${HQ_REPO_ROOT}/cmake/codegen.cmake)\n"
+        f"hq_codegen_canopen_od({json.dumps(str(DEVICES_DIR / 'er_multi_io.yaml'))} "
+        "OD_SOURCES 0x500 0x580 0x680 0x780)\n"
+        "add_custom_target(generate_od ALL DEPENDS ${OD_SOURCES})\n",
+        encoding="utf-8",
+    )
+    build_dir = tmp_path / "build"
+    configured = subprocess.run(
+        [cmake, "-S", str(project), "-B", str(build_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert configured.returncode == 0, configured.stdout + configured.stderr
+    built = subprocess.run(
+        [cmake, "--build", str(build_dir), "--target", "generate_od"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    assert (out_dir / "OD.c").is_file()
+    assert (out_dir / "OD.h").is_file()
+    assert (out_dir / "hq_contract_er_multi_io_canopen.h").is_file()
+
+
+def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path):
+    out_dir = tmp_path / "od"
+    _generate_multi_io_od(out_dir)
+    driver_dir = tmp_path / "driver"
+    driver_dir.mkdir()
+    driver_target = (CANOPEN_NODE / "example" / "CO_driver_target.h").read_text(
+        encoding="utf-8"
+    )
+    driver_target = driver_target.replace(
+        "#ifdef __cplusplus",
+        "#define CO_CONFIG_STORAGE 0\n"
+        "#define CO_CONFIG_LEDS 0\n"
+        "#define CO_CONFIG_LSS 0\n"
+        "#define CO_CONFIG_SDO_CLI 0\n\n"
+        "#ifdef __cplusplus",
+        1,
+    )
+    (driver_dir / "CO_driver_target.h").write_text(driver_target, encoding="utf-8")
+
+    source = tmp_path / "od_test.c"
+    source.write_text(
+        '#include "CANopen.h"\n'
+        '#include "OD.h"\n'
+        '#include "hq_contract_er_multi_io_canopen.h"\n'
+        "#include <stdio.h>\n"
+        "int main(void)\n"
+        "{\n"
+        "\tuint32_t heap = 0, err_info = 0, value = 0;\n"
+        "\tuint8_t highest = 0;\n"
+        "\tCO_t *co = CO_new(NULL, &heap);\n"
+        "\tCO_ReturnError_t err;\n"
+        "\tif (co == NULL) return 1;\n"
+        "\terr = CO_CANinit(co, NULL, 500);\n"
+        "\tif (err != CO_ERROR_NO) return 2;\n"
+        "\terr = CO_CANopenInit(co, NULL, NULL, OD, NULL,\n"
+        "\t\tCO_NMT_STARTUP_TO_OPERATIONAL, 500, 1000, 500, false, 1, &err_info);\n"
+        "\tif (err != CO_ERROR_NO) {\n"
+        "\t\tfprintf(stderr, \"CANopen init: %d, info: %lu\\n\", (int)err, (unsigned long)err_info);\n"
+        "\t\treturn 3;\n"
+        "\t}\n"
+        "\terr = CO_CANopenInitPDO(co, co->em, OD, 1, &err_info);\n"
+        "\tif (err != CO_ERROR_NO) {\n"
+        "\t\tfprintf(stderr, \"PDO init: %d, info: %lu\\n\", (int)err, (unsigned long)err_info);\n"
+        "\t\treturn 4;\n"
+        "\t}\n"
+        "\tif (OD_CNT_TPDO != 8) return 5;\n"
+        "\tif (OD_get_u32(OD_ENTRY_H1A00, 1, &value, true) != ODR_OK ||\n"
+        "\t\tvalue != 0x21000108u) return 6;\n"
+        "\tif (OD_get_u32(OD_ENTRY_H1A00, 2, &value, true) != ODR_OK ||\n"
+        "\t\tvalue != 0x21000220u) return 7;\n"
+        "\tif (OD_get_u8(OD_ENTRY_H2200, 0, &highest, true) != ODR_OK ||\n"
+        "\t\thighest != 3u) return 8;\n"
+        "\tif (OD_get_u32(OD_ENTRY_H2100, 2, &value, true) != ODR_OK ||\n"
+        "\t\tvalue != 0u) return 9;\n"
+        "\tif (OD_PERSIST_COMM.x1807_TPDOCommunicationParameter.COB_IDUsedByTPDO !=\n"
+        "\t\t0x781u) return 10;\n"
+        "\tif (HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_TPDO_SIZE != 5u) return 11;\n"
+        "\tCO_delete(co);\n"
+        "\treturn 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    includes = [out_dir, driver_dir, CANOPEN_NODE]
+    include_args = [argument for path in includes for argument in ("-I", str(path))]
+    generated_object = tmp_path / "generated_od.o"
+    compiled = subprocess.run(
+        [
+            _compiler(),
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            *include_args,
+            "-c",
+            str(out_dir / "OD.c"),
+            "-o",
+            str(generated_object),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+
+    stack_sources = [
+        CANOPEN_NODE / "CANopen.c",
+        CANOPEN_NODE / "example" / "CO_driver_blank.c",
+        CANOPEN_NODE / "301" / "CO_ODinterface.c",
+        CANOPEN_NODE / "301" / "CO_NMT_Heartbeat.c",
+        CANOPEN_NODE / "301" / "CO_HBconsumer.c",
+        CANOPEN_NODE / "301" / "CO_Emergency.c",
+        CANOPEN_NODE / "301" / "CO_SDOserver.c",
+        CANOPEN_NODE / "301" / "CO_TIME.c",
+        CANOPEN_NODE / "301" / "CO_SYNC.c",
+        CANOPEN_NODE / "301" / "CO_PDO.c",
+        CANOPEN_NODE / "301" / "CO_fifo.c",
+        CANOPEN_NODE / "301" / "crc16-ccitt.c",
+    ]
+    binary = tmp_path / "od_test"
+    linked = subprocess.run(
+        [
+            _compiler(),
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            *include_args,
+            *(str(path) for path in stack_sources),
+            str(source),
+            str(generated_object),
+            "-o",
+            str(binary),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert linked.returncode == 0, linked.stderr
+    result = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

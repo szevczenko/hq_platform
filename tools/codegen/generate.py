@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Generate C headers from the hq_platform contracts.
+"""Generate C headers and CANopenNode dictionaries from device contracts.
 
 Usage:
 
     python tools/codegen/generate.py contracts/devices/puzzle_rfid.yaml --out build/gen
+    python tools/codegen/generate.py contracts/devices/er_rfid_node.yaml --canopen-od build/gen/canopen
 
-The device descriptor (``contracts/devices/<id>.yaml``) and the MQTT contract
-(``contracts/mqtt.asyncapi.yaml``) are validated first; a document that does not
-match its schema produces no output and a non-zero exit status.
+The device descriptor (``contracts/devices/<id>.yaml``) and, for MQTT headers,
+the MQTT contract (``contracts/mqtt.asyncapi.yaml``) are validated first; a
+document that does not match its schema produces no output and a non-zero exit
+status.
 
-Two headers are written to the output directory:
+``--out`` writes ``hq_mqtt_topics.h`` and ``hq_contract_<id>.h``.
+``--canopen-od`` writes ``OD.c``, ``OD.h`` and
+``hq_contract_<id>_canopen.h`` for exactly one device. Repeat
+``--canopen-extra-cob-id`` to supply COB-ID bases for TPDO5 onwards;
+``--canopen-node-id`` selects the node ID added to every TPDO base.
 
-    hq_mqtt_topics.h            topic identifiers and the topic table
-    hq_contract_<id>.h          device identifiers and the metadata skeleton
-
-The output directory is a build directory (``build/gen`` by default in the CMake
-build); generated files are never committed to the repository. The format of
-the contracts is documented in ``docs/CONTRACTS.md``.
+Output directories are build directories; generated files are never committed
+to the repository. The contract format is documented in ``docs/CONTRACTS.md``
+and the CANopen mapping in ``docs/CAN.md``.
 """
 
 from __future__ import annotations
@@ -27,9 +30,17 @@ from pathlib import Path
 from typing import Sequence
 
 import asyncapi
+import canopen_od
 import catalog
 import cheader
 import contract
+
+
+def _integer(value: str) -> int:
+    try:
+        return int(value, 0)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid integer {value!r}") from exc
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -52,6 +63,29 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="output directory for the generated headers (a build directory)",
+    )
+    parser.add_argument(
+        "--canopen-od",
+        metavar="DIR",
+        type=Path,
+        default=None,
+        help="write OD.c, OD.h and the CANopen index header for one device to DIR",
+    )
+    parser.add_argument(
+        "--canopen-node-id",
+        metavar="ID",
+        type=_integer,
+        default=canopen_od.DEFAULT_NODE_ID,
+        help="node ID added to generated TPDO COB-IDs (default: 1)",
+    )
+    parser.add_argument(
+        "--canopen-extra-cob-id",
+        metavar="COB_ID",
+        dest="canopen_extra_cob_ids",
+        action="append",
+        type=_integer,
+        default=[],
+        help="COB-ID base for TPDO5 onwards (repeatable, decimal or 0x-prefixed)",
     )
     parser.add_argument(
         "--catalog",
@@ -106,7 +140,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.devices and args.catalog is None:
         print("error: give at least one DEVICE.yaml or --catalog FILE", file=sys.stderr)
         return 2
-    if args.devices and args.out is None:
+    if args.canopen_od is not None and len(args.devices) != 1:
+        print("error: --canopen-od DIR requires exactly one DEVICE.yaml", file=sys.stderr)
+        return 2
+    if args.devices and args.out is None and args.canopen_od is None:
         print("error: --out DIR is required to generate device headers", file=sys.stderr)
         return 2
 
@@ -119,7 +156,11 @@ def main(argv: list[str] | None = None) -> int:
                 catalog_dirs.append(tree_dir)
 
     try:
-        mqtt = asyncapi.load_mqtt_contract(mqtt_path) if args.devices else None
+        mqtt = (
+            asyncapi.load_mqtt_contract(mqtt_path)
+            if args.devices and args.out is not None
+            else None
+        )
         devices = [
             (
                 path,
@@ -132,12 +173,21 @@ def main(argv: list[str] | None = None) -> int:
         catalog_document = (
             catalog.build_catalog(catalog_dirs) if args.catalog is not None else None
         )
+        canopen_documents = (
+            canopen_od.render_object_dictionary(
+                devices[0][1],
+                args.canopen_extra_cob_ids,
+                node_id=args.canopen_node_id,
+            )
+            if args.canopen_od is not None
+            else None
+        )
     except contract.ContractError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
     written: list[Path] = []
-    if args.devices:
+    if args.devices and args.out is not None:
         out_dir: Path = args.out
         out_dir.mkdir(parents=True, exist_ok=True)
         topics_path = out_dir / cheader.topics_header_name()
@@ -152,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
                 encoding="utf-8",
             )
             written.append(header_path)
+
+    if canopen_documents is not None:
+        written.extend(canopen_od.write_documents(args.canopen_od, canopen_documents))
 
     if args.catalog is not None:
         written.append(
