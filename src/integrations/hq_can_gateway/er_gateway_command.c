@@ -15,6 +15,8 @@
 
 #define ER_GATEWAY_COMMAND_PAYLOAD_MAX 1536u
 #define ER_GATEWAY_CONFIGURE_WIRE_MAX 160u
+#define ER_GATEWAY_GAME_ACTIVE_INDEX 0x2001u
+#define ER_GATEWAY_GAME_PAYLOAD_SIZE (sizeof("{\"active\":false}"))
 
 typedef char er_gateway_command_float_is_32_bit[sizeof(float) == 4u ? 1 : -1];
 
@@ -40,6 +42,159 @@ static bool try_lock_commands(er_gateway_t *gw)
 static void unlock_commands(er_gateway_t *gw)
 {
 	atomic_flag_clear_explicit(&gw->child_command_lock, memory_order_release);
+}
+
+static const hq_can_gateway_field_t s_game_params[] = {
+	{ .name = "active", .type = HQ_CAN_GATEWAY_VALUE_BOOL, .size = 1u,
+	  .subindex = 1u, .required = true },
+};
+static const hq_can_gateway_command_t s_game_command = {
+	.wire_name = "game", .index = ER_GATEWAY_GAME_ACTIVE_INDEX,
+	.params = s_game_params, .param_count = 1u,
+};
+
+static bool game_node(const er_gateway_node_t *node)
+{
+	return node->ident_state == ER_GATEWAY_IDENT_READY;
+}
+
+static bool game_queue_has_space(const er_gateway_node_t *node)
+{
+	unsigned int head = atomic_load_explicit(&node->child_command_head,
+						 memory_order_relaxed);
+	unsigned int tail = atomic_load_explicit(&node->child_command_tail,
+						 memory_order_acquire);
+
+	return head - tail < CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE;
+}
+
+static char *game_payload(bool active)
+{
+	char *payload = malloc(ER_GATEWAY_GAME_PAYLOAD_SIZE);
+	int written;
+
+	if (payload == NULL) {
+		return NULL;
+	}
+	written = snprintf(payload, ER_GATEWAY_GAME_PAYLOAD_SIZE,
+			   "{\"active\":%s}", active ? "true" : "false");
+	if (written < 0 || (size_t)written >= ER_GATEWAY_GAME_PAYLOAD_SIZE) {
+		free(payload);
+		return NULL;
+	}
+	return payload;
+}
+
+static void enqueue_game_payload(er_gateway_node_t *node, char *payload)
+{
+	unsigned int head = atomic_load_explicit(&node->child_command_head,
+						 memory_order_relaxed);
+	er_gateway_command_slot_t *slot =
+		&node->child_commands[head % CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
+
+	memset(slot, 0, sizeof(*slot));
+	slot->command = &s_game_command;
+	slot->payload_json = payload;
+	atomic_store_explicit(&node->child_command_head, head + 1u,
+			      memory_order_release);
+}
+
+static bool sync_game_command(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	bool blocked;
+
+	lock_commands(gw);
+	if (gw->game_active_valid && node->game_command_pending && game_node(node) &&
+	    game_queue_has_space(node)) {
+		char *payload = game_payload(gw->game_active);
+
+		if (payload != NULL) {
+			enqueue_game_payload(node, payload);
+			node->game_command_pending = false;
+		}
+	}
+	blocked = gw->game_active_valid && node->game_command_pending &&
+		  game_node(node);
+	unlock_commands(gw);
+	return blocked;
+}
+
+static hq_entity_status_t on_device_command(
+	hq_entity_t *dev, const hq_entity_desc_t *entity,
+	const hq_entity_command_desc_t *command, const hq_entity_value_t *params,
+	size_t count, hq_entity_command_result_t *result, void *user)
+{
+	er_gateway_t *gw = user;
+	char *payloads[ER_NODE_ID_MAX + 1u] = { NULL };
+	bool active;
+	unsigned int id;
+
+	(void)result;
+	if (gw == NULL || entity != NULL || command == NULL ||
+	    command->wire_name == NULL || strcmp(command->wire_name, "game") != 0 ||
+	    count != 1u || params == NULL || params[0].id == NULL ||
+	    strcmp(params[0].id, "active") != 0 ||
+	    params[0].type != HQ_ENTITY_VALUE_BOOL) {
+		return HQ_ENTITY_ERR_INVALID_PARAM;
+	}
+	active = params[0].as.boolean;
+	if (!try_lock_commands(gw)) {
+		return HQ_ENTITY_ERR_REJECTED;
+	}
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		er_gateway_node_t *node = &gw->nodes[id];
+
+		if (game_node(node) && !game_queue_has_space(node)) {
+			goto fail;
+		}
+	}
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		if (game_node(&gw->nodes[id])) {
+			payloads[id] = game_payload(active);
+			if (payloads[id] == NULL) {
+				goto fail;
+			}
+		}
+	}
+	gw->game_active = active;
+	gw->game_active_valid = true;
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		er_gateway_node_t *node = &gw->nodes[id];
+
+		node->game_command_pending = payloads[id] == NULL;
+		if (payloads[id] != NULL) {
+			enqueue_game_payload(node, payloads[id]);
+			payloads[id] = NULL;
+		}
+	}
+	unlock_commands(gw);
+	return hq_entity_set_game_active(dev, active);
+
+fail:
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		free(payloads[id]);
+	}
+	unlock_commands(gw);
+	return HQ_ENTITY_ERR_REJECTED;
+}
+
+hq_entity_status_t er_gateway_command_attach_entity(er_gateway_t *gw)
+{
+	if (gw == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	if (gw->config.entity_device == NULL) {
+		return HQ_ENTITY_OK;
+	}
+	return hq_entity_register_handler(gw->config.entity_device, NULL,
+					  on_device_command, gw);
+}
+
+void er_gateway_command_detach_entity(er_gateway_t *gw)
+{
+	if (gw != NULL && gw->config.entity_device != NULL) {
+		(void)hq_entity_register_handler(gw->config.entity_device, NULL, NULL, NULL);
+	}
 }
 
 static hq_integration_command_result_t
@@ -79,8 +234,10 @@ static void finish_command(er_gateway_node_t *node,
 			outcome = HQ_INTEGRATION_COMMAND_ACCEPTED;
 		}
 	}
-	(void)hq_integration_publish_deferred_result(slot->defer_token, outcome,
-						     response);
+	if (slot->defer_token != NULL) {
+		(void)hq_integration_publish_deferred_result(slot->defer_token, outcome,
+							     response);
+	}
 	cJSON_Delete(slot->json);
 	free(slot->payload_json);
 	tail = atomic_load_explicit(&node->child_command_tail,
@@ -547,8 +704,9 @@ static void start_next_write(er_gateway_t *gw, er_gateway_node_t *node,
 				finish_text(node, slot, "invalid_param");
 				return;
 			}
-			abort_code = start_download(gw, node, slot, slot->command->index,
-						    field->subindex, false);
+			abort_code = start_download(
+				gw, node, slot, slot->command->index, field->subindex,
+				slot->command->index == ER_GATEWAY_GAME_ACTIVE_INDEX);
 			break;
 		}
 		if (abort_code == CO_SDO_AB_NONE && !slot->transfer_active &&
@@ -573,6 +731,7 @@ void er_gateway_command_init_node(er_gateway_node_t *node)
 	atomic_init(&node->child_command_tail, 0u);
 	memset(node->child_commands, 0, sizeof(node->child_commands));
 	node->child_command_active = false;
+	node->game_command_pending = false;
 }
 
 void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
@@ -614,6 +773,7 @@ void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	atomic_store_explicit(&node->child_command_head, 0u, memory_order_relaxed);
 	atomic_store_explicit(&node->child_command_tail, 0u, memory_order_relaxed);
 	node->child_command_active = false;
+	node->game_command_pending = gw->game_active_valid;
 	unlock_commands(gw);
 }
 
@@ -624,17 +784,20 @@ bool er_gateway_command_step(er_gateway_t *gw, er_gateway_node_t *node,
 	unsigned int tail;
 	bool started = false;
 
+	if (sync_game_command(gw, node)) {
+		return true;
+	}
 	if (!command_pending(node)) {
 		return false;
-	}
-	if (!node->child_initial_sdo_done || node->child_initial_sdo_active ||
-	    node->child_event_subindex != 0u ||
-	    node->ident_state != ER_GATEWAY_IDENT_READY) {
-		return true;
 	}
 	tail = atomic_load_explicit(&node->child_command_tail,
 				    memory_order_relaxed);
 	slot = &node->child_commands[tail % CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
+	if ((!node->child_initial_sdo_done && slot->command != &s_game_command) ||
+	    node->child_initial_sdo_active || node->child_event_subindex != 0u ||
+	    node->ident_state != ER_GATEWAY_IDENT_READY) {
+		return true;
+	}
 	if (!node->child_command_active) {
 		node->child_command_active = true;
 		slot->json = cJSON_ParseWithOpts(slot->payload_json, NULL, true);

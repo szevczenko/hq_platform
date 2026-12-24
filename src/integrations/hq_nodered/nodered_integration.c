@@ -427,8 +427,9 @@ typedef struct nodered_integration_state {
 	char heartbeat_topic[NODERED_TOPIC_MAX_LEN];
 	/** Was the persistent heartbeat subscription registered? */
 	bool heartbeat_subscribed;
-	hq_integration_heartbeat_fn_t heartbeat_handler;
-	void *heartbeat_user_data;
+	hq_integration_heartbeat_fn_t
+		heartbeat_handlers[HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX];
+	void *heartbeat_user_data[HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX];
 	/**
 	 * The state document of the last publish_state(), published again on
 	 * every connect so a consumer that missed it rebuilds its view.
@@ -3328,9 +3329,14 @@ nodered_integration_on_heartbeat_message(const char *topic,
 	}
 
 	nodered_integration_note_controller_heartbeat(ts_ms);
-	if (s_integration.heartbeat_handler != NULL) {
-		s_integration.heartbeat_handler(
-			ts_ms, seq, s_integration.heartbeat_user_data);
+	for (size_t index = 0u;
+	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
+		hq_integration_heartbeat_fn_t handler =
+			s_integration.heartbeat_handlers[index];
+
+		if (handler != NULL) {
+			handler(ts_ms, seq, s_integration.heartbeat_user_data[index]);
+		}
 	}
 }
 
@@ -3954,25 +3960,66 @@ hq_integration_result_t
 hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 				       void *user_data)
 {
+	size_t slot = HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX;
+
 	if (!s_integration.initialized) {
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
 	(void)flush_pending_announcements();
 	if (handler == NULL) {
-		s_integration.heartbeat_handler = NULL;
-		s_integration.heartbeat_user_data = NULL;
+		memset(s_integration.heartbeat_handlers, 0,
+		       sizeof(s_integration.heartbeat_handlers));
+		memset(s_integration.heartbeat_user_data, 0,
+		       sizeof(s_integration.heartbeat_user_data));
 		set_last_error(0);
 		return HQ_INTEGRATION_OK;
 	}
-
-	s_integration.heartbeat_handler = handler;
-	s_integration.heartbeat_user_data = user_data;
+	for (size_t index = 0u;
+	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
+		if (s_integration.heartbeat_handlers[index] == handler &&
+		    s_integration.heartbeat_user_data[index] == user_data) {
+			slot = index;
+			break;
+		}
+		if (slot == HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX &&
+		    s_integration.heartbeat_handlers[index] == NULL) {
+			slot = index;
+		}
+	}
+	if (slot == HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX) {
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
 	if (s_integration.room_id[0] != '\0' &&
 	    !ensure_heartbeat_subscription()) {
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
 
+	s_integration.heartbeat_handlers[slot] = handler;
+	s_integration.heartbeat_user_data[slot] = user_data;
+	set_last_error(0);
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+					void *user_data)
+{
+	if (!s_integration.initialized) {
+		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
+	}
+	if (handler == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	for (size_t index = 0u;
+	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
+		if (s_integration.heartbeat_handlers[index] == handler &&
+		    s_integration.heartbeat_user_data[index] == user_data) {
+			s_integration.heartbeat_handlers[index] = NULL;
+			s_integration.heartbeat_user_data[index] = NULL;
+			break;
+		}
+	}
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }

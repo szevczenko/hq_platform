@@ -217,10 +217,50 @@ hq_integration_result_t
 hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 				       void *user_data)
 {
-	hq_integration_stub.heartbeat_handler = handler;
-	hq_integration_stub.heartbeat_user = handler != NULL ? user_data : NULL;
-	if (handler != NULL) {
-		hq_integration_stub.heartbeat_registrations++;
+	size_t slot = HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX;
+
+	if (handler == NULL) {
+		memset(hq_integration_stub.heartbeat_handlers, 0,
+		       sizeof(hq_integration_stub.heartbeat_handlers));
+		memset(hq_integration_stub.heartbeat_users, 0,
+		       sizeof(hq_integration_stub.heartbeat_users));
+		return HQ_INTEGRATION_OK;
+	}
+	for (size_t index = 0u;
+	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
+		if (hq_integration_stub.heartbeat_handlers[index] == handler &&
+		    hq_integration_stub.heartbeat_users[index] == user_data) {
+			return HQ_INTEGRATION_OK;
+		}
+		if (slot == HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX &&
+		    hq_integration_stub.heartbeat_handlers[index] == NULL) {
+			slot = index;
+		}
+	}
+	if (slot == HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX) {
+		return HQ_INTEGRATION_ERR_NO_RESOURCE;
+	}
+	hq_integration_stub.heartbeat_handlers[slot] = handler;
+	hq_integration_stub.heartbeat_users[slot] = user_data;
+	hq_integration_stub.heartbeat_registrations++;
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t
+hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+					void *user_data)
+{
+	if (handler == NULL) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	for (size_t index = 0u;
+	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
+		if (hq_integration_stub.heartbeat_handlers[index] == handler &&
+		    hq_integration_stub.heartbeat_users[index] == user_data) {
+			hq_integration_stub.heartbeat_handlers[index] = NULL;
+			hq_integration_stub.heartbeat_users[index] = NULL;
+			break;
+		}
 	}
 	return HQ_INTEGRATION_OK;
 }
@@ -383,8 +423,13 @@ integration_stub_deliver_child_command(const char *device_id, const char *name,
 
 void integration_stub_deliver_heartbeat(uint32_t seq)
 {
-	if (hq_integration_stub.heartbeat_handler != NULL) {
-		hq_integration_stub.heartbeat_handler(1000000u, seq,
-						      hq_integration_stub.heartbeat_user);
+	for (size_t index = 0u;
+	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
+		hq_integration_heartbeat_fn_t handler =
+			hq_integration_stub.heartbeat_handlers[index];
+
+		if (handler != NULL) {
+			handler(1000000u, seq, hq_integration_stub.heartbeat_users[index]);
+		}
 	}
 }

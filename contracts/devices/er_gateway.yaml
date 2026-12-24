@@ -32,6 +32,12 @@ entities:
     name: Output 2
     type: output
 
-commands: []
+commands:
+  - id: game
+    description: Set whether the escape-room game is active on the gateway and all CAN nodes.
+    params:
+      - id: active
+        type: bool
+        required: true
 
 parameters: []

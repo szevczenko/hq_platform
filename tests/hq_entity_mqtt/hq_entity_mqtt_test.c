@@ -191,7 +191,7 @@ static void test_start_and_state_publication_on_change(void)
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.command_registrations);
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.heartbeat_registrations);
 	TEST_ASSERT_NOT_NULL(hq_integration_stub.command_handler);
-	TEST_ASSERT_NOT_NULL(hq_integration_stub.heartbeat_handler);
+	TEST_ASSERT_NOT_NULL(hq_integration_stub.heartbeat_handlers[0]);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_ALREADY_INITIALIZED,
 			      hq_entity_mqtt_start(&dev));
 
@@ -453,7 +453,7 @@ static void test_stop_unregisters_callbacks(void)
 {
 	hq_entity_mqtt_stop(&dev);
 	TEST_ASSERT_NULL(hq_integration_stub.command_handler);
-	TEST_ASSERT_NULL(hq_integration_stub.heartbeat_handler);
+	TEST_ASSERT_NULL(hq_integration_stub.heartbeat_handlers[0]);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
 			      hq_entity_mqtt_step(&dev, 0u));
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_start(&dev));

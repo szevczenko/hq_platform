@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#define HQ_CONTRACT_ENTITY_TABLE
+#include "hq_contract_er_gateway.h"
+
 #include "er_gateway.h"
 #include "hal_posix_can.h"
 #include "hq_can_gateway_table.h"
@@ -13,10 +16,13 @@
 
 #define BUS "loop:er_gateway_child"
 #define NODE_ID 1u
+#define NODE2_ID 2u
 #define PRODUCT_CODE 0x12345678u
 #define REVISION 0x00000102u
 #define SERIAL 0x1234abcdu
+#define SERIAL2 0x89abcdefu
 #define CHILD_ID "node-1234abcd"
+#define CHILD2_ID "node-89abcdef"
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 
 static const hq_can_gateway_tpdo_field_t s_state_fields[] = {
@@ -117,12 +123,19 @@ static const hq_can_gateway_device_t s_devices[] = {
 static hq_can_t s_node_can;
 static hq_can_t s_gateway_can;
 static hq_can_consumer_t s_fake_consumer;
+static hq_can_consumer_t s_fake2_consumer;
 static er_gateway_t s_gateway;
+static hq_entity_t s_entity;
+static hq_entity_value_t
+	s_entity_storage[HQ_CONTRACT_ER_GATEWAY_STATE_COUNT +
+			 HQ_CONTRACT_ER_GATEWAY_PARAMETER_COUNT];
 static uint32_t s_identity[5];
+static uint32_t s_identity2[5];
 static atomic_uint s_now_ms;
 static atomic_uint s_nmt_starts;
 static atomic_bool s_early_tpdos;
 static atomic_bool s_block_event_sdo;
+static atomic_bool s_block_initial_sdo;
 static atomic_bool s_initial_uid_empty;
 static atomic_uint s_initial_on;
 static atomic_uint s_initial_level;
@@ -138,6 +151,7 @@ typedef struct {
 	uint16_t index;
 	uint8_t subindex;
 	uint8_t size;
+	uint8_t node_id;
 	uint8_t data[4];
 } command_write_t;
 static command_write_t s_command_writes[COMMAND_WRITES_MAX];
@@ -151,12 +165,13 @@ static uint32_t fake_now(void *context)
 	return atomic_load(&s_now_ms);
 }
 
-static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data)
+static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data,
+			     const uint32_t *identity)
 {
 	size_t offset;
 
 	if (index == 0x2100u && subindex >= 1u && subindex <= 2u) {
-		if (s_identity[2] == PRODUCT_CODE) {
+		if (identity[2] == PRODUCT_CODE) {
 			if (subindex == 1u) {
 				data[0] = (uint8_t)atomic_load(&s_initial_on);
 				return 1u;
@@ -168,7 +183,7 @@ static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data)
 			}
 			return 4u;
 		}
-		if (s_identity[2] == hq_can_gateway_table[1].product_code) {
+		if (identity[2] == hq_can_gateway_table[1].product_code) {
 			if (subindex == 1u) {
 				data[0] = 1u;
 				return 1u;
@@ -198,34 +213,40 @@ static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data)
 static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			       void *user)
 {
-	(void)user;
+	unsigned int node_id = (unsigned int)(uintptr_t)user;
+	const uint32_t *identity;
+
+	if (node_id != NODE_ID && node_id != NODE2_ID) {
+		return;
+	}
+	identity = node_id == NODE_ID ? s_identity : s_identity2;
 	if (frame->id == ER_ID_NMT && frame->len == 2u &&
 	    frame->data[0] == ER_NMT_CMD_START &&
-	    (frame->data[1] == 0u || frame->data[1] == NODE_ID)) {
+	    (frame->data[1] == 0u || frame->data[1] == node_id)) {
 		atomic_fetch_add(&s_nmt_starts, 1u);
 		if (atomic_load(&s_early_tpdos)) {
 			static const uint8_t state[] = { 1u, 0x2cu, 0x01u, 0u, 0u };
 			static const uint8_t event[] = { 4u, 1u, 'O', 'L', 'D', '1', '2', '3' };
 			hal_can_frame_t early = { 0 };
 
-			early.id = 0x180u + NODE_ID;
+			early.id = 0x180u + node_id;
 			early.len = sizeof(state);
 			memcpy(early.data, state, sizeof(state));
 			(void)hq_can_send(can, &early, 0u);
-			early.id = 0x280u + NODE_ID;
+			early.id = 0x280u + node_id;
 			early.len = sizeof(event);
 			memcpy(early.data, event, sizeof(event));
 			(void)hq_can_send(can, &early, 0u);
 		}
-	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+	} else if (frame->id == 0x600u + node_id && frame->len == 8u &&
 		   frame->data[0] == 0x40u && frame->data[1] == 0x18u &&
 		   frame->data[2] == 0x10u && frame->data[3] >= 1u &&
 		   frame->data[3] <= 4u) {
 		uint8_t subindex = frame->data[3];
-		uint32_t value = s_identity[subindex];
+		uint32_t value = identity[subindex];
 		hal_can_frame_t response = { 0 };
 
-		response.id = 0x580u + NODE_ID;
+		response.id = 0x580u + node_id;
 		response.len = 8u;
 		response.data[0] = 0x43u;
 		response.data[1] = 0x18u;
@@ -236,7 +257,7 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		response.data[6] = (uint8_t)(value >> 16);
 		response.data[7] = (uint8_t)(value >> 24);
 		(void)hq_can_send(can, &response, 0u);
-	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+	} else if (frame->id == 0x600u + node_id && frame->len == 8u &&
 		   frame->data[0] == 0x40u) {
 		uint16_t index = (uint16_t)frame->data[1] |
 				 ((uint16_t)frame->data[2] << 8);
@@ -244,11 +265,12 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		uint8_t data[7] = { 0 };
 		size_t size;
 
-		if (atomic_load(&s_block_event_sdo) && index >= 0x2400u &&
-		    index < 0x2500u) {
+		if ((atomic_load(&s_block_initial_sdo) && index == 0x2100u) ||
+		    (atomic_load(&s_block_event_sdo) && index >= 0x2400u &&
+		     index < 0x2500u)) {
 			return;
 		}
-		size = fake_sdo_value(index, subindex, data);
+		size = fake_sdo_value(index, subindex, data, identity);
 		if (size > 0u) {
 			hal_can_frame_t response = { 0 };
 
@@ -260,7 +282,7 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			} else {
 				atomic_fetch_add(&s_event_sdo_reads[subindex], 1u);
 			}
-			response.id = 0x580u + NODE_ID;
+			response.id = 0x580u + node_id;
 			response.len = 8u;
 			response.data[1] = frame->data[1];
 			response.data[2] = frame->data[2];
@@ -274,12 +296,12 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			}
 			(void)hq_can_send(can, &response, 0u);
 		}
-	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+	} else if (frame->id == 0x600u + node_id && frame->len == 8u &&
 		   (frame->data[0] & 0xe0u) == 0x20u) {
 		uint16_t index = (uint16_t)frame->data[1] |
 				 ((uint16_t)frame->data[2] << 8);
 
-		if (index >= 0x2200u && index < 0x2400u) {
+		if (index == 0x2001u || (index >= 0x2200u && index < 0x2400u)) {
 			unsigned int position = atomic_load(&s_command_write_count);
 			command_write_t recorded;
 			hal_can_frame_t response = { 0 };
@@ -288,6 +310,7 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			memset(&recorded, 0, sizeof(recorded));
 			recorded.index = index;
 			recorded.subindex = frame->data[3];
+			recorded.node_id = (uint8_t)node_id;
 			if ((frame->data[0] & 0x02u) != 0u) {
 				recorded.size = (uint8_t)(4u - ((frame->data[0] >> 2) & 3u));
 				memcpy(recorded.data, &frame->data[4], recorded.size);
@@ -299,7 +322,7 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			if (atomic_load(&s_block_command_sdo)) {
 				return;
 			}
-			response.id = 0x580u + NODE_ID;
+			response.id = 0x580u + node_id;
 			response.len = 8u;
 			response.data[1] = frame->data[1];
 			response.data[2] = frame->data[2];
@@ -315,16 +338,16 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			}
 			(void)hq_can_send(can, &response, 0u);
 		}
-	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+	} else if (frame->id == 0x600u + node_id && frame->len == 8u &&
 		   (frame->data[0] & 0xe0u) == 0x60u && s_fake_sdo_size > 4u) {
 		uint8_t data[7] = { 0 };
 		size_t size = fake_sdo_value(s_fake_sdo_index, s_fake_sdo_subindex,
-					     data);
+					     data, identity);
 
 		if (size == s_fake_sdo_size) {
 			hal_can_frame_t response = { 0 };
 
-			response.id = 0x580u + NODE_ID;
+			response.id = 0x580u + node_id;
 			response.len = 8u;
 			response.data[0] = (frame->data[0] & 0x10u) | 0x01u |
 					   (uint8_t)((7u - size) << 1);
@@ -352,10 +375,18 @@ void setUp(void)
 	size_t index;
 
 	integration_stub_reset();
+	memset(&s_entity, 0, sizeof(s_entity));
+	memset(s_entity_storage, 0, sizeof(s_entity_storage));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_ENTITY_OK,
+		hq_entity_init(&s_entity, &hq_contract_er_gateway_entity_table,
+			       s_entity_storage,
+			       sizeof(s_entity_storage) / sizeof(s_entity_storage[0])));
 	atomic_init(&s_now_ms, 1000u);
 	atomic_init(&s_nmt_starts, 0u);
 	atomic_init(&s_early_tpdos, false);
 	atomic_init(&s_block_event_sdo, false);
+	atomic_init(&s_block_initial_sdo, false);
 	atomic_init(&s_initial_uid_empty, false);
 	atomic_init(&s_initial_on, 0u);
 	atomic_init(&s_initial_level, 0u);
@@ -380,11 +411,21 @@ void setUp(void)
 	s_identity[2] = PRODUCT_CODE;
 	s_identity[3] = REVISION;
 	s_identity[4] = SERIAL;
+	memset(s_identity2, 0, sizeof(s_identity2));
+	s_identity2[1] = 0x22222222u;
+	s_identity2[2] = PRODUCT_CODE;
+	s_identity2[3] = REVISION;
+	s_identity2[4] = SERIAL2;
 	start_can(&s_node_can, 0);
 	start_can(&s_gateway_can, 1);
-	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
-			      hq_can_subscribe(&s_node_can, &filter, fake_node_on_frame,
-					       NULL, &s_fake_consumer));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_CAN_OK,
+		hq_can_subscribe(&s_node_can, &filter, fake_node_on_frame,
+				 (void *)(uintptr_t)NODE_ID, &s_fake_consumer));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_CAN_OK,
+		hq_can_subscribe(&s_node_can, &filter, fake_node_on_frame,
+				 (void *)(uintptr_t)NODE2_ID, &s_fake2_consumer));
 	config.can = &s_gateway_can;
 	config.site_id = "s";
 	config.room_id = "r";
@@ -392,8 +433,10 @@ void setUp(void)
 	config.node_device_prefix = "node";
 	config.devices = s_devices;
 	config.device_count = ARRAY_SIZE(s_devices);
+	config.entity_device = &s_entity;
 	config.fw_version = "1.2.3";
 	config.heartbeat_period_ms = 1000u;
+	config.gm_timeout_ms = 40u;
 	config.sdo_timeout_ms = 20u;
 	config.node_timeout_ms = 1000u;
 	config.now_ms = fake_now;
@@ -404,8 +447,10 @@ void tearDown(void)
 {
 	er_gateway_deinit(&s_gateway);
 	(void)hq_can_unsubscribe(&s_node_can, s_fake_consumer);
+	(void)hq_can_unsubscribe(&s_node_can, s_fake2_consumer);
 	(void)hq_can_deinit(&s_node_can);
 	(void)hq_can_deinit(&s_gateway_can);
+	memset(&s_entity, 0, sizeof(s_entity));
 }
 
 static void send_frame(uint32_t id, const uint8_t *data, uint8_t length)
@@ -418,9 +463,14 @@ static void send_frame(uint32_t id, const uint8_t *data, uint8_t length)
 	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_send(&s_node_can, &frame, 20u));
 }
 
+static void send_node_heartbeat(unsigned int node_id, uint8_t state)
+{
+	send_frame(0x700u + node_id, &state, 1u);
+}
+
 static void send_heartbeat(uint8_t state)
 {
-	send_frame(0x700u + NODE_ID, &state, 1u);
+	send_node_heartbeat(NODE_ID, state);
 }
 
 static void send_state(void)
@@ -482,6 +532,11 @@ static bool child_present(void)
 	return integration_stub_find_child(CHILD_ID) != NULL;
 }
 
+static bool child2_present(void)
+{
+	return integration_stub_find_child(CHILD2_ID) != NULL;
+}
+
 static bool child_online(void)
 {
 	hq_integration_stub_child_t *child = integration_stub_find_child(CHILD_ID);
@@ -509,6 +564,31 @@ static bool two_states(void)
 static bool child_ready(void)
 {
 	return atomic_load(&s_gateway.nodes[NODE_ID].child_ready);
+}
+
+static bool child2_ready(void)
+{
+	return atomic_load(&s_gateway.nodes[NODE2_ID].child_ready);
+}
+
+static bool one_command_write(void)
+{
+	return atomic_load(&s_command_write_count) >= 1u;
+}
+
+static bool two_command_writes(void)
+{
+	return atomic_load(&s_command_write_count) >= 2u;
+}
+
+static bool three_command_writes(void)
+{
+	return atomic_load(&s_command_write_count) >= 3u;
+}
+
+static bool four_command_writes(void)
+{
+	return atomic_load(&s_command_write_count) >= 4u;
 }
 
 static bool one_event(void)
@@ -555,6 +635,16 @@ static void identify_command_node(void)
 	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
 	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
+}
+
+static void identify_second_unsupported_node(void)
+{
+	s_identity2[2] = 0xdeadbeefu;
+	send_node_heartbeat(NODE2_ID, ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(child2_present, 500u));
+	send_node_heartbeat(NODE2_ID, ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child2_ready, 1000u));
+	TEST_ASSERT_TRUE(integration_stub_find_child(CHILD2_ID)->unsupported);
 }
 
 static void test_identification_discovery_heartbeat_state_and_timeout(void)
@@ -792,6 +882,122 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	TEST_ASSERT_FALSE(hq_integration_stub.child_event_has_data[1]);
 }
 
+static void test_controller_heartbeat_controls_can_forwarding(void)
+{
+	uint32_t last;
+
+	s_gateway.config.gm_timeout_ms = 40u;
+	s_gateway.config.heartbeat_period_ms = 5u;
+	pump(5u);
+	TEST_ASSERT_FALSE(s_gateway.heartbeat_sent);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.heartbeat_registrations);
+
+	integration_stub_deliver_heartbeat(1u);
+	pump(5u);
+	TEST_ASSERT_TRUE(s_gateway.heartbeat_sent);
+	last = s_gateway.last_heartbeat_ms;
+
+	atomic_fetch_add(&s_now_ms, 40u);
+	pump(10u);
+	TEST_ASSERT_EQUAL_UINT32(last, s_gateway.last_heartbeat_ms);
+
+	integration_stub_deliver_heartbeat(2u);
+	pump(5u);
+	TEST_ASSERT_NOT_EQUAL_UINT32(last, s_gateway.last_heartbeat_ms);
+}
+
+static void test_game_command_updates_entity_and_every_node(void)
+{
+	hq_entity_command_result_t result;
+	hq_entity_value_t active = {
+		.id = "active", .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = true,
+	};
+	bool seen[3] = { false, false, false };
+	unsigned int index;
+
+	identify_command_node();
+	identify_second_unsupported_node();
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_entity, "game", &active, 1u, &result));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_entity));
+	TEST_ASSERT_TRUE(wait_for(two_command_writes, 1000u));
+	TEST_ASSERT_EQUAL_UINT(2u, atomic_load(&s_command_write_count));
+	for (index = 0u; index < 2u; index++) {
+		TEST_ASSERT_EQUAL_UINT(0x2001u, s_command_writes[index].index);
+		TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[index].subindex);
+		TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[index].size);
+		TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[index].data[0]);
+		TEST_ASSERT_GREATER_OR_EQUAL_UINT(NODE_ID, s_command_writes[index].node_id);
+		TEST_ASSERT_LESS_OR_EQUAL_UINT(NODE2_ID, s_command_writes[index].node_id);
+		seen[s_command_writes[index].node_id] = true;
+	}
+	TEST_ASSERT_TRUE(seen[NODE_ID]);
+	TEST_ASSERT_TRUE(seen[NODE2_ID]);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+
+	active.as.boolean = false;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_entity, "game", &active, 1u, &result));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_entity));
+	TEST_ASSERT_TRUE(wait_for(four_command_writes, 1000u));
+	TEST_ASSERT_EQUAL_UINT(4u, atomic_load(&s_command_write_count));
+	memset(seen, 0, sizeof(seen));
+	for (index = 2u; index < 4u; index++) {
+		TEST_ASSERT_EQUAL_UINT(0x2001u, s_command_writes[index].index);
+		TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[index].subindex);
+		TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[index].size);
+		TEST_ASSERT_EQUAL_UINT(0u, s_command_writes[index].data[0]);
+		TEST_ASSERT_GREATER_OR_EQUAL_UINT(NODE_ID, s_command_writes[index].node_id);
+		TEST_ASSERT_LESS_OR_EQUAL_UINT(NODE2_ID, s_command_writes[index].node_id);
+		seen[s_command_writes[index].node_id] = true;
+	}
+	TEST_ASSERT_TRUE(seen[NODE_ID]);
+	TEST_ASSERT_TRUE(seen[NODE2_ID]);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+}
+
+static void test_game_command_replays_to_late_and_reconnected_nodes(void)
+{
+	hq_entity_command_result_t result;
+	hq_entity_value_t active = {
+		.id = "active", .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = true,
+	};
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_entity, "game", &active, 1u, &result));
+	TEST_ASSERT_EQUAL_UINT(0u, atomic_load(&s_command_write_count));
+	identify_command_node();
+	TEST_ASSERT_TRUE(wait_for(one_command_write, 1000u));
+	identify_second_unsupported_node();
+	TEST_ASSERT_TRUE(wait_for(two_command_writes, 1000u));
+
+	send_node_heartbeat(NODE2_ID, ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(three_command_writes, 1000u));
+	TEST_ASSERT_EQUAL_UINT(3u, atomic_load(&s_command_write_count));
+	TEST_ASSERT_EQUAL_UINT(NODE2_ID, s_command_writes[2].node_id);
+	TEST_ASSERT_EQUAL_UINT(0x2001u, s_command_writes[2].index);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].subindex);
+	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].data[0]);
+}
+
+static void test_queued_child_command_does_not_block_initial_sdo(void)
+{
+	set_sdo_event_record(4u, 1u, "OLD123");
+	atomic_store(&s_block_initial_sdo, true);
+	send_heartbeat(ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.set",
+						       "{\"on\":true,\"level\":300}"));
+	pump(10u);
+	atomic_store(&s_block_initial_sdo, false);
+	TEST_ASSERT_TRUE(wait_for(one_result, 2000u));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_TRUE(s_gateway.nodes[NODE_ID].child_initial_sdo_done);
+}
+
 static void assert_abort_result(uint32_t abort_code)
 {
 	char expected[64];
@@ -926,6 +1132,10 @@ int main(void)
 	RUN_TEST(test_state_frame_is_accepted_before_event_watermark);
 	RUN_TEST(test_generated_empty_uid_accepts_short_sdo_read);
 	RUN_TEST(test_generated_state_entity_reads_event_record_over_sdo);
+	RUN_TEST(test_controller_heartbeat_controls_can_forwarding);
+	RUN_TEST(test_game_command_updates_entity_and_every_node);
+	RUN_TEST(test_game_command_replays_to_late_and_reconnected_nodes);
+	RUN_TEST(test_queued_child_command_does_not_block_initial_sdo);
 	RUN_TEST(test_child_command_writes_params_then_trigger);
 	RUN_TEST(test_configure_writes_parameter_object);
 	RUN_TEST(test_child_command_returns_sdo_abort);

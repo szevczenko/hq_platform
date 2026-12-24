@@ -32,8 +32,8 @@
  *                                 commands from the integration.
  *   - hq_integration_publish_deferred_result(): answer a DEFERRED command
  *                                 later from the application stepping context.
- *   - hq_integration_on_controller_heartbeat(): register the callback that
- *                                 receives the game-controller heartbeat.
+ *   - hq_integration_on_controller_heartbeat(): register listeners that
+ *                                 receive the game-controller heartbeat.
  *   - hq_integration_status():    query connection/readiness and counters.
  *   - hq_integration_deinit():    stop the integration and release its
  *                                 resources (symmetry for init; test and
@@ -777,26 +777,35 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 typedef void (*hq_integration_heartbeat_fn_t)(uint64_t ts_ms, uint32_t seq,
 					      void *user_data);
 
+#define HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX 4u
+
 /**
- * @brief Register (or remove) the game-controller heartbeat handler.
+ * @brief Register a game-controller heartbeat listener.
  *
- * Only one handler exists at a time; a second call replaces the previous one.
- * Passing a NULL @p handler removes it. The Node-RED integration subscribes
- * to `hq/v1/<site_id>/<room_id>/gm/heartbeat` and delivers every heartbeat;
- * integrations without the topic contract return
+ * Up to #HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX handler/user-data pairs can be
+ * registered independently. Registering the same pair again is idempotent.
+ * Passing a NULL @p handler removes all listeners. The Node-RED integration
+ * subscribes to `hq/v1/<site_id>/<room_id>/gm/heartbeat` and delivers every
+ * heartbeat; integrations without the topic contract return
  * #HQ_INTEGRATION_ERR_UNSUPPORTED.
  *
- * @param[in] handler   Heartbeat handler, or NULL to unregister.
+ * @param[in] handler   Heartbeat handler, or NULL to remove all listeners.
  * @param[in] user_data Opaque pointer passed back to @p handler.
  *
  * @return #HQ_INTEGRATION_OK on success,
  *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_NO_RESOURCE when the listener table is full,
  *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the selected integration does
  *         not consume the controller heartbeat.
  */
 hq_integration_result_t
 hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 				       void *user_data);
+
+/** Remove only the listener with the given handler/user-data pair. */
+hq_integration_result_t
+hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+					void *user_data);
 
 /**
  * @brief Add a child device behind the gateway.

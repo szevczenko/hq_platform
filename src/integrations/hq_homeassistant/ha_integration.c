@@ -1745,3 +1745,12 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 	(void)user_data;
 	return HQ_INTEGRATION_ERR_UNSUPPORTED;
 }
+
+hq_integration_result_t
+hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+					void *user_data)
+{
+	(void)handler;
+	(void)user_data;
+	return HQ_INTEGRATION_ERR_UNSUPPORTED;
+}

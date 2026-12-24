@@ -767,6 +767,7 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	bool command_pending;
 	size_t index;
 
+	command_pending = er_gateway_command_step(gw, node, elapsed_us);
 	if (!node->child_added) {
 		return;
 	}
@@ -785,8 +786,11 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	if (device == NULL) {
 		return;
 	}
-	command_pending = er_gateway_command_step(gw, node, elapsed_us);
-	initial_pending = initial_state_sdo_step(gw, node, device, elapsed_us);
+	initial_pending = command_pending && node->child_command_active &&
+			  !node->child_initial_sdo_done;
+	if (!initial_pending) {
+		initial_pending = initial_state_sdo_step(gw, node, device, elapsed_us);
+	}
 	if (!initial_pending) {
 		atomic_store_explicit(&node->child_ready, true, memory_order_release);
 	}

@@ -97,6 +97,21 @@ static void on_node_heartbeat(hq_can_t *can, const hal_can_frame_t *frame,
 	}
 }
 
+#if ER_GATEWAY_WITH_CHILDREN
+static void on_controller_heartbeat(uint64_t ts_ms, uint32_t seq, void *user)
+{
+	er_gateway_t *gw = user;
+
+	(void)ts_ms;
+	(void)seq;
+	if (gw == NULL || !gw->initialized) {
+		return;
+	}
+	atomic_store(&gw->last_gm_ms, gw_now(gw));
+	atomic_store(&gw->gm_seen, true);
+}
+#endif
+
 bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 {
 	hal_can_filter_t filter;
@@ -219,6 +234,21 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 #endif
 	gw->boot_id = gw_now(gw);
 	gw->initialized = true;
+#if ER_GATEWAY_WITH_CHILDREN
+	if (gw->config.gm_timeout_ms != 0u) {
+		if (hq_integration_on_controller_heartbeat(on_controller_heartbeat, gw) !=
+		    HQ_INTEGRATION_OK) {
+			er_gateway_deinit(gw);
+			return false;
+		}
+		gw->controller_heartbeat_registered = true;
+	}
+	if (er_gateway_command_attach_entity(gw) != HQ_ENTITY_OK) {
+		er_gateway_deinit(gw);
+		return false;
+	}
+	gw->entity_handler_registered = gw->config.entity_device != NULL;
+#endif
 	return true;
 }
 
@@ -228,20 +258,28 @@ void er_gateway_deinit(er_gateway_t *gw)
 		return;
 	}
 #if ER_GATEWAY_WITH_CHILDREN
-	if (gw->config.use_child_devices) {
+	if (gw->controller_heartbeat_registered) {
+		(void)hq_integration_off_controller_heartbeat(on_controller_heartbeat, gw);
+		gw->controller_heartbeat_registered = false;
+	}
+	if (gw->entity_handler_registered) {
+		er_gateway_command_detach_entity(gw);
+		gw->entity_handler_registered = false;
+	}
+	{
 		unsigned int id;
 
-		if (gw->child_command_registered) {
+		if (gw->config.use_child_devices && gw->child_command_registered) {
 			(void)hq_integration_on_child_command(NULL, NULL);
 			gw->child_command_registered = false;
 		}
 		for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
 			er_gateway_child_reset(gw, &gw->nodes[id]);
 		}
-		if (gw->child_consumer_active) {
-			(void)hq_can_unsubscribe(gw->config.can, gw->child_consumer);
-			gw->child_consumer_active = false;
-		}
+	}
+	if (gw->config.use_child_devices && gw->child_consumer_active) {
+		(void)hq_can_unsubscribe(gw->config.can, gw->child_consumer);
+		gw->child_consumer_active = false;
 	}
 #endif
 	CO_CANmodule_disable(&gw->sdo_can_module);
@@ -613,6 +651,7 @@ void er_gateway_step(er_gateway_t *gw)
 			er_gateway_child_step(gw, &gw->nodes[id], now, elapsed_us);
 			continue;
 		}
+		(void)er_gateway_command_step(gw, &gw->nodes[id], elapsed_us);
 #endif
 		step_node(gw, id, now);
 	}
@@ -661,7 +700,9 @@ bool er_gateway_on_mqtt_message(er_gateway_t *gw, const char *topic,
 				const char *payload, size_t payload_len)
 {
 	char prefix[ER_GATEWAY_TOPIC_MAX];
+#if !ER_GATEWAY_WITH_CHILDREN
 	char gm[ER_GATEWAY_TOPIC_MAX];
+#endif
 	size_t prefix_len;
 	unsigned node_id;
 	er_command_t command;
@@ -673,12 +714,14 @@ bool er_gateway_on_mqtt_message(er_gateway_t *gw, const char *topic,
 		return false;
 	}
 
+#if !ER_GATEWAY_WITH_CHILDREN
 	er_gateway_gm_heartbeat_filter(gw, gm, sizeof(gm));
 	if (strcmp(topic, gm) == 0) {
 		atomic_store(&gw->last_gm_ms, gw_now(gw));
 		atomic_store(&gw->gm_seen, true);
 		return false;
 	}
+#endif
 
 	(void)snprintf(prefix, sizeof(prefix), "hq/v1/%s/%s/%s/puzzle/node",
 		       gw->config.site_id, gw->config.room_id,

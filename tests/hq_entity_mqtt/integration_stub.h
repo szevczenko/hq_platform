@@ -32,8 +32,9 @@ typedef struct {
 	hq_integration_child_command_fn_t child_command_handler;
 	void *child_command_user;
 	unsigned int child_command_registrations;
-	hq_integration_heartbeat_fn_t heartbeat_handler;
-	void *heartbeat_user;
+	hq_integration_heartbeat_fn_t
+		heartbeat_handlers[HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX];
+	void *heartbeat_users[HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX];
 	unsigned int command_registrations;
 	unsigned int heartbeat_registrations;
 	hq_integration_command_result_t last_callback_result;

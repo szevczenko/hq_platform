@@ -6,6 +6,7 @@ config HQ_CAN_GATEWAY
   depends on HQ_CAN
   depends on HQ_CANOPEN
   depends on HQ_PUZZLE
+  depends on HQ_ENTITY
   depends on HQ_INTEGRATION_API
   select HQ_CANOPEN_SDO_CLIENT
   help

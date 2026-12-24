@@ -18,6 +18,7 @@ CONFIG_HQ_CAN_GATEWAY=y
 # --- domain logic ----------------------------------------------------------
 CONFIG_HQ_LIVENESS=y
 CONFIG_HQ_PUZZLE=y
+CONFIG_HQ_ENTITY=y
 
 # --- network and MQTT ------------------------------------------------------
 CONFIG_HQ_WIFI=y

@@ -2300,6 +2300,37 @@ static void test_controller_heartbeat_is_subscribed_and_delivered(void)
 	TEST_ASSERT_EQUAL_INT(1, observer.calls);
 }
 
+static void test_controller_heartbeat_listeners_are_independent(void)
+{
+	hq_integration_config_t config = k_config;
+	heartbeat_observer_t first = { 0 };
+	heartbeat_observer_t second = { 0 };
+
+	config.room_id = NODERED_ROOM_ID;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_controller_heartbeat(observe_heartbeat,
+								     &first));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_controller_heartbeat(observe_heartbeat,
+								     &second));
+	deliver_heartbeat("{\"v\":1,\"ts\":1766000000000,\"seq\":42}");
+	TEST_ASSERT_EQUAL_INT(1, first.calls);
+	TEST_ASSERT_EQUAL_INT(1, second.calls);
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_off_controller_heartbeat(observe_heartbeat,
+								      &first));
+	deliver_heartbeat("{\"v\":1,\"ts\":1766000001000,\"seq\":43}");
+	TEST_ASSERT_EQUAL_INT(1, first.calls);
+	TEST_ASSERT_EQUAL_INT(2, second.calls);
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK, hq_integration_on_controller_heartbeat(NULL, NULL));
+	deliver_heartbeat("{\"v\":1,\"ts\":1766000002000,\"seq\":44}");
+	TEST_ASSERT_EQUAL_INT(2, second.calls);
+}
+
 static void test_malformed_heartbeat_is_ignored(void)
 {
 	static const char *const k_bad_payloads[] = {
@@ -5086,6 +5117,7 @@ int main(int argc, char **argv)
 	RUN_TEST(
 		test_a_snapshot_beside_a_heartbeat_in_flight_stays_one_point_in_time);
 	RUN_TEST(test_controller_heartbeat_is_subscribed_and_delivered);
+	RUN_TEST(test_controller_heartbeat_listeners_are_independent);
 	RUN_TEST(test_malformed_heartbeat_is_ignored);
 	RUN_TEST(test_heartbeat_with_an_embedded_nul_is_ignored);
 	RUN_TEST(test_heartbeat_is_not_subscribed_without_a_room_id);

@@ -11,7 +11,7 @@
  *   publish  hq/v1/<site>/<room>/<device>/puzzle/node<N>/state  (retained)
  *   publish  hq/v1/<site>/<room>/<device>/puzzle/node<N>/event
  *   receive  hq/v1/<site>/<room>/<device>/puzzle/node<N>/cmd/<name>
- *   receive  hq/v1/<site>/<room>/gm/heartbeat
+ *   receive  hq/v1/<site>/<room>/gm/heartbeat (legacy builds only)
  *
  * Threading: CAN callbacks only store node status and boot-up requests in
  * atomics. er_gateway_step() belongs to one task. er_gateway_on_mqtt_message()
@@ -32,6 +32,7 @@
 #include "hq_can.h"
 #include "hq_can_gateway.h"
 #include "hq_config.h"
+#include "hq_entity.h"
 #include "hq_integration.h"
 
 #ifdef __cplusplus
@@ -80,8 +81,9 @@ typedef struct er_gateway_config {
 	uint16_t sdo_timeout_ms; /**< Per response timeout; 0: 100 */
 	/**
 	 * 0: the gateway is the game master and always sends the CAN heartbeat.
-	 * Otherwise the heartbeat is forwarded only while the MQTT game-master
-	 * heartbeat is younger than this many milliseconds.
+	 * Otherwise the heartbeat is forwarded only while the controller heartbeat
+	 * from hq_integration_on_controller_heartbeat() is younger than this many
+	 * milliseconds.
 	 */
 	uint32_t gm_timeout_ms;
 	uint32_t node_timeout_ms; /**< Heartbeat/status timeout; 0: 3000 */
@@ -95,6 +97,9 @@ typedef struct er_gateway_config {
 	/** Generated device contracts used to decode and describe children. */
 	const hq_can_gateway_device_t *devices;
 	size_t device_count;
+	/** Optional entity runtime for the gateway's own device-level commands.
+	 * Must stay initialized until er_gateway_deinit(). */
+	hq_entity_t *entity_device;
 	/** Firmware version reported in each child's meta document. */
 	const char *fw_version;
 } er_gateway_config_t;
@@ -181,6 +186,7 @@ typedef struct er_gateway_node {
 	atomic_uint child_command_tail;
 	er_gateway_command_slot_t child_commands[CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
 	bool child_command_active;
+	bool game_command_pending;
 #endif
 } er_gateway_node_t;
 
@@ -194,6 +200,10 @@ typedef struct er_gateway {
 	bool child_consumer_active;
 	atomic_flag child_command_lock;
 	bool child_command_registered;
+	bool controller_heartbeat_registered;
+	bool entity_handler_registered;
+	bool game_active;
+	bool game_active_valid;
 #endif
 	CO_CANmodule_t sdo_can_module;
 	CO_CANrx_t sdo_rx[ER_NODE_ID_MAX + 1u];

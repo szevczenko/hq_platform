@@ -85,6 +85,10 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
     endif()
 
     hq_codegen_require_python()
+    hq_codegen_contract_header(
+      ${HQ_DEVICE_CONTRACTS_DIR}/er_gateway.yaml
+      ER_GATEWAY_CONTRACT_HEADER
+    )
     set(ER_GATEWAY_TABLE ${HQ_CODEGEN_OUT_DIR}/hq_can_gateway_table.h)
     file(GLOB ER_GATEWAY_ENTITY_CONTRACTS CONFIGURE_DEPENDS
       ${HQ_ENTITY_CONTRACTS_DIR}/*.yaml)
@@ -109,7 +113,8 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
       VERBATIM
     )
     if(NOT CONFIG_HQ_INTEGRATION_NONE)
-      target_sources(er_gateway_child_tests PRIVATE ${ER_GATEWAY_TABLE})
+      target_sources(er_gateway_child_tests PRIVATE
+        ${ER_GATEWAY_TABLE} ${ER_GATEWAY_CONTRACT_HEADER})
     endif()
     add_executable(er_gateway_decode_tests
       ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_gateway_decode_test.c

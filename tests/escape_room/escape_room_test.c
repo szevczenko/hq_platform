@@ -23,6 +23,7 @@
 #include "er_node.h"
 #include "hal_posix_can.h"
 #include "OD.h"
+#include "integration_stub.h"
 #include "unity.h"
 
 #define BUS "loop:escape_room"
@@ -343,6 +344,7 @@ static void init_gateway(uint32_t gm_timeout_ms)
 
 void setUp(void)
 {
+	integration_stub_reset();
 	memset(s_pubs, 0, sizeof(s_pubs));
 	s_pub_count = 0;
 	s_publish_fails = false;
@@ -514,6 +516,9 @@ static void test_unknown_or_foreign_messages_are_ignored(void)
 static void test_heartbeat_loss_triggers_node_failsafe(void)
 {
 	init_gateway(0);
+#if ER_GATEWAY_WITH_CHILDREN
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.heartbeat_registrations);
+#endif
 	TEST_ASSERT_TRUE(pump_until(node_a_published, 1000));
 	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
 						    "{}", 2));
@@ -566,21 +571,46 @@ static void test_gateway_forwards_heartbeat_only_with_game_master(void)
 {
 	init_gateway(200);
 	pump(100);
-	/* No MQTT game-master heartbeat yet: nothing on the bus. */
+	/* No controller heartbeat yet: nothing on the bus. */
 	TEST_ASSERT_FALSE(s_gw.heartbeat_sent);
 
+#if ER_GATEWAY_WITH_CHILDREN
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.heartbeat_registrations);
+	integration_stub_deliver_heartbeat(1u);
+#else
 	TEST_ASSERT_FALSE(er_gateway_on_mqtt_message(&s_gw, GM_TOPIC, "{}", 2));
+#endif
 	pump(60);
 	TEST_ASSERT_TRUE(s_gw.heartbeat_sent);
+	TEST_ASSERT_TRUE(er_gateway_on_mqtt_message(&s_gw, CMD_TOPIC(1, "start"),
+						    "{}", 2));
+	TEST_ASSERT_TRUE(pump_until(node_a_active, 1000));
 
-	/* The game master goes silent: the CAN heartbeat stops. */
+	/* The controller goes silent: forwarding stops and the node times out. */
 	pump(400);
 	{
 		uint32_t last = s_gw.last_heartbeat_ms;
 
 		pump(200);
 		TEST_ASSERT_EQUAL_UINT32(last, s_gw.last_heartbeat_ms);
+#if ER_GATEWAY_WITH_CHILDREN
+		{
+			uint32_t last_gm = atomic_load(&s_gw.last_gm_ms);
+
+			TEST_ASSERT_FALSE(er_gateway_on_mqtt_message(&s_gw, GM_TOPIC,
+								    "{}", 2));
+			TEST_ASSERT_EQUAL_UINT32(last_gm,
+						 atomic_load(&s_gw.last_gm_ms));
+			pump(60);
+			TEST_ASSERT_EQUAL_UINT32(last, s_gw.last_heartbeat_ms);
+		}
+#endif
 	}
+	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_STATE_SOLVED,
+			      hq_puzzle_get_state(&s_node_a.puzzle.base));
+	TEST_ASSERT_EQUAL_INT(HQ_PUZZLE_SOLVE_FAILSAFE,
+			      hq_puzzle_get_solve_reason(&s_node_a.puzzle.base));
+	TEST_ASSERT_TRUE(s_node_a.failsafe_latched);
 }
 
 static void test_offline_node_is_reported(void)

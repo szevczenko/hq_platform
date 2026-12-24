@@ -803,7 +803,7 @@ void hq_entity_mqtt_stop(hq_entity_t *dev)
 	}
 	s_adapter.started = false;
 	(void)hq_integration_on_command(NULL, NULL);
-	(void)hq_integration_on_controller_heartbeat(NULL, NULL);
+	(void)hq_integration_off_controller_heartbeat(heartbeat_callback, &s_adapter);
 	(void)hq_entity_on_event(dev, NULL, NULL);
 	memset(&s_adapter, 0, sizeof(s_adapter));
 }
