@@ -36,7 +36,15 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
     add_executable(escape_room_gateway ${ER_DIR}/escape_room_gateway.c)
     target_include_directories(escape_room_gateway PRIVATE ${ER_HAL_POSIX_DIR})
     target_compile_options(escape_room_gateway PRIVATE -Wall -Wextra -Werror -Wpedantic)
-    target_link_libraries(escape_room_gateway escape_room_lib hq_mqtt hq_mongoose hq_hal pthread)
+    target_link_libraries(escape_room_gateway
+      escape_room_lib hq_can_gateway hq_mqtt hq_mongoose hq_hal pthread)
+    if(CONFIG_HQ_INTEGRATION_THINGSBOARD)
+      target_link_libraries(escape_room_gateway hq_thingsboard)
+    elseif(CONFIG_HQ_INTEGRATION_NODERED)
+      target_link_libraries(escape_room_gateway hq_nodered)
+    elseif(CONFIG_HQ_INTEGRATION_HOMEASSISTANT)
+      target_link_libraries(escape_room_gateway hq_homeassistant)
+    endif()
     set_target_properties(escape_room_gateway PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
   endif()
@@ -44,8 +52,11 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
   # Host test: node, gateway and a recording MQTT stub on the virtual CAN bus.
   if(HQ_BUILD_TESTS)
     add_executable(escape_room_tests
-      ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/escape_room_test.c)
-    target_include_directories(escape_room_tests PRIVATE ${ER_HAL_POSIX_DIR})
+      ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/escape_room_test.c
+      ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt/integration_stub.c)
+    target_include_directories(escape_room_tests PRIVATE
+      ${ER_HAL_POSIX_DIR}
+      ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt)
     target_compile_options(escape_room_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
     target_link_libraries(escape_room_tests escape_room_lib hq_hal unity pthread)
     set_target_properties(escape_room_tests PROPERTIES
@@ -53,6 +64,25 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
     add_test(NAME escape_room_tests COMMAND escape_room_tests)
     set_tests_properties(escape_room_tests PROPERTIES
       LABELS "unit;escape_room" TIMEOUT 60)
+
+    if(NOT CONFIG_HQ_INTEGRATION_NONE)
+      add_executable(er_gateway_child_tests
+        ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_gateway_child_test.c
+        ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt/integration_stub.c)
+      target_include_directories(er_gateway_child_tests PRIVATE
+        ${ER_HAL_POSIX_DIR}
+        ${HQ_CODEGEN_OUT_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt)
+      target_compile_options(er_gateway_child_tests PRIVATE
+        -Wall -Wextra -Werror -Wpedantic)
+      target_link_libraries(er_gateway_child_tests
+        escape_room_lib hq_cjson hq_hal unity pthread)
+      set_target_properties(er_gateway_child_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
+      add_test(NAME er_gateway_child_tests COMMAND er_gateway_child_tests)
+      set_tests_properties(er_gateway_child_tests PROPERTIES
+        LABELS "unit;escape_room;canopen;gateway" TIMEOUT 60)
+    endif()
 
     hq_codegen_require_python()
     set(ER_GATEWAY_TABLE ${HQ_CODEGEN_OUT_DIR}/hq_can_gateway_table.h)
@@ -67,7 +97,7 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
         --gateway-table ${ER_GATEWAY_TABLE}
         --entities-dir ${HQ_ENTITY_CONTRACTS_DIR}
         --canopen-extra-cob-id 0x500
-        --canopen-extra-cob-id 0x580
+        --canopen-extra-cob-id 0x300
         --canopen-extra-cob-id 0x680
         --canopen-extra-cob-id 0x780
       DEPENDS
@@ -78,6 +108,9 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
       COMMENT "Generating gateway decode tables"
       VERBATIM
     )
+    if(NOT CONFIG_HQ_INTEGRATION_NONE)
+      target_sources(er_gateway_child_tests PRIVATE ${ER_GATEWAY_TABLE})
+    endif()
     add_executable(er_gateway_decode_tests
       ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_gateway_decode_test.c
       ${ER_GATEWAY_TABLE})
@@ -110,7 +143,7 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
   if(CONFIG_HQ_ENTITY_CANOPEN)
     hq_codegen_canopen_od(
       ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
-      ER_MULTI_IO_OD_SOURCES 0x500 0x580 0x680 0x780)
+      ER_MULTI_IO_OD_SOURCES 0x500 0x300 0x680 0x780)
     list(GET ER_MULTI_IO_OD_SOURCES 2 ER_MULTI_IO_INDEX_HEADER)
     add_library(escape_room_multi_io_canopen STATIC
       ${HQ_CANOPEN_NODE_SOURCE}

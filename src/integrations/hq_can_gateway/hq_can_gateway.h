@@ -40,6 +40,17 @@ typedef struct hq_can_gateway_tpdo {
 	size_t field_count;
 } hq_can_gateway_tpdo_t;
 
+#define HQ_CAN_GATEWAY_EVENT_DATA_SIZE 6u
+
+typedef struct hq_can_gateway_event {
+	uint16_t index;
+	const char *entity;
+	const char *name;
+	uint8_t code;
+	const hq_can_gateway_tpdo_field_t *fields;
+	size_t field_count;
+} hq_can_gateway_event_t;
+
 typedef struct hq_can_gateway_command {
 	const char *wire_name;
 	uint16_t index;
@@ -61,6 +72,8 @@ typedef struct hq_can_gateway_device {
 	size_t command_count;
 	const hq_can_gateway_parameter_t *parameters;
 	size_t parameter_count;
+	const hq_can_gateway_event_t *const *events;
+	size_t event_count;
 } hq_can_gateway_device_t;
 
 typedef struct hq_can_gateway_string_value {
@@ -119,6 +132,11 @@ hq_can_gateway_decode_tpdo(const hq_can_gateway_tpdo_t *tpdo,
 			   const uint8_t *data, size_t data_length,
 			   hq_can_gateway_value_t *values, size_t values_capacity,
 			   size_t *value_count);
+
+/** Find an event definition by entity and its one-based CANopen event code. */
+const hq_can_gateway_event_t *
+hq_can_gateway_find_event(const hq_can_gateway_device_t *device,
+			  const char *entity, uint8_t code);
 
 #ifdef __cplusplus
 }

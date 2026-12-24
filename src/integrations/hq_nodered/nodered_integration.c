@@ -343,12 +343,13 @@ typedef struct nodered_child {
 	nodered_child_event_t pending_events[NODERED_CHILD_PENDING_EVENTS_MAX];
 	size_t pending_event_head;
 	size_t pending_event_count;
-	char id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	char id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 	char name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	char device_type[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	char contract_rev[NODERED_CONTRACT_REV_MAX_LEN + 1u];
 	char fw_version[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	char meta_entities_json[NODERED_META_ENTITIES_MAX_BYTES];
+	bool unsupported;
 	char last_state[NODERED_STATE_PAYLOAD_MAX_BYTES];
 } nodered_child_t;
 
@@ -1196,7 +1197,8 @@ static bool register_availability_will(void)
 static bool build_meta_document(const char *device_type,
 				const char *contract_rev, const char *fw_version,
 				const char *name, const char *via,
-				const char *entities_json, char **out_payload)
+				const char *entities_json, bool unsupported,
+				char **out_payload)
 {
 	cJSON *root;
 	cJSON *entities;
@@ -1214,6 +1216,9 @@ static bool build_meta_document(const char *device_type,
 	(void)cJSON_AddStringToObject(root, "name", name);
 	if (!is_blank(via)) {
 		(void)cJSON_AddStringToObject(root, "via", via);
+	}
+	if (unsupported) {
+		(void)cJSON_AddBoolToObject(root, "unsupported", true);
 	}
 
 	entities = !is_blank(entities_json) ?
@@ -1245,7 +1250,7 @@ static bool build_meta_payload(char **out_payload)
 				   s_integration.contract_rev,
 				   s_integration.fw_version,
 				   s_integration.device_name, NULL,
-				   s_integration.meta_entities_json,
+				   s_integration.meta_entities_json, false,
 				   out_payload);
 }
 
@@ -1407,7 +1412,8 @@ static bool build_child_meta_payload(const nodered_child_t *child,
 	return build_meta_document(child->device_type, child->contract_rev,
 				   child->fw_version, child->name,
 				   s_integration.integration_id,
-				   child->meta_entities_json, out_payload);
+				   child->meta_entities_json, child->unsupported,
+				   out_payload);
 }
 
 static bool publish_child_availability_message(const nodered_child_t *child,
@@ -3194,8 +3200,8 @@ static void nodered_integration_on_child_message(const char *topic,
 						 const char *message,
 						 size_t message_len)
 {
-	char child_id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
-	char device_id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	char child_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
+	char device_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 	const char *name = NULL;
 	nodered_child_t *child;
 
@@ -3980,8 +3986,8 @@ hq_integration_add_child(const hq_integration_child_t *child)
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
-	if (child == NULL ||
-	    !identifier_is_valid(child->id, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	if (child == NULL || !topic_id_is_valid(child->id) ||
+	    strlen(child->id) > HQ_INTEGRATION_ID_MAX_LEN ||
 	    strcmp(child->id, s_integration.integration_id) == 0 ||
 	    is_blank(child->name) ||
 	    strlen(child->name) > HQ_INTEGRATION_NAME_MAX_LEN ||
@@ -4039,6 +4045,7 @@ hq_integration_add_child(const hq_integration_child_t *child)
 	(void)copy_string(slot->meta_entities_json,
 			  sizeof(slot->meta_entities_json),
 			  child->meta_entities_json);
+	slot->unsupported = child->unsupported;
 	slot->used = true;
 	slot->online = false;
 

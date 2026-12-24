@@ -3579,6 +3579,36 @@ static void test_child_is_its_own_device_with_meta_availability_and_state(void)
 		hq_integration_publish_child_state(NODERED_CHILD_ID, "[]"));
 }
 
+static void test_unsupported_child_has_empty_entities_and_meta_flag(void)
+{
+	hq_integration_child_t child =
+		make_child("node-12345678-12345678-12345678-1234", "Node 1");
+	mock_publish_record_t record;
+	cJSON *document;
+	cJSON *entities;
+	int index;
+
+	child.entities = NULL;
+	child.entity_count = 0u;
+	child.meta_entities_json = "[]";
+	child.unsupported = true;
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	index = find_publish(
+		NODERED_CHILD_META_TOPIC("node-12345678-12345678-12345678-1234"), 0);
+	TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(index, &record));
+	document = cJSON_Parse(record.message);
+	TEST_ASSERT_NOT_NULL(document);
+	TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+		document, "unsupported")));
+	entities = cJSON_GetObjectItemCaseSensitive(document, "entities");
+	TEST_ASSERT_TRUE(cJSON_IsArray(entities));
+	TEST_ASSERT_EQUAL_INT(0, cJSON_GetArraySize(entities));
+	cJSON_Delete(document);
+}
+
 static void test_children_are_reannounced_after_a_reconnect(void)
 {
 	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
@@ -5083,6 +5113,7 @@ int main(int argc, char **argv)
 	RUN_TEST(test_child_registration_is_validated_and_bounded);
 	RUN_TEST(
 		test_child_is_its_own_device_with_meta_availability_and_state);
+	RUN_TEST(test_unsupported_child_has_empty_entities_and_meta_flag);
 	RUN_TEST(test_children_are_reannounced_after_a_reconnect);
 	RUN_TEST(test_reconnect_announcements_survive_a_full_transport_queue);
 	RUN_TEST(test_removal_while_disconnected_is_finished_on_reconnect);

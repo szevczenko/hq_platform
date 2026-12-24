@@ -171,3 +171,24 @@ hq_can_gateway_decode_tpdo(const hq_can_gateway_tpdo_t *tpdo,
 	*value_count = tpdo->field_count;
 	return HQ_CAN_GATEWAY_DECODE_OK;
 }
+
+const hq_can_gateway_event_t *
+hq_can_gateway_find_event(const hq_can_gateway_device_t *device,
+			  const char *entity, uint8_t code)
+{
+	size_t index;
+
+	if (device == NULL || entity == NULL || code == 0u ||
+	    (device->event_count > 0u && device->events == NULL)) {
+		return NULL;
+	}
+	for (index = 0u; index < device->event_count; index++) {
+		const hq_can_gateway_event_t *event = device->events[index];
+
+		if (event != NULL && event->code == code && event->entity != NULL &&
+		    strcmp(event->entity, entity) == 0) {
+			return event;
+		}
+	}
+	return NULL;
+}

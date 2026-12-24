@@ -141,6 +141,28 @@ static bool name_is_valid(const char *value, size_t max_len)
 	return true;
 }
 
+static bool child_id_is_valid(const char *value)
+{
+	size_t length;
+
+	if (is_blank(value)) {
+		return false;
+	}
+	length = strlen(value);
+	if (length > HQ_INTEGRATION_ID_MAX_LEN) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		char c = value[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		      c == '_' || c == '-')) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /* Home Assistant reads `value_json.<name>` as the attribute first, so a member
  * named like a dict method would render the method, not the value. */
 static bool segment_is_valid(const char *segment, size_t length)
@@ -377,7 +399,7 @@ typedef struct ha_child {
 	 * thread (pump_children()) and resume where a full queue stopped them. */
 	bool availability_due;
 	size_t announce_next;
-	char id[HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u];
+	char id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 	char name[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	const hq_integration_entity_t *entities;
 	size_t entity_count;
@@ -1469,8 +1491,8 @@ static ha_child_t *find_child(const char *device_id)
  * "room_door"+"lock") and Home Assistant would drop the second entity. */
 static bool unique_id_taken(const char *device, const char *entity)
 {
-	char wanted[2u * (HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u)];
-	char other[2u * (HQ_INTEGRATION_ENTITY_ID_MAX_LEN + 1u)];
+	char wanted[2u * (HQ_INTEGRATION_ID_MAX_LEN + 1u)];
+	char other[2u * (HQ_INTEGRATION_ID_MAX_LEN + 1u)];
 
 	(void)snprintf(wanted, sizeof(wanted), "%s_%s", device, entity);
 	for (size_t i = 0; i < s_integration.entity_count; i++) {
@@ -1506,8 +1528,7 @@ hq_integration_add_child(const hq_integration_child_t *child)
 	if (!s_integration.initialized) {
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
-	if (child == NULL ||
-	    !name_is_valid(child->id, HQ_INTEGRATION_ENTITY_ID_MAX_LEN) ||
+	if (child == NULL || !child_id_is_valid(child->id) ||
 	    strcmp(child->id, s_integration.integration_id) == 0 ||
 	    is_blank(child->name) ||
 	    strlen(child->name) > HQ_INTEGRATION_NAME_MAX_LEN ||

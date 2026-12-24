@@ -30,6 +30,9 @@
 #include "CANopen.h"
 #include "er_proto.h"
 #include "hq_can.h"
+#include "hq_can_gateway.h"
+#include "hq_config.h"
+#include "hq_integration.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,7 +41,16 @@ extern "C" {
 #define ER_GATEWAY_MAX_NODES 8u
 #define ER_GATEWAY_TOPIC_MAX 160u
 #define ER_GATEWAY_PAYLOAD_MAX 256u
-#define ER_GATEWAY_DEVICE_ID_MAX 64u
+#define ER_GATEWAY_DEVICE_ID_MAX (HQ_INTEGRATION_ID_MAX_LEN + 1u)
+#define ER_GATEWAY_CHILD_QUEUE_SIZE 8u
+#define ER_GATEWAY_CHILD_TPDOS_MAX HQ_INTEGRATION_ENTITIES_MAX
+#define ER_GATEWAY_CHILD_EVENT_JSON_MAX 1024u
+
+#ifdef CONFIG_HQ_INTEGRATION_NONE
+#define ER_GATEWAY_WITH_CHILDREN 0
+#else
+#define ER_GATEWAY_WITH_CHILDREN 1
+#endif
 
 typedef enum er_gateway_ident_state {
 	ER_GATEWAY_IDENT_IDLE = 0,
@@ -68,12 +80,34 @@ typedef struct er_gateway_config {
 	 * heartbeat is younger than this many milliseconds.
 	 */
 	uint32_t gm_timeout_ms;
-	uint32_t node_timeout_ms; /**< No status for this long: offline; 0: 3000 */
+	uint32_t node_timeout_ms; /**< Heartbeat/status timeout; 0: 3000 */
 	/** Optional; default OSAL. Called from the CAN and MQTT tasks as well as
 	 *  the stepping task, so it must be thread-safe. */
 	uint32_t (*now_ms)(void *context);
 	void *now_ms_context;
+	/** Publish identified nodes through hq_integration child calls instead of
+	 * the legacy puzzle topics. Also selected when publish is NULL. */
+	bool use_child_devices;
+	/** Generated device contracts used to decode and describe children. */
+	const hq_can_gateway_device_t *devices;
+	size_t device_count;
+	/** Firmware version reported in each child's meta document. */
+	const char *fw_version;
 } er_gateway_config_t;
+
+#if ER_GATEWAY_WITH_CHILDREN
+typedef struct er_gateway_child_tpdo_state {
+	bool valid;
+	uint8_t length;
+	uint8_t data[HAL_CAN_MAX_DATA_LEN];
+	bool event_seq_valid;
+	uint8_t event_seq;
+	bool event_pending;
+	uint8_t pending_seq;
+	uint8_t pending_code;
+	uint8_t pending_data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE];
+} er_gateway_child_tpdo_state_t;
+#endif
 
 typedef struct er_gateway_node {
 	atomic_uint_least64_t packed; /* see er_gateway.c; 0: nothing seen */
@@ -94,6 +128,32 @@ typedef struct er_gateway_node {
 	er_gateway_ident_state_t ident_state;
 	uint8_t ident_subindex;
 	uint8_t ident_retries;
+#if ER_GATEWAY_WITH_CHILDREN
+	atomic_uintptr_t child_device;
+	atomic_bool child_ready;
+	atomic_uint last_heartbeat_ms;
+	atomic_bool heartbeat_seen;
+	atomic_uint child_frame_head;
+	atomic_uint child_frame_tail;
+	hal_can_frame_t child_frames[ER_GATEWAY_CHILD_QUEUE_SIZE];
+	er_gateway_child_tpdo_state_t child_tpdos[ER_GATEWAY_CHILD_TPDOS_MAX];
+	hq_integration_child_t child;
+	char contract_rev[9];
+	bool child_added;
+	bool child_online;
+	bool child_online_valid;
+	bool child_state_dirty;
+	bool child_state_published;
+	char child_last_state[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
+	size_t child_event_cursor;
+	size_t child_event_tpdo_index;
+	uint8_t child_event_subindex;
+	bool child_event_verify;
+	uint8_t child_event_verify_seq;
+	uint8_t child_event_record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE + 2u];
+	uint32_t child_event_last_poll_ms;
+	bool child_event_poll_valid;
+#endif
 } er_gateway_node_t;
 
 typedef struct er_gateway {
@@ -101,6 +161,10 @@ typedef struct er_gateway {
 	er_gateway_node_t nodes[ER_NODE_ID_MAX + 1u]; /* indexed by node id */
 	hq_can_consumer_t status_consumer;
 	hq_can_consumer_t nmt_consumer;
+#if ER_GATEWAY_WITH_CHILDREN
+	hq_can_consumer_t child_consumer;
+	bool child_consumer_active;
+#endif
 	CO_CANmodule_t sdo_can_module;
 	CO_CANrx_t sdo_rx[ER_NODE_ID_MAX + 1u];
 	CO_CANtx_t sdo_tx[ER_NODE_ID_MAX + 1u];

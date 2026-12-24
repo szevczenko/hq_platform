@@ -1707,6 +1707,7 @@ def test_mqtt_meta_payload_carries_identity_and_entity_instances():
         "fw_version",
         "name",
         "via",
+        "unsupported",
         "entities",
     }
     entities = schema["properties"]["entities"]["items"]
@@ -2486,11 +2487,33 @@ def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
     assert "needs 5 TPDOs" in str(error.value)
     assert "extra_cob_ids" in str(error.value)
 
-    mapping = canopen_map.map_device(device, [0x580])
+    mapping = canopen_map.map_device(device, [0x300])
     assert len(mapping.tpdos) == 5
     fifth = mapping.tpdos[-1]
-    assert (fifth.number, fifth.cob_id) == (5, 0x580)
+    assert (fifth.number, fifth.cob_id) == (5, 0x300)
     assert (fifth.communication_index, fifth.mapping_index) == (0x1804, 0x1A04)
+
+
+def test_canopen_extra_cob_ids_reject_sdo_and_heartbeat_ranges(tmp_path):
+    entity = base_entity_type()
+    entity["state"] = [{"id": "power", "type": "bool"}]
+    entity["events"] = []
+    entity["commands"] = []
+    entity["parameters"] = []
+    document = base_device()
+    document["entities"] = [
+        {"id": f"entity_{index}", "name": f"Entity {index}", "type": "demo_type"}
+        for index in range(5)
+    ]
+    device = _canopen_device(tmp_path, document, entity)
+
+    for cob_id in (0x200, 0x580, 0x600, 0x700, 0x540, 0x6C0):
+        with pytest.raises(contract.ContractError) as error:
+            canopen_map.map_device(device, [cob_id])
+        assert "overlaps a reserved COB-ID range" in str(error.value)
+
+    mapping = canopen_map.map_device(device, [0x300, 0x680])
+    assert [tpdo.cob_id for tpdo in mapping.tpdos] == [0x180, 0x280, 0x380, 0x480, 0x300]
 
 
 # --------------------------------------------------------------------------
@@ -2498,7 +2521,7 @@ def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
 # --------------------------------------------------------------------------
 
 CANOPEN_NODE = REPO_ROOT / "third_party" / "CANopenNode"
-MULTI_IO_EXTRA_COB_IDS = (0x500, 0x580, 0x680, 0x780)
+MULTI_IO_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x780)
 
 
 def _generate_multi_io_od(out_dir: Path) -> None:
@@ -2582,7 +2605,7 @@ def test_canopen_od_cmake_helper_generates_all_outputs(tmp_path):
         f"set(HQ_CODEGEN_OUT_DIR {json.dumps(str(out_dir))} CACHE PATH '' FORCE)\n"
         "include(${HQ_REPO_ROOT}/cmake/codegen.cmake)\n"
         f"hq_codegen_canopen_od({json.dumps(str(DEVICES_DIR / 'er_multi_io.yaml'))} "
-        "OD_SOURCES 0x500 0x580 0x680 0x780)\n"
+        "OD_SOURCES 0x500 0x300 0x680 0x780)\n"
         "add_custom_target(generate_od ALL DEPENDS ${OD_SOURCES})\n",
         encoding="utf-8",
     )
@@ -2735,7 +2758,7 @@ def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path
 # Gateway decode table generation
 # --------------------------------------------------------------------------
 
-GATEWAY_EXTRA_COB_IDS = (0x500, 0x580, 0x680, 0x780)
+GATEWAY_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x780)
 
 
 def _gateway_arguments(output: Path, *devices: Path) -> list[str]:
@@ -2781,6 +2804,14 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert '.field = "uid"' in source
     assert ".type = HQ_CAN_GATEWAY_VALUE_STRING" in source
     assert ".size = 7u" in source
+    assert ".index = 0x2400u" in source
+    assert '.entity = "rfid"' in source
+    assert '.name = "tag_detected"' in source
+    assert '.name = "tag_removed"' in source
+    assert ".code = 1u" in source
+    assert ".code = 2u" in source
+    assert ".event_count = 2u" in source
+    assert ".size = 6u" in source
     assert source == gateway_table.render_gateway_table(
         [multi, rfid], GATEWAY_EXTRA_COB_IDS
     )

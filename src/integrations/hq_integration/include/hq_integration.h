@@ -530,9 +530,9 @@ typedef hq_integration_command_result_t (*hq_integration_command_fn_t)(
  * stay valid until hq_integration_remove_child() or hq_integration_deinit().
  */
 typedef struct hq_integration_child {
-	/** Device id: lower-case `a-z`, `0-9`, `_`, at most
-	 *  #HQ_INTEGRATION_ENTITY_ID_MAX_LEN characters. Unique, and different
-	 *  from the gateway's integration id. */
+	/** Device id: lower-case `a-z`, `0-9`, `_`, `-`, at most
+	 *  #HQ_INTEGRATION_ID_MAX_LEN characters. Unique, and different from the
+	 *  gateway's integration id. */
 	const char *id;
 	/** Human-readable name. Required. */
 	const char *name;
@@ -548,6 +548,9 @@ typedef struct hq_integration_child {
 	/** JSON array of the child's entity instances for the `meta` payload
 	 *  (see hq_integration_config_t::meta_entities_json). Optional. */
 	const char *meta_entities_json;
+	/** The gateway cannot decode this child's product; meta carries
+	 *  `"unsupported": true` and entities is empty. */
+	bool unsupported;
 } hq_integration_child_t;
 
 /**

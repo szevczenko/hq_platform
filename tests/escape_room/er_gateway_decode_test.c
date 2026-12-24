@@ -108,6 +108,30 @@ static void test_rfid_tpdo_decodes_present_and_fixed_width_uid(void)
 	TEST_ASSERT_EQUAL_MEMORY("1234567", values[1].as.string.data, 7u);
 }
 
+static void test_rfid_event_definitions_include_code_and_data_layout(void)
+{
+	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
+	const hq_can_gateway_event_t *event;
+
+	event = hq_can_gateway_find_event(device, "rfid", 1u);
+	TEST_ASSERT_NOT_NULL(event);
+	TEST_ASSERT_EQUAL_UINT(0x2400u, event->index);
+	TEST_ASSERT_EQUAL_STRING("tag_detected", event->name);
+	TEST_ASSERT_EQUAL_UINT(1u, event->field_count);
+	TEST_ASSERT_EQUAL_STRING("uid", event->fields[0].field);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_VALUE_STRING, event->fields[0].type);
+	TEST_ASSERT_EQUAL_UINT(0u, event->fields[0].offset);
+	TEST_ASSERT_EQUAL_UINT(HQ_CAN_GATEWAY_EVENT_DATA_SIZE,
+			       event->fields[0].size);
+	event = hq_can_gateway_find_event(device, "rfid", 2u);
+	TEST_ASSERT_NOT_NULL(event);
+	TEST_ASSERT_EQUAL_STRING("tag_removed", event->name);
+	TEST_ASSERT_EQUAL_UINT(0u, event->field_count);
+	TEST_ASSERT_NULL(event->fields);
+	TEST_ASSERT_NULL(hq_can_gateway_find_event(device, "rfid", 3u));
+	TEST_ASSERT_NULL(hq_can_gateway_find_event(device, "other", 1u));
+}
+
 static void test_decode_rejects_truncation_and_insufficient_output(void)
 {
 	const hq_can_gateway_tpdo_t *tpdo =
@@ -184,6 +208,7 @@ int main(void)
 	RUN_TEST(test_multi_io_output_tpdo_decodes_bool_and_uint);
 	RUN_TEST(test_multi_io_extended_cob_id_and_input_tpdo);
 	RUN_TEST(test_rfid_tpdo_decodes_present_and_fixed_width_uid);
+	RUN_TEST(test_rfid_event_definitions_include_code_and_data_layout);
 	RUN_TEST(test_decode_rejects_truncation_and_insufficient_output);
 	RUN_TEST(test_int_float_and_enum_values_are_typed);
 	return UNITY_END();

@@ -781,17 +781,18 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
 	result = encode_event_data(adapter, entity, event_id, values, count, data);
 	if (result == ODR_OK) {
+		result = OD_set_u8(entry, 2u, code, true);
+	}
+	if (result == ODR_OK) {
+		result = OD_set_value(entry, 3u, data, sizeof(data), true);
+	}
+	/* Commit last: a reader observing a new sequence reads matching code/data. */
+	if (result == ODR_OK) {
 		result = OD_get_u8(entry, 1u, &sequence, true);
 	}
 	if (result == ODR_OK) {
 		sequence++;
 		result = OD_set_u8(entry, 1u, sequence, true);
-	}
-	if (result == ODR_OK) {
-		result = OD_set_u8(entry, 2u, code, true);
-	}
-	if (result == ODR_OK) {
-		result = OD_set_value(entry, 3u, data, sizeof(data), true);
 	}
 	if (result != ODR_OK) {
 		adapter->od_error = true;

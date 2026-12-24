@@ -1,4 +1,5 @@
 #include "er_gateway.h"
+#include "er_gateway_child.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -84,6 +85,10 @@ static void on_node_heartbeat(hq_can_t *can, const hal_can_frame_t *frame,
 
 	(void)can;
 	if (er_proto_decode_node_heartbeat(frame, &node_id, &state)) {
+#if ER_GATEWAY_WITH_CHILDREN
+		atomic_store(&gw->nodes[node_id].last_heartbeat_ms, gw_now(gw));
+		atomic_store(&gw->nodes[node_id].heartbeat_seen, true);
+#endif
 		if (state == ER_NMT_BOOTUP) {
 			atomic_store(&gw->nodes[node_id].ident_requested, true);
 		}
@@ -97,12 +102,21 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 	unsigned i;
 
 	if (gw == NULL || config == NULL || config->can == NULL ||
-	    config->publish == NULL || config->site_id == NULL ||
-	    config->room_id == NULL || config->device_id == NULL) {
+	    config->site_id == NULL || config->room_id == NULL ||
+	    config->device_id == NULL ||
+	    (config->device_count > 0u && config->devices == NULL)) {
 		return false;
 	}
+#if !ER_GATEWAY_WITH_CHILDREN
+	if (config->use_child_devices || config->publish == NULL) {
+		return false;
+	}
+#endif
 	memset(gw, 0, sizeof(*gw));
 	gw->config = *config;
+	if (gw->config.publish == NULL) {
+		gw->config.use_child_devices = true;
+	}
 	if (gw->config.now_ms == NULL) {
 		gw->config.now_ms = osal_now_ms;
 	}
@@ -130,6 +144,7 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		atomic_init(&gw->nodes[i].nmt_event, 0);
 		atomic_init(&gw->nodes[i].ident_requested, false);
 		gw->nodes[i].node_id = (uint8_t)i;
+		er_gateway_child_init_node(&gw->nodes[i]);
 	}
 
 	/* One consumer for all status ids: 0x180 .. 0x19f. */
@@ -174,6 +189,20 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		}
 	}
 	CO_CANsetNormalMode(&gw->sdo_can_module);
+#if ER_GATEWAY_WITH_CHILDREN
+	if (gw->config.use_child_devices) {
+		filter.id = 0u;
+		filter.mask = 0u;
+		if (hq_can_subscribe(config->can, &filter, er_gateway_child_on_frame,
+				     gw, &gw->child_consumer) != HQ_CAN_OK) {
+			CO_CANmodule_disable(&gw->sdo_can_module);
+			(void)hq_can_unsubscribe(config->can, gw->nmt_consumer);
+			(void)hq_can_unsubscribe(config->can, gw->status_consumer);
+			return false;
+		}
+		gw->child_consumer_active = true;
+	}
+#endif
 	gw->boot_id = gw_now(gw);
 	gw->initialized = true;
 	return true;
@@ -184,6 +213,19 @@ void er_gateway_deinit(er_gateway_t *gw)
 	if (gw == NULL || !gw->initialized) {
 		return;
 	}
+#if ER_GATEWAY_WITH_CHILDREN
+	if (gw->config.use_child_devices) {
+		unsigned int id;
+
+		for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+			er_gateway_child_reset(gw, &gw->nodes[id]);
+		}
+		if (gw->child_consumer_active) {
+			(void)hq_can_unsubscribe(gw->config.can, gw->child_consumer);
+			gw->child_consumer_active = false;
+		}
+	}
+#endif
 	CO_CANmodule_disable(&gw->sdo_can_module);
 	(void)hq_can_unsubscribe(gw->config.can, gw->nmt_consumer);
 	(void)hq_can_unsubscribe(gw->config.can, gw->status_consumer);
@@ -305,8 +347,10 @@ static void identification_retry(er_gateway_t *gw, uint8_t node_id,
 	identification_fail(gw, node);
 }
 
-static void identification_reset(er_gateway_node_t *node, uint8_t node_id)
+static void identification_reset(er_gateway_t *gw, er_gateway_node_t *node,
+				 uint8_t node_id)
 {
+	er_gateway_child_reset(gw, node);
 	node->node_id = node_id;
 	node->vendor_id = 0u;
 	node->product_code = 0u;
@@ -352,8 +396,14 @@ static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
 		bool started = false;
 
 		if (atomic_exchange(&node->ident_requested, false)) {
-			identification_reset(node, (uint8_t)id);
+			identification_reset(gw, node, (uint8_t)id);
 		}
+#if ER_GATEWAY_WITH_CHILDREN
+		if (gw->config.use_child_devices &&
+		    node->ident_state == ER_GATEWAY_IDENT_READY) {
+			er_gateway_child_identified(gw, node);
+		}
+#endif
 		if (node->ident_state == ER_GATEWAY_IDENT_QUEUED) {
 			if (!identification_start_read(gw, (uint8_t)id)) {
 				identification_fail(gw, node);
@@ -540,6 +590,12 @@ void er_gateway_step(er_gateway_t *gw)
 		send_heartbeat(gw, now);
 	}
 	for (id = 1; id <= ER_NODE_ID_MAX; id++) {
+#if ER_GATEWAY_WITH_CHILDREN
+		if (gw->config.use_child_devices) {
+			er_gateway_child_step(gw, &gw->nodes[id], now, elapsed_us);
+			continue;
+		}
+#endif
 		step_node(gw, id, now);
 	}
 }

@@ -57,6 +57,17 @@ def _parameter_fields(
     return fields
 
 
+def _event_fields(
+    device: contract.DeviceContract,
+) -> dict[tuple[str, str, str], contract.ValueField]:
+    return {
+        (entity.id, event.id, field.id): field
+        for entity in device.entities
+        for event in entity.event_definitions
+        for field in event.data
+    }
+
+
 def _type_name(field: contract.ValueField) -> str:
     return f"HQ_CAN_GATEWAY_VALUE_{field.type.upper()}"
 
@@ -68,6 +79,7 @@ def _render_device(
 ) -> tuple[list[str], list[str]]:
     definitions: list[str] = []
     state_fields = _state_fields(device)
+    event_fields = _event_fields(device)
     parameter_fields = _parameter_fields(device)
     tpdo_names: list[str] = []
 
@@ -158,6 +170,73 @@ def _render_device(
     else:
         tpdo_pointer = "NULL"
 
+    event_names: list[str] = []
+    for event_index, event in enumerate(mapping.events):
+        prefix = f"hq_can_gateway_d{device_index}_e{event_index}"
+        field_name = f"{prefix}_fields"
+        rows: list[str] = []
+        for field_index, field in enumerate(event.data):
+            contract_field = event_fields[(event.entity, event.id, field.id)]
+            enum_name = "NULL"
+            enum_count = "0u"
+            if contract_field.type == "enum":
+                enum_name = f"{prefix}_f{field_index}_enum_values"
+                enum_count = f"{len(contract_field.values)}u"
+                definitions.append(
+                    f"static const char *const {enum_name}[] = {{"
+                )
+                definitions.extend(
+                    f"\t{_c_string(value)}," for value in contract_field.values
+                )
+                definitions.extend(["};", ""])
+            rows.extend(
+                [
+                    "\t{",
+                    f"\t\t.entity = {_c_string(event.entity)},",
+                    f"\t\t.field = {_c_string(field.id)},",
+                    f"\t\t.type = {_type_name(contract_field)},",
+                    f"\t\t.offset = {field.offset}u,",
+                    f"\t\t.size = {field.size}u,",
+                    f"\t\t.enum_values = {enum_name},",
+                    f"\t\t.enum_value_count = {enum_count},",
+                    "\t},",
+                ]
+            )
+        field_pointer = "NULL"
+        if rows:
+            definitions.append(
+                f"static const hq_can_gateway_tpdo_field_t {field_name}[] = {{"
+            )
+            definitions.extend(rows)
+            definitions.extend(["};", ""])
+            field_pointer = field_name
+        event_name = f"{prefix}_event"
+        event_names.append(event_name)
+        definitions.extend(
+            [
+                f"static const hq_can_gateway_event_t {event_name} = {{",
+                f"\t.index = 0x{event.index:X}u,",
+                f"\t.entity = {_c_string(event.entity)},",
+                f"\t.name = {_c_string(event.id)},",
+                f"\t.code = {event.code}u,",
+                f"\t.fields = {field_pointer},",
+                f"\t.field_count = {len(event.data)}u,",
+                "};",
+                "",
+            ]
+        )
+
+    event_array = f"hq_can_gateway_d{device_index}_events"
+    if event_names:
+        definitions.append(
+            f"static const hq_can_gateway_event_t *const {event_array}[] = {{"
+        )
+        definitions.extend(f"\t&{name}," for name in event_names)
+        definitions.extend(["};", ""])
+        event_pointer = event_array
+    else:
+        event_pointer = "NULL"
+
     commands = [
         obj
         for obj in mapping.objects
@@ -221,6 +300,8 @@ def _render_device(
         f"\t\t.command_count = {len(commands)}u,",
         f"\t\t.parameters = {parameter_pointer},",
         f"\t\t.parameter_count = {len(parameters)}u,",
+        f"\t\t.events = {event_pointer},",
+        f"\t\t.event_count = {len(mapping.events)}u,",
         "\t},",
     ]
     return definitions, row

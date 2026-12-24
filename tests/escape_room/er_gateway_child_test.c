@@ -1,0 +1,511 @@
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "er_gateway.h"
+#include "hal_posix_can.h"
+#include "hq_can_gateway_table.h"
+#include "integration_stub.h"
+#include "osal_task.h"
+#include "unity.h"
+
+#define BUS "loop:er_gateway_child"
+#define NODE_ID 1u
+#define PRODUCT_CODE 0x12345678u
+#define REVISION 0x00000102u
+#define SERIAL 0x1234abcdu
+#define CHILD_ID "node-1234abcd"
+#define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+
+static const hq_can_gateway_tpdo_field_t s_state_fields[] = {
+	{ .entity = "out1", .field = "on", .type = HQ_CAN_GATEWAY_VALUE_BOOL,
+	  .offset = 0u, .size = 1u },
+	{ .entity = "out1", .field = "level", .type = HQ_CAN_GATEWAY_VALUE_UINT,
+	  .offset = 1u, .size = 4u },
+};
+static const hq_can_gateway_tpdo_field_t s_record_fields[] = {
+	{ .entity = "reader", .field = "seq", .type = HQ_CAN_GATEWAY_VALUE_UINT,
+	  .offset = 0u, .size = 1u },
+	{ .entity = "reader", .field = "code", .type = HQ_CAN_GATEWAY_VALUE_UINT,
+	  .offset = 1u, .size = 1u },
+	{ .entity = "reader", .field = "data", .type = HQ_CAN_GATEWAY_VALUE_BYTES,
+	  .offset = 2u, .size = HQ_CAN_GATEWAY_EVENT_DATA_SIZE },
+};
+static const hq_can_gateway_tpdo_field_t s_event_data_fields[] = {
+	{ .entity = "reader", .field = "uid", .type = HQ_CAN_GATEWAY_VALUE_STRING,
+	  .offset = 0u, .size = HQ_CAN_GATEWAY_EVENT_DATA_SIZE },
+};
+static const hq_can_gateway_tpdo_t s_state_tpdo = {
+	.number = 1u, .cob_id_base = 0x180u, .size = 5u,
+	.fields = s_state_fields, .field_count = ARRAY_SIZE(s_state_fields),
+};
+static const hq_can_gateway_tpdo_t s_event_tpdo = {
+	.number = 2u, .cob_id_base = 0x280u, .size = 8u, .event = true,
+	.fields = s_record_fields, .field_count = ARRAY_SIZE(s_record_fields),
+};
+/* Deliberately misconfigured base inside the SDO COB-ID range: the child
+ * path must skip those frames instead of decoding them as state. */
+static const hq_can_gateway_tpdo_t s_sdo_range_tpdo = {
+	.number = 3u, .cob_id_base = 0x580u, .size = 8u,
+	.fields = s_state_fields, .field_count = ARRAY_SIZE(s_state_fields),
+};
+static const hq_can_gateway_tpdo_t *const s_tpdos[] = {
+	&s_state_tpdo, &s_event_tpdo, &s_sdo_range_tpdo,
+};
+static const hq_can_gateway_event_t s_tag_detected = {
+	.index = 0x2401u, .entity = "reader", .name = "tag_detected", .code = 1u,
+	.fields = s_event_data_fields, .field_count = ARRAY_SIZE(s_event_data_fields),
+};
+static const hq_can_gateway_event_t s_tag_removed = {
+	.index = 0x2401u, .entity = "reader", .name = "tag_removed", .code = 2u,
+};
+static const hq_can_gateway_event_t *const s_events[] = {
+	&s_tag_detected, &s_tag_removed,
+};
+static const hq_can_gateway_device_t s_devices[] = {
+	{
+		.product_code = PRODUCT_CODE,
+		.device_type = "er_test_node",
+		.meta_entities_json = "[{\"id\":\"out1\",\"type\":\"output\"},"
+				      "{\"id\":\"reader\",\"type\":\"rfid_reader\"}]",
+		.tpdos = s_tpdos,
+		.tpdo_count = ARRAY_SIZE(s_tpdos),
+		.events = s_events,
+		.event_count = ARRAY_SIZE(s_events),
+	},
+};
+
+static hq_can_t s_node_can;
+static hq_can_t s_gateway_can;
+static hq_can_consumer_t s_fake_consumer;
+static er_gateway_t s_gateway;
+static uint32_t s_identity[5];
+static atomic_uint s_now_ms;
+static atomic_uint s_nmt_starts;
+static atomic_uint s_event_record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE + 2u];
+static atomic_uint s_event_sdo_reads[4];
+static uint16_t s_fake_sdo_index;
+static uint8_t s_fake_sdo_subindex;
+
+static uint32_t fake_now(void *context)
+{
+	(void)context;
+	return atomic_load(&s_now_ms);
+}
+
+static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
+			       void *user)
+{
+	(void)user;
+	if (frame->id == ER_ID_NMT && frame->len == 2u &&
+	    frame->data[0] == ER_NMT_CMD_START &&
+	    (frame->data[1] == 0u || frame->data[1] == NODE_ID)) {
+		atomic_fetch_add(&s_nmt_starts, 1u);
+	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+		   frame->data[0] == 0x40u && frame->data[1] == 0x18u &&
+		   frame->data[2] == 0x10u && frame->data[3] >= 1u &&
+		   frame->data[3] <= 4u) {
+		uint8_t subindex = frame->data[3];
+		uint32_t value = s_identity[subindex];
+		hal_can_frame_t response = { 0 };
+
+		response.id = 0x580u + NODE_ID;
+		response.len = 8u;
+		response.data[0] = 0x43u;
+		response.data[1] = 0x18u;
+		response.data[2] = 0x10u;
+		response.data[3] = subindex;
+		response.data[4] = (uint8_t)value;
+		response.data[5] = (uint8_t)(value >> 8);
+		response.data[6] = (uint8_t)(value >> 16);
+		response.data[7] = (uint8_t)(value >> 24);
+		(void)hq_can_send(can, &response, 0u);
+	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+		   frame->data[0] == 0x40u) {
+		uint16_t index = (uint16_t)frame->data[1] |
+				 ((uint16_t)frame->data[2] << 8);
+		uint8_t subindex = frame->data[3];
+
+		if (index >= 0x2400u && index < 0x2500u && subindex >= 1u &&
+		    subindex <= 3u) {
+			hal_can_frame_t response = { 0 };
+
+			s_fake_sdo_index = index;
+			s_fake_sdo_subindex = subindex;
+			atomic_fetch_add(&s_event_sdo_reads[subindex], 1u);
+			response.id = 0x580u + NODE_ID;
+			response.len = 8u;
+			response.data[1] = frame->data[1];
+			response.data[2] = frame->data[2];
+			response.data[3] = subindex;
+			if (subindex == 3u) {
+				response.data[0] = 0x41u;
+				response.data[4] = HQ_CAN_GATEWAY_EVENT_DATA_SIZE;
+			} else {
+				response.data[0] = 0x4fu;
+				response.data[4] = (uint8_t)atomic_load(
+					&s_event_record[subindex - 1u]);
+			}
+			(void)hq_can_send(can, &response, 0u);
+		}
+	} else if (frame->id == 0x600u + NODE_ID && frame->len == 8u &&
+		   (frame->data[0] & 0xe0u) == 0x60u &&
+		   s_fake_sdo_index >= 0x2400u && s_fake_sdo_index < 0x2500u &&
+		   s_fake_sdo_subindex == 3u) {
+		hal_can_frame_t response = { 0 };
+		size_t index;
+
+		response.id = 0x580u + NODE_ID;
+		response.len = 8u;
+		response.data[0] = (frame->data[0] & 0x10u) | 0x03u;
+		for (index = 0u; index < HQ_CAN_GATEWAY_EVENT_DATA_SIZE; index++) {
+			response.data[index + 1u] = (uint8_t)atomic_load(
+				&s_event_record[index + 2u]);
+		}
+		(void)hq_can_send(can, &response, 0u);
+	}
+}
+
+static void start_can(hq_can_t *can, hal_can_controller_t controller)
+{
+	hq_can_config_t config;
+
+	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_posix_can_bind(controller, BUS));
+	hq_can_config_default(&config, controller);
+	config.rx_poll_ms = 1u;
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_init(can, &config));
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_start(can));
+}
+
+void setUp(void)
+{
+	hal_can_filter_t filter = { .id = 0u, .mask = 0u, .extended = false };
+	er_gateway_config_t config = { 0 };
+	size_t index;
+
+	integration_stub_reset();
+	atomic_init(&s_now_ms, 1000u);
+	atomic_init(&s_nmt_starts, 0u);
+	for (index = 0u; index < ARRAY_SIZE(s_event_record); index++) {
+		atomic_init(&s_event_record[index], 0u);
+	}
+	for (index = 0u; index < ARRAY_SIZE(s_event_sdo_reads); index++) {
+		atomic_init(&s_event_sdo_reads[index], 0u);
+	}
+	s_fake_sdo_index = 0u;
+	s_fake_sdo_subindex = 0u;
+	memset(s_identity, 0, sizeof(s_identity));
+	s_identity[1] = 0x11111111u;
+	s_identity[2] = PRODUCT_CODE;
+	s_identity[3] = REVISION;
+	s_identity[4] = SERIAL;
+	start_can(&s_node_can, 0);
+	start_can(&s_gateway_can, 1);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_subscribe(&s_node_can, &filter, fake_node_on_frame,
+					       NULL, &s_fake_consumer));
+	config.can = &s_gateway_can;
+	config.site_id = "s";
+	config.room_id = "r";
+	config.device_id = "gw";
+	config.node_device_prefix = "node";
+	config.devices = s_devices;
+	config.device_count = ARRAY_SIZE(s_devices);
+	config.fw_version = "1.2.3";
+	config.heartbeat_period_ms = 1000u;
+	config.sdo_timeout_ms = 20u;
+	config.node_timeout_ms = 40u;
+	config.now_ms = fake_now;
+	TEST_ASSERT_TRUE(er_gateway_init(&s_gateway, &config));
+}
+
+void tearDown(void)
+{
+	er_gateway_deinit(&s_gateway);
+	(void)hq_can_unsubscribe(&s_node_can, s_fake_consumer);
+	(void)hq_can_deinit(&s_node_can);
+	(void)hq_can_deinit(&s_gateway_can);
+}
+
+static void send_frame(uint32_t id, const uint8_t *data, uint8_t length)
+{
+	hal_can_frame_t frame = { 0 };
+
+	frame.id = id;
+	frame.len = length;
+	memcpy(frame.data, data, length);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_send(&s_node_can, &frame, 20u));
+}
+
+static void send_heartbeat(uint8_t state)
+{
+	send_frame(0x700u + NODE_ID, &state, 1u);
+}
+
+static void send_state(void)
+{
+	static const uint8_t payload[] = { 1u, 0x2cu, 0x01u, 0u, 0u };
+
+	send_frame(0x180u + NODE_ID, payload, sizeof(payload));
+}
+
+static void send_event(uint8_t seq, uint8_t code, const char data[6])
+{
+	uint8_t payload[8] = { seq, code, 0u, 0u, 0u, 0u, 0u, 0u };
+
+	if (data != NULL) {
+		memcpy(&payload[2], data, 6u);
+	}
+	send_frame(0x280u + NODE_ID, payload, sizeof(payload));
+}
+
+static void set_sdo_event_record(uint8_t seq, uint8_t code, const char data[6])
+{
+	size_t index;
+
+	atomic_store(&s_event_record[0], seq);
+	atomic_store(&s_event_record[1], code);
+	for (index = 0u; index < HQ_CAN_GATEWAY_EVENT_DATA_SIZE; index++) {
+		atomic_store(&s_event_record[index + 2u],
+			     data != NULL ? (uint8_t)data[index] : 0u);
+	}
+}
+
+static void pump(unsigned int duration_ms)
+{
+	unsigned int elapsed;
+
+	for (elapsed = 0u; elapsed < duration_ms; elapsed += 5u) {
+		atomic_fetch_add(&s_now_ms, 5u);
+		er_gateway_step(&s_gateway);
+		osal_task_delay_ms(2u);
+	}
+}
+
+static bool wait_for(bool (*done)(void), unsigned int timeout_ms)
+{
+	unsigned int elapsed;
+
+	for (elapsed = 0u; elapsed < timeout_ms; elapsed += 5u) {
+		if (done()) {
+			return true;
+		}
+		pump(5u);
+	}
+	return done();
+}
+
+static bool child_present(void)
+{
+	return integration_stub_find_child(CHILD_ID) != NULL;
+}
+
+static bool child_online(void)
+{
+	hq_integration_stub_child_t *child = integration_stub_find_child(CHILD_ID);
+
+	return child != NULL && child->online;
+}
+
+static bool child_timed_out(void)
+{
+	hq_integration_stub_child_t *child = integration_stub_find_child(CHILD_ID);
+
+	return child != NULL && !child->online && child->online_updates >= 3u;
+}
+
+static bool one_state(void)
+{
+	return hq_integration_stub.child_state_count == 1u;
+}
+
+static bool one_event(void)
+{
+	return hq_integration_stub.child_event_count == 1u;
+}
+
+static bool two_events(void)
+{
+	return hq_integration_stub.child_event_count == 2u;
+}
+
+static bool initial_event_record_processed(void)
+{
+	const er_gateway_child_tpdo_state_t *state =
+		&s_gateway.nodes[NODE_ID].child_tpdos[0];
+
+	return state->event_seq_valid && state->event_seq == 4u;
+}
+
+static void identify_node(void)
+{
+	send_heartbeat(ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+}
+
+static void test_identification_discovery_heartbeat_state_and_timeout(void)
+{
+	hq_integration_stub_child_t *child;
+
+	identify_node();
+	child = integration_stub_find_child(CHILD_ID);
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, child->id);
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, child->name);
+	TEST_ASSERT_EQUAL_STRING("er_test_node", child->device_type);
+	TEST_ASSERT_EQUAL_STRING("00000102", child->contract_rev);
+	TEST_ASSERT_EQUAL_STRING("1.2.3", child->fw_version);
+	TEST_ASSERT_EQUAL_STRING(s_devices[0].meta_entities_json,
+				 child->meta_entities_json);
+	TEST_ASSERT_FALSE(child->unsupported);
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_nmt_starts));
+
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	hq_integration_stub.child_state_failures_left = 100;
+	send_state();
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	hq_integration_stub.child_state_failures_left = 0;
+	TEST_ASSERT_TRUE(wait_for(one_state, 100u));
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_state_ids[0]);
+	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
+				 hq_integration_stub.child_states[0]);
+	send_state();
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+
+	atomic_fetch_add(&s_now_ms, 100u);
+	TEST_ASSERT_TRUE(wait_for(child_timed_out, 100u));
+}
+
+static void test_unknown_product_is_an_unsupported_empty_child(void)
+{
+	hq_integration_stub_child_t *child;
+
+	s_identity[2] = 0xdeadbeefu;
+	identify_node();
+	child = integration_stub_find_child(CHILD_ID);
+	TEST_ASSERT_TRUE(child->unsupported);
+	TEST_ASSERT_EQUAL_UINT(0u, child->entity_count);
+	TEST_ASSERT_EQUAL_STRING("[]", child->meta_entities_json);
+	TEST_ASSERT_EQUAL_STRING("", child->device_type);
+	TEST_ASSERT_EQUAL_STRING("00000102", child->contract_rev);
+
+	send_state();
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+}
+
+static void test_truncated_state_frame_is_ignored(void)
+{
+	identify_node();
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	send_frame(0x180u + NODE_ID, (const uint8_t[]){ 1u, 0x2cu }, 2u);
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	send_state();
+	TEST_ASSERT_TRUE(wait_for(one_state, 100u));
+	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
+				 hq_integration_stub.child_states[0]);
+}
+
+static void test_sdo_response_frame_is_not_decoded_as_state(void)
+{
+	identify_node();
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	send_frame(0x580u + NODE_ID,
+		   (const uint8_t[]){ 0x43u, 0x18u, 0x10u, 1u, 0u, 0u, 0u, 0u },
+		   8u);
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+}
+
+static void test_event_record_seq_change_publishes_child_events(void)
+{
+	identify_node();
+	send_event(4u, 1u, "OLD123");
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+
+	hq_integration_stub.child_event_failures_left = 100;
+	send_event(5u, 1u, "ABC123");
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+	hq_integration_stub.child_event_failures_left = 0;
+	TEST_ASSERT_TRUE(wait_for(one_event, 100u));
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_event_ids[0]);
+	TEST_ASSERT_EQUAL_STRING("reader", hq_integration_stub.child_event_entities[0]);
+	TEST_ASSERT_EQUAL_STRING("tag_detected", hq_integration_stub.child_event_names[0]);
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+				 hq_integration_stub.child_event_data[0]);
+	TEST_ASSERT_EQUAL_UINT32(1u, hq_integration_stub.child_event_seq[0]);
+
+	send_event(5u, 2u, "IGNORE");
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
+	send_event(6u, 2u, NULL);
+	TEST_ASSERT_TRUE(wait_for(two_events, 100u));
+	TEST_ASSERT_EQUAL_STRING("tag_removed", hq_integration_stub.child_event_names[1]);
+	TEST_ASSERT_FALSE(hq_integration_stub.child_event_has_data[1]);
+	TEST_ASSERT_EQUAL_UINT32(2u, hq_integration_stub.child_event_seq[1]);
+}
+
+static void test_generated_state_entity_reads_event_record_over_sdo(void)
+{
+	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
+
+	TEST_ASSERT_EQUAL_STRING("er_rfid_node", device->device_type);
+	TEST_ASSERT_FALSE(device->tpdos[0]->event);
+	TEST_ASSERT_EQUAL_STRING("rfid", device->tpdos[0]->fields[0].entity);
+	TEST_ASSERT_EQUAL_UINT(0x2400u, device->events[0]->index);
+	s_gateway.config.devices = hq_can_gateway_table;
+	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
+	s_gateway.config.node_timeout_ms = 1000u;
+	s_identity[2] = device->product_code;
+	set_sdo_event_record(4u, 1u, "OLD123");
+	identify_node();
+	TEST_ASSERT_TRUE(wait_for(initial_event_record_processed, 1000u));
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(2u, atomic_load(&s_event_sdo_reads[1]));
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_event_sdo_reads[2]));
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_event_sdo_reads[3]));
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+	TEST_ASSERT_EQUAL_UINT(4u, s_gateway.nodes[NODE_ID].child_event_record[0]);
+	TEST_ASSERT_EQUAL_UINT(1u, s_gateway.nodes[NODE_ID].child_event_record[1]);
+	TEST_ASSERT_EQUAL_MEMORY("OLD123", &s_gateway.nodes[NODE_ID].child_event_record[2],
+				  HQ_CAN_GATEWAY_EVENT_DATA_SIZE);
+	TEST_ASSERT_TRUE(s_gateway.nodes[NODE_ID].child_tpdos[0].event_seq_valid);
+	TEST_ASSERT_EQUAL_UINT(4u, s_gateway.nodes[NODE_ID].child_tpdos[0].event_seq);
+
+	set_sdo_event_record(5u, 1u, "ABC123");
+	TEST_ASSERT_TRUE(wait_for(one_event, 2000u));
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_event_ids[0]);
+	TEST_ASSERT_EQUAL_STRING("rfid", hq_integration_stub.child_event_entities[0]);
+	TEST_ASSERT_EQUAL_STRING("tag_detected",
+				 hq_integration_stub.child_event_names[0]);
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+				 hq_integration_stub.child_event_data[0]);
+
+	set_sdo_event_record(5u, 2u, "IGNORE");
+	pump(150u);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
+	set_sdo_event_record(6u, 2u, NULL);
+	TEST_ASSERT_TRUE(wait_for(two_events, 2000u));
+	TEST_ASSERT_EQUAL_STRING("tag_removed", hq_integration_stub.child_event_names[1]);
+	TEST_ASSERT_FALSE(hq_integration_stub.child_event_has_data[1]);
+}
+
+int main(void)
+{
+	UNITY_BEGIN();
+	RUN_TEST(test_identification_discovery_heartbeat_state_and_timeout);
+	RUN_TEST(test_unknown_product_is_an_unsupported_empty_child);
+	RUN_TEST(test_truncated_state_frame_is_ignored);
+	RUN_TEST(test_sdo_response_frame_is_not_decoded_as_state);
+	RUN_TEST(test_event_record_seq_change_publishes_child_events);
+	RUN_TEST(test_generated_state_entity_reads_event_record_over_sdo);
+	return UNITY_END();
+}

@@ -583,6 +583,11 @@ components:
             Device identifier of the gateway that publishes this document on
             behalf of a child device (a CAN node); absent when the device talks
             to the broker itself.
+        unsupported:
+          type: boolean
+          description: |
+            True when a gateway identified a child but has no device contract
+            that can decode it. Unsupported children have an empty entities array.
         entities:
           type: array
           description: Entity instances of the device contract, in document order.

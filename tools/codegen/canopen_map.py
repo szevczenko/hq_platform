@@ -33,6 +33,16 @@ FAILSAFE_INDEX = 0x2002
 TPDO_COMMUNICATION_BASE = 0x1800
 TPDO_MAPPING_BASE = 0x1A00
 DEFAULT_TPDO_COB_IDS = (0x180, 0x280, 0x380, 0x480)
+#: COB-ID ranges every node uses regardless of its contract; a TPDO base whose
+#: ``base + node_id`` window (node IDs 1..127) reaches into one of these would
+#: collide with another node's SDO or heartbeat traffic, or with the command
+#: frames the gateway transmits on RPDO1.
+RESERVED_COB_ID_RANGES = (
+    (0x200, 0x27F),  # RPDO1 command frames transmitted by the gateway
+    (0x580, 0x5FF),  # SDO server-to-client responses
+    (0x600, 0x67F),  # SDO client-to-server requests
+    (0x700, 0x77F),  # NMT heartbeat and boot-up
+)
 MAX_TPDO_SIZE = 8
 EVENT_DATA_SIZE = 6
 UID_STATE_SIZE = 7
@@ -251,8 +261,17 @@ def validate_mapping(
             or not 0 <= cob_id <= 0x7FF
         ):
             error(f"extra TPDO COB-ID {cob_id!r} is not an 11-bit CAN identifier")
-        else:
-            valid_extras.append(cob_id)
+            continue
+        if any(
+            cob_id + 1 <= high and cob_id + 0x7F >= low
+            for low, high in RESERVED_COB_ID_RANGES
+        ):
+            error(
+                f"extra TPDO COB-ID base 0x{cob_id:03X} overlaps a reserved "
+                "COB-ID range (RPDO1 commands, SDO or heartbeat traffic)"
+            )
+            continue
+        valid_extras.append(cob_id)
     needed = max(0, tpdo_count - len(DEFAULT_TPDO_COB_IDS))
     if len(valid_extras) < needed:
         error(
