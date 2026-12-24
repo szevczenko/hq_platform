@@ -133,6 +133,16 @@ def test_entity_mqtt_component_is_documented_and_requires_entity_and_integration
     )
 
 
+def test_entity_canopen_component_is_documented_and_requires_entity_and_canopen(config):
+    """The CANopen entity adapter is opt-in and requires its runtime and stack."""
+
+    symbol = config.syms["HQ_ENTITY_CANOPEN"]
+    assert is_prompted(symbol), "HQ_ENTITY_CANOPEN"
+    assert is_documented(symbol), "HQ_ENTITY_CANOPEN"
+    assert symbol.str_value == "n"
+    assert {"HQ_ENTITY", "HQ_CANOPEN"} <= expression_names(symbol.direct_dep)
+
+
 def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
     """The adapter timeout is configurable only when the adapter is enabled."""
 
@@ -587,6 +597,10 @@ def test_negative_defconfigs_exist():
 
     assert {"two_integrations.defconfig", "two_integrations_non_thingsboard.defconfig"} <= names
     assert "entity_mqtt_without_entity.defconfig" in names
+    assert {
+        "entity_canopen_without_entity.defconfig",
+        "entity_canopen_without_canopen.defconfig",
+    } <= names
     # The symbols added for the network model and the lifecycle gates are
     # covered by their own negative cases.
     assert {"network_without_wifi.defconfig", "gate_tls_without_mqtt.defconfig"} <= names

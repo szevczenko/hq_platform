@@ -1,0 +1,1286 @@
+#include "hq_entity_canopen.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "301/CO_ODinterface.h"
+#include "CANopen.h"
+
+#define HQ_ENTITY_CANOPEN_STATE_BASE 0x2100u
+#define HQ_ENTITY_CANOPEN_COMMAND_BASE 0x2200u
+#define HQ_ENTITY_CANOPEN_PARAMETER_BASE 0x2300u
+#define HQ_ENTITY_CANOPEN_EVENT_BASE 0x2400u
+#define HQ_ENTITY_CANOPEN_IDENTITY_INDEX 0x1018u
+#define HQ_ENTITY_CANOPEN_GAME_ACTIVE_INDEX 0x2001u
+#define HQ_ENTITY_CANOPEN_FAILSAFE_INDEX 0x2002u
+#define HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE 0x1800u
+#define HQ_ENTITY_CANOPEN_TPDO_MAPPING_BASE 0x1A00u
+#define HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE 6u
+#define HQ_ENTITY_CANOPEN_MAX_MAPPED_ITEMS 256u
+
+extern OD_t *OD;
+
+typedef struct hq_entity_canopen_context hq_entity_canopen_context_t;
+
+typedef struct {
+	hq_entity_canopen_context_t *adapter;
+	const hq_entity_command_desc_t *command;
+	OD_entry_t *entry;
+	OD_extension_t extension;
+	uint8_t *written;
+} hq_entity_canopen_command_binding_t;
+
+typedef struct {
+	hq_entity_canopen_context_t *adapter;
+	const hq_entity_desc_t *entity;
+	const hq_entity_field_desc_t *field;
+	OD_entry_t *entry;
+	OD_extension_t extension;
+	char *string_data[2];
+	size_t string_capacity;
+	unsigned int active_string;
+} hq_entity_canopen_parameter_binding_t;
+
+typedef struct {
+	const hq_entity_command_desc_t *command;
+	hq_entity_value_t *values;
+	size_t count;
+	uint8_t *strings;
+} hq_entity_canopen_command_slot_t;
+
+struct hq_entity_canopen_context {
+	hq_entity_t *dev;
+	hq_entity_canopen_config_t config;
+	CO_t *co;
+	hq_entity_canopen_command_binding_t *commands;
+	size_t command_count;
+	hq_entity_canopen_parameter_binding_t *parameters;
+	size_t parameter_count;
+	hq_entity_canopen_command_slot_t *slots;
+	size_t queue_size;
+	size_t queue_head;
+	size_t queue_tail;
+	size_t queue_count;
+	size_t max_command_params;
+	size_t max_command_string;
+	OD_entry_t *game_entry;
+	OD_extension_t game_extension;
+	bool callbacks_registered;
+	bool od_error;
+	bool stepped;
+	bool started;
+	uint32_t last_step_ms;
+};
+
+static hq_entity_canopen_context_t s_adapter;
+
+static void keep_first_error(hq_entity_canopen_result_t *first,
+			     hq_entity_canopen_result_t result)
+{
+	if (*first == HQ_ENTITY_CANOPEN_OK && result != HQ_ENTITY_CANOPEN_OK) {
+		*first = result;
+	}
+}
+
+static bool find_entity_index(const hq_entity_t *dev, const char *id,
+			      size_t *result)
+{
+	size_t index;
+
+	if (id == NULL) {
+		return false;
+	}
+	for (index = 0; index < dev->desc->entity_count; index++) {
+		if (strcmp(dev->desc->entities[index].id, id) == 0) {
+			*result = index;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_configure_command(const hq_entity_command_desc_t *command)
+{
+	return command->wire_name != NULL &&
+	       strcmp(command->wire_name, "configure") == 0;
+}
+
+static size_t count_commands(const hq_entity_device_desc_t *desc)
+{
+	size_t count = 0u;
+	size_t index;
+
+	for (index = 0; index < desc->command_count; index++) {
+		if (!is_configure_command(&desc->commands[index])) {
+			count++;
+		}
+	}
+	for (index = 0; index < desc->entity_count; index++) {
+		count += desc->entities[index].command_count;
+	}
+	return count;
+}
+
+static size_t count_parameters(const hq_entity_device_desc_t *desc)
+{
+	size_t count = desc->parameter_count;
+	size_t index;
+
+	for (index = 0; index < desc->entity_count; index++) {
+		count += desc->entities[index].parameter_count;
+	}
+	return count;
+}
+
+static size_t tpdo_number(const hq_entity_device_desc_t *desc,
+			  size_t entity_index)
+{
+	size_t index;
+	size_t number = 0u;
+
+	for (index = 0; index <= entity_index; index++) {
+		const hq_entity_desc_t *entity = &desc->entities[index];
+
+		if (entity->state_count > 0u || entity->event_count > 0u) {
+			number++;
+		}
+	}
+	return number;
+}
+
+static size_t enum_width(size_t value_count)
+{
+	if (value_count <= 0x100u) {
+		return 1u;
+	}
+	if (value_count <= 0x10000u) {
+		return 2u;
+	}
+	return 4u;
+}
+
+static size_t field_width(const hq_entity_field_desc_t *field,
+			  size_t string_size)
+{
+	switch (field->type) {
+	case HQ_ENTITY_VALUE_BOOL:
+		return 1u;
+	case HQ_ENTITY_VALUE_UINT:
+	case HQ_ENTITY_VALUE_INT:
+	case HQ_ENTITY_VALUE_FLOAT:
+		return 4u;
+	case HQ_ENTITY_VALUE_ENUM:
+		return enum_width(field->enum_value_count);
+	case HQ_ENTITY_VALUE_STRING:
+		return string_size;
+	case HQ_ENTITY_VALUE_NONE:
+	default:
+		return 0u;
+	}
+}
+
+static uint32_t read_uint(const uint8_t *data, size_t width)
+{
+	uint32_t value = 0u;
+	size_t index;
+
+	for (index = 0; index < width; index++) {
+		value |= (uint32_t)data[index] << (index * 8u);
+	}
+	return value;
+}
+
+static void write_uint(uint8_t *data, size_t width, uint32_t value)
+{
+	size_t index;
+
+	for (index = 0; index < width; index++) {
+		data[index] = (uint8_t)(value >> (index * 8u));
+	}
+}
+
+static ODR_t encode_value(uint8_t *destination, size_t capacity,
+			  const hq_entity_field_desc_t *field,
+			  const hq_entity_value_t *value, size_t string_size,
+			  bool terminate_string)
+{
+	size_t width = field_width(field, string_size);
+	size_t index;
+
+	if (width == 0u || value->type != field->type) {
+		return ODR_TYPE_MISMATCH;
+	}
+	if (field->type == HQ_ENTITY_VALUE_STRING) {
+		size_t length;
+		size_t required = width + (terminate_string ? 1u : 0u);
+
+		if (value->as.string == NULL) {
+			return ODR_INVALID_VALUE;
+		}
+		length = strlen(value->as.string);
+		if (length > width) {
+			return ODR_DATA_LONG;
+		}
+		if (capacity < required) {
+			return ODR_DEV_INCOMPAT;
+		}
+		memset(destination, 0, required);
+		memcpy(destination, value->as.string, length);
+		return ODR_OK;
+	}
+	if (capacity < width) {
+		return ODR_DEV_INCOMPAT;
+	}
+	switch (field->type) {
+	case HQ_ENTITY_VALUE_BOOL:
+		destination[0] = value->as.boolean ? 1u : 0u;
+		break;
+	case HQ_ENTITY_VALUE_UINT:
+		write_uint(destination, width, value->as.uint_value);
+		break;
+	case HQ_ENTITY_VALUE_INT:
+		write_uint(destination, width, (uint32_t)value->as.int_value);
+		break;
+	case HQ_ENTITY_VALUE_FLOAT: {
+		uint32_t bits;
+
+		memcpy(&bits, &value->as.float_value, sizeof(bits));
+		write_uint(destination, width, bits);
+		break;
+	}
+	case HQ_ENTITY_VALUE_ENUM:
+		if (value->as.string == NULL) {
+			return ODR_INVALID_VALUE;
+		}
+		for (index = 0; index < field->enum_value_count; index++) {
+			if (field->enum_values[index] != NULL &&
+			    strcmp(field->enum_values[index], value->as.string) == 0) {
+				write_uint(destination, width, (uint32_t)index);
+				return ODR_OK;
+			}
+		}
+		return ODR_INVALID_VALUE;
+	case HQ_ENTITY_VALUE_NONE:
+	case HQ_ENTITY_VALUE_STRING:
+	default:
+		return ODR_TYPE_MISMATCH;
+	}
+	return ODR_OK;
+}
+
+static ODR_t decode_value(const OD_stream_t *stream,
+			  const hq_entity_field_desc_t *field,
+			  char *string_destination, size_t string_capacity,
+			  hq_entity_value_t *value)
+{
+	size_t width = field_width(field, stream->dataLength);
+	const uint8_t *source = stream->dataOrig;
+	uint32_t raw;
+
+	memset(value, 0, sizeof(*value));
+	value->id = field->id;
+	value->type = field->type;
+	if (source == NULL || width == 0u) {
+		return ODR_TYPE_MISMATCH;
+	}
+	if (field->type == HQ_ENTITY_VALUE_STRING) {
+		const char *terminator;
+		size_t length;
+
+		if (string_destination == NULL || string_capacity <= width) {
+			return ODR_NO_RESOURCE;
+		}
+		terminator = memchr(source, '\0', width + 1u);
+		if (terminator == NULL) {
+			return ODR_DATA_LONG;
+		}
+		length = (size_t)(terminator - (const char *)source);
+		memcpy(string_destination, source, length + 1u);
+		value->as.string = string_destination;
+		return ODR_OK;
+	}
+	if (stream->dataLength != width) {
+		return ODR_TYPE_MISMATCH;
+	}
+	raw = read_uint(source, width);
+	switch (field->type) {
+	case HQ_ENTITY_VALUE_BOOL:
+		if (raw > 1u) {
+			return ODR_INVALID_VALUE;
+		}
+		value->as.boolean = raw != 0u;
+		break;
+	case HQ_ENTITY_VALUE_UINT:
+		value->as.uint_value = raw;
+		break;
+	case HQ_ENTITY_VALUE_INT:
+		value->as.int_value = (int32_t)raw;
+		break;
+	case HQ_ENTITY_VALUE_FLOAT: {
+		uint32_t bits = raw;
+
+		memcpy(&value->as.float_value, &bits, sizeof(bits));
+		break;
+	}
+	case HQ_ENTITY_VALUE_ENUM:
+		if (raw >= field->enum_value_count ||
+		    field->enum_values[raw] == NULL) {
+			return ODR_INVALID_VALUE;
+		}
+		value->as.string = field->enum_values[raw];
+		break;
+	case HQ_ENTITY_VALUE_NONE:
+	case HQ_ENTITY_VALUE_STRING:
+	default:
+		return ODR_TYPE_MISMATCH;
+	}
+	return ODR_OK;
+}
+
+static ODR_t store_original(OD_entry_t *entry, uint8_t subindex,
+			    const hq_entity_field_desc_t *field,
+			    const hq_entity_value_t *value)
+{
+	OD_IO_t io;
+	ODR_t result = OD_getSub(entry, subindex, &io, true);
+	size_t width;
+
+	if (result != ODR_OK) {
+		return result;
+	}
+	if (io.stream.dataOrig == NULL) {
+		return ODR_SUB_NOT_EXIST;
+	}
+	width = field_width(field, io.stream.dataLength);
+	if (field->type != HQ_ENTITY_VALUE_STRING &&
+	    io.stream.dataLength != width) {
+		return ODR_TYPE_MISMATCH;
+	}
+	return encode_value(io.stream.dataOrig, io.stream.dataLength +
+					 (field->type == HQ_ENTITY_VALUE_STRING ? 1u : 0u),
+			    field, value, io.stream.dataLength, true);
+}
+
+static ODR_t load_original(OD_entry_t *entry, uint8_t subindex,
+			   const hq_entity_field_desc_t *field,
+			   char *string_destination, size_t string_capacity,
+			   hq_entity_value_t *value)
+{
+	OD_IO_t io;
+	ODR_t result = OD_getSub(entry, subindex, &io, true);
+
+	if (result != ODR_OK) {
+		return result;
+	}
+	return decode_value(&io.stream, field, string_destination,
+			    string_capacity, value);
+}
+
+static ODR_t sync_parameter(hq_entity_canopen_parameter_binding_t *binding)
+{
+	hq_entity_value_t value;
+	const char *entity_id = binding->entity != NULL ? binding->entity->id : NULL;
+	hq_entity_status_t status = hq_entity_param_get(
+		binding->adapter->dev, entity_id, binding->field->id, &value);
+
+	if (status != HQ_ENTITY_OK) {
+		return ODR_IDX_NOT_EXIST;
+	}
+	return store_original(binding->entry, 1u, binding->field, &value);
+}
+
+static ODR_t sync_flag(OD_entry_t *entry, bool value)
+{
+	hq_entity_field_desc_t field = { .id = "flag",
+					 .type = HQ_ENTITY_VALUE_BOOL };
+	hq_entity_value_t typed = { .id = "flag",
+				    .type = HQ_ENTITY_VALUE_BOOL,
+				    .as.boolean = value };
+
+	return store_original(entry, 1u, &field, &typed);
+}
+
+static ODR_t entity_status_to_odr(hq_entity_status_t status)
+{
+	switch (status) {
+	case HQ_ENTITY_OK:
+		return ODR_OK;
+	case HQ_ENTITY_ERR_INVALID_ARGUMENT:
+	case HQ_ENTITY_ERR_TYPE_MISMATCH:
+		return ODR_TYPE_MISMATCH;
+	case HQ_ENTITY_ERR_INSUFFICIENT_STORAGE:
+		return ODR_NO_RESOURCE;
+	case HQ_ENTITY_ERR_STORE:
+		return ODR_DATA_TRANSF;
+	case HQ_ENTITY_ERR_NOT_INITIALIZED:
+		return ODR_DATA_DEV_STATE;
+	case HQ_ENTITY_ERR_INVALID_PARAM:
+	case HQ_ENTITY_ERR_REJECTED:
+	case HQ_ENTITY_ERR_NOT_FOUND:
+	case HQ_ENTITY_ERR_UNKNOWN_COMMAND:
+		return ODR_INVALID_VALUE;
+	default:
+		return ODR_GENERAL;
+	}
+}
+
+static bool written_get(const hq_entity_canopen_command_binding_t *binding,
+			size_t parameter_index)
+{
+	return (binding->written[parameter_index / 8u] &
+		(uint8_t)(1u << (parameter_index % 8u))) != 0u;
+}
+
+static void written_set(hq_entity_canopen_command_binding_t *binding,
+			size_t parameter_index)
+{
+	binding->written[parameter_index / 8u] |=
+		(uint8_t)(1u << (parameter_index % 8u));
+}
+
+static ODR_t queue_command(hq_entity_canopen_command_binding_t *binding)
+{
+	hq_entity_canopen_context_t *adapter = binding->adapter;
+	hq_entity_canopen_command_slot_t *slot;
+	size_t index;
+
+	if (adapter->queue_count >= adapter->queue_size) {
+		return ODR_NO_RESOURCE;
+	}
+	slot = &adapter->slots[adapter->queue_head];
+	slot->command = binding->command;
+	slot->count = 0u;
+	for (index = 0; index < binding->command->param_count; index++) {
+		const hq_entity_field_desc_t *field = &binding->command->params[index];
+		char *string_destination = NULL;
+		size_t string_capacity = 0u;
+		ODR_t result;
+
+		if (!written_get(binding, index)) {
+			continue;
+		}
+		if (field->type == HQ_ENTITY_VALUE_STRING) {
+			string_destination = (char *)slot->strings +
+				slot->count * adapter->max_command_string;
+			string_capacity = adapter->max_command_string;
+		}
+		result = load_original(binding->entry, (uint8_t)(index + 2u),
+				       field, string_destination, string_capacity,
+				       &slot->values[slot->count]);
+		if (result != ODR_OK) {
+			return result;
+		}
+		slot->count++;
+	}
+	adapter->queue_head = (adapter->queue_head + 1u) % adapter->queue_size;
+	adapter->queue_count++;
+	if (binding->command->param_count > 0u) {
+		memset(binding->written, 0,
+		       (binding->command->param_count + 7u) / 8u);
+	}
+	return ODR_OK;
+}
+
+static ODR_t command_write(OD_stream_t *stream, const void *buf,
+			   OD_size_t count, OD_size_t *count_written)
+{
+	hq_entity_canopen_command_binding_t *binding = stream->object;
+	ODR_t result;
+
+	if (stream->subIndex == 0u) {
+		return ODR_READONLY;
+	}
+	if (stream->subIndex > binding->command->param_count + 1u) {
+		return ODR_SUB_NOT_EXIST;
+	}
+	result = OD_writeOriginal(stream, buf, count, count_written);
+	if (result != ODR_OK && result != ODR_PARTIAL) {
+		return result;
+	}
+	if (stream->subIndex == 1u) {
+		return result == ODR_OK ? queue_command(binding) : result;
+	}
+	if (result == ODR_OK) {
+		written_set(binding, stream->subIndex - 2u);
+	}
+	return result;
+}
+
+static ODR_t parameter_read(OD_stream_t *stream, void *buf, OD_size_t count,
+			    OD_size_t *count_read)
+{
+	hq_entity_canopen_parameter_binding_t *binding = stream->object;
+	ODR_t result;
+
+	if (stream->subIndex == 0u) {
+		return OD_readOriginal(stream, buf, count, count_read);
+	}
+	result = sync_parameter(binding);
+	if (result != ODR_OK) {
+		return result;
+	}
+	return OD_readOriginal(stream, buf, count, count_read);
+}
+
+static ODR_t parameter_write(OD_stream_t *stream, const void *buf,
+			     OD_size_t count, OD_size_t *count_written)
+{
+	hq_entity_canopen_parameter_binding_t *binding = stream->object;
+	hq_entity_value_t value;
+	hq_entity_status_t status;
+	char *candidate = NULL;
+	size_t candidate_capacity = 0u;
+	const char *entity_id = binding->entity != NULL ? binding->entity->id : NULL;
+	ODR_t result;
+
+	if (stream->subIndex == 0u) {
+		return ODR_READONLY;
+	}
+	if (stream->subIndex != 1u) {
+		return ODR_SUB_NOT_EXIST;
+	}
+	result = OD_writeOriginal(stream, buf, count, count_written);
+	if (result != ODR_OK) {
+		return result;
+	}
+	if (binding->field->type == HQ_ENTITY_VALUE_STRING) {
+		unsigned int candidate_index = 1u - binding->active_string;
+
+		candidate = binding->string_data[candidate_index];
+		candidate_capacity = binding->string_capacity;
+	}
+	result = load_original(binding->entry, 1u, binding->field, candidate,
+			       candidate_capacity, &value);
+	if (result == ODR_OK) {
+		status = hq_entity_param_set(binding->adapter->dev, entity_id,
+					     binding->field->id, &value);
+		if (status == HQ_ENTITY_OK) {
+			if (candidate != NULL) {
+				binding->active_string = 1u - binding->active_string;
+			}
+			result = sync_parameter(binding);
+			return result;
+		}
+		result = entity_status_to_odr(status);
+	}
+	(void)sync_parameter(binding);
+	return result;
+}
+
+static ODR_t game_active_read(OD_stream_t *stream, void *buf, OD_size_t count,
+			      OD_size_t *count_read)
+{
+	hq_entity_canopen_context_t *adapter = stream->object;
+	ODR_t result;
+
+	if (stream->subIndex == 0u) {
+		return OD_readOriginal(stream, buf, count, count_read);
+	}
+	result = sync_flag(adapter->game_entry,
+			   hq_entity_is_game_active(adapter->dev));
+	if (result != ODR_OK) {
+		return result;
+	}
+	return OD_readOriginal(stream, buf, count, count_read);
+}
+
+static ODR_t game_active_write(OD_stream_t *stream, const void *buf,
+			       OD_size_t count, OD_size_t *count_written)
+{
+	hq_entity_canopen_context_t *adapter = stream->object;
+	hq_entity_field_desc_t field = { .id = "game_active",
+					 .type = HQ_ENTITY_VALUE_BOOL };
+	hq_entity_value_t value;
+	hq_entity_status_t status;
+	ODR_t result;
+
+	if (stream->subIndex == 0u) {
+		return ODR_READONLY;
+	}
+	if (stream->subIndex != 1u) {
+		return ODR_SUB_NOT_EXIST;
+	}
+	result = OD_writeOriginal(stream, buf, count, count_written);
+	if (result != ODR_OK) {
+		return result;
+	}
+	result = load_original(adapter->game_entry, 1u, &field, NULL, 0u, &value);
+	if (result == ODR_OK) {
+		status = hq_entity_set_game_active(adapter->dev, value.as.boolean);
+		if (status == HQ_ENTITY_OK) {
+			return sync_flag(adapter->game_entry, value.as.boolean);
+		}
+		result = entity_status_to_odr(status);
+	}
+	(void)sync_flag(adapter->game_entry,
+			hq_entity_is_game_active(adapter->dev));
+	return result;
+}
+
+static void request_tpdo(hq_entity_canopen_context_t *adapter,
+			 size_t entity_index)
+{
+	size_t number = tpdo_number(adapter->dev->desc, entity_index);
+
+	if (number > 0u && adapter->co != NULL) {
+		CO_TPDOsendRequest(&adapter->co->TPDO[number - 1u]);
+	}
+}
+
+static void state_changed(hq_entity_t *dev, const char *entity_id,
+			  const char *field_id,
+			  const hq_entity_value_t *value, void *user)
+{
+	hq_entity_canopen_context_t *adapter = user;
+	const hq_entity_desc_t *entity;
+	const hq_entity_field_desc_t *field = NULL;
+	OD_entry_t *entry;
+	size_t entity_index;
+	size_t field_index;
+	ODR_t result;
+
+	(void)dev;
+	if (!find_entity_index(adapter->dev, entity_id, &entity_index)) {
+		adapter->od_error = true;
+		return;
+	}
+	entity = &adapter->dev->desc->entities[entity_index];
+	for (field_index = 0; field_index < entity->state_count; field_index++) {
+		if (strcmp(entity->state[field_index].id, field_id) == 0) {
+			field = &entity->state[field_index];
+			break;
+		}
+	}
+	if (field == NULL) {
+		adapter->od_error = true;
+		return;
+	}
+	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_STATE_BASE + entity_index));
+	result = store_original(entry, (uint8_t)(field_index + 1u), field, value);
+	if (result != ODR_OK) {
+		adapter->od_error = true;
+		return;
+	}
+	request_tpdo(adapter, entity_index);
+}
+
+static const hq_entity_event_desc_t *find_event_description(
+	const hq_entity_desc_t *entity, const char *event_id)
+{
+	size_t index;
+
+	for (index = 0; index < entity->event_description_count; index++) {
+		if (strcmp(entity->event_descriptions[index].id, event_id) == 0) {
+			return &entity->event_descriptions[index];
+		}
+	}
+	return NULL;
+}
+
+static ODR_t encode_event_data(hq_entity_canopen_context_t *adapter,
+			       const hq_entity_desc_t *entity,
+			       const char *event_id,
+			       const hq_entity_value_t *values, size_t count,
+			       uint8_t data[HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE])
+{
+	const hq_entity_event_desc_t *description =
+		find_event_description(entity, event_id);
+	size_t offset = 0u;
+	size_t index;
+
+	memset(data, 0, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+	if (description != NULL) {
+		if (description->data_count != count) {
+			return ODR_INVALID_VALUE;
+		}
+		for (index = 0; index < count; index++) {
+			const hq_entity_field_desc_t *field = &description->data[index];
+			size_t width = field_width(field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+			ODR_t result;
+
+			if (width == 0u || offset + width > HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE ||
+			    values[index].type != field->type || values[index].id == NULL ||
+			    field->id == NULL || strcmp(values[index].id, field->id) != 0) {
+				return ODR_INVALID_VALUE;
+			}
+			result = encode_value(data + offset,
+					      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE - offset,
+					      field, &values[index],
+					      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE, false);
+			if (result != ODR_OK) {
+				return result;
+			}
+			offset += width;
+		}
+		return ODR_OK;
+	}
+	for (index = 0; index < count; index++) {
+		hq_entity_field_desc_t field = { .id = values[index].id,
+						 .type = values[index].type };
+		size_t width;
+		ODR_t result;
+
+		if (field.type == HQ_ENTITY_VALUE_ENUM) {
+			return ODR_TYPE_MISMATCH;
+		}
+		width = field_width(&field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+		if (width == 0u || offset + width > HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE) {
+			return ODR_DATA_LONG;
+		}
+		result = encode_value(data + offset,
+				      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE - offset,
+				      &field, &values[index],
+				      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE, false);
+		if (result != ODR_OK) {
+			return result;
+		}
+		offset += width;
+	}
+	(void)adapter;
+	return ODR_OK;
+}
+
+static void entity_event(hq_entity_t *dev, const char *entity_id,
+			 const char *event_id, const hq_entity_value_t *values,
+			 size_t count, void *user)
+{
+	hq_entity_canopen_context_t *adapter = user;
+	const hq_entity_desc_t *entity;
+	OD_entry_t *entry;
+	uint8_t sequence = 0u;
+	uint8_t code = 0u;
+	uint8_t data[HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE];
+	size_t entity_index;
+	size_t index;
+	ODR_t result;
+
+	(void)dev;
+	if (!find_entity_index(adapter->dev, entity_id, &entity_index)) {
+		adapter->od_error = true;
+		return;
+	}
+	entity = &adapter->dev->desc->entities[entity_index];
+	for (index = 0; index < entity->event_count; index++) {
+		if (strcmp(entity->events[index], event_id) == 0) {
+			code = (uint8_t)(index + 1u);
+			break;
+		}
+	}
+	if (code == 0u) {
+		adapter->od_error = true;
+		return;
+	}
+	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
+	result = OD_get_u8(entry, 1u, &sequence, true);
+	if (result == ODR_OK) {
+		sequence++;
+		result = OD_set_u8(entry, 1u, sequence, true);
+	}
+	if (result == ODR_OK) {
+		result = OD_set_u8(entry, 2u, code, true);
+	}
+	if (result == ODR_OK) {
+		result = encode_event_data(adapter, entity, event_id, values, count, data);
+	}
+	if (result == ODR_OK) {
+		result = OD_set_value(entry, 3u, data, sizeof(data), true);
+	}
+	if (result != ODR_OK) {
+		adapter->od_error = true;
+	} else if (entity->state_count == 0u) {
+		request_tpdo(adapter, entity_index);
+	}
+}
+
+static ODR_t bind_command(hq_entity_canopen_context_t *adapter,
+			  hq_entity_canopen_command_binding_t *binding,
+			  const hq_entity_command_desc_t *command, size_t index)
+{
+	size_t written_size = (command->param_count + 7u) / 8u;
+
+	memset(binding, 0, sizeof(*binding));
+	binding->adapter = adapter;
+	binding->command = command;
+	binding->entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_COMMAND_BASE + index));
+	if (binding->entry == NULL) {
+		return ODR_IDX_NOT_EXIST;
+	}
+	if (written_size > 0u) {
+		binding->written = calloc(written_size, 1u);
+		if (binding->written == NULL) {
+			return ODR_OUT_OF_MEM;
+		}
+	}
+	binding->extension.object = binding;
+	binding->extension.read = OD_readOriginal;
+	binding->extension.write = command_write;
+	return OD_extension_init(binding->entry, &binding->extension);
+}
+
+static ODR_t bind_parameter(hq_entity_canopen_context_t *adapter,
+			    hq_entity_canopen_parameter_binding_t *binding,
+			    const hq_entity_desc_t *entity,
+			    const hq_entity_field_desc_t *field, size_t index)
+{
+	OD_IO_t io;
+	ODR_t result;
+
+	memset(binding, 0, sizeof(*binding));
+	binding->adapter = adapter;
+	binding->entity = entity;
+	binding->field = field;
+	binding->entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_PARAMETER_BASE + index));
+	if (binding->entry == NULL) {
+		return ODR_IDX_NOT_EXIST;
+	}
+	if (field->type == HQ_ENTITY_VALUE_STRING) {
+		hq_entity_value_t current;
+		const char *entity_id = entity != NULL ? entity->id : NULL;
+		size_t length;
+
+		result = OD_getSub(binding->entry, 1u, &io, true);
+		if (result != ODR_OK) {
+			return result;
+		}
+		binding->string_capacity = io.stream.dataLength + 1u;
+		binding->string_data[0] = calloc(binding->string_capacity, 1u);
+		binding->string_data[1] = calloc(binding->string_capacity, 1u);
+		if (binding->string_data[0] == NULL || binding->string_data[1] == NULL) {
+			return ODR_OUT_OF_MEM;
+		}
+		if (hq_entity_param_get(adapter->dev, entity_id, field->id, &current) ==
+		    HQ_ENTITY_OK) {
+			length = strlen(current.as.string);
+			if (length >= binding->string_capacity) {
+				return ODR_DATA_LONG;
+			}
+			memcpy(binding->string_data[0], current.as.string, length + 1u);
+		}
+	}
+	binding->extension.object = binding;
+	binding->extension.read = parameter_read;
+	binding->extension.write = parameter_write;
+	result = OD_extension_init(binding->entry, &binding->extension);
+	if (result != ODR_OK) {
+		return result;
+	}
+	return sync_parameter(binding);
+}
+
+static int allocate_command_queue(hq_entity_canopen_context_t *adapter)
+{
+	size_t index;
+
+	adapter->slots = calloc(adapter->queue_size, sizeof(*adapter->slots));
+	if (adapter->slots == NULL) {
+		return -1;
+	}
+	if (adapter->max_command_params > 0u && adapter->max_command_string > 0u &&
+	    adapter->max_command_string > SIZE_MAX / adapter->max_command_params) {
+		return -1;
+	}
+	for (index = 0; index < adapter->queue_size; index++) {
+		hq_entity_canopen_command_slot_t *slot = &adapter->slots[index];
+
+		if (adapter->max_command_params > 0u) {
+			slot->values = calloc(adapter->max_command_params,
+					      sizeof(*slot->values));
+			if (slot->values == NULL) {
+				return -1;
+			}
+		}
+		if (adapter->max_command_params > 0u &&
+		    adapter->max_command_string > 0u) {
+			slot->strings = calloc(adapter->max_command_params,
+					       adapter->max_command_string);
+			if (slot->strings == NULL) {
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
+static void release(hq_entity_canopen_context_t *adapter)
+{
+	size_t index;
+
+	if (adapter->callbacks_registered && adapter->dev != NULL) {
+		(void)hq_entity_on_state_change(adapter->dev, NULL, NULL);
+		(void)hq_entity_on_event(adapter->dev, NULL, NULL);
+	}
+	if (adapter->co != NULL) {
+		CO_delete(adapter->co);
+		adapter->co = NULL;
+	}
+	if (adapter->game_entry != NULL) {
+		(void)OD_extension_init(adapter->game_entry, NULL);
+	}
+	if (adapter->commands != NULL) {
+		for (index = 0; index < adapter->command_count; index++) {
+			hq_entity_canopen_command_binding_t *binding =
+				&adapter->commands[index];
+
+			if (binding->entry != NULL) {
+				(void)OD_extension_init(binding->entry, NULL);
+			}
+			free(binding->written);
+		}
+	}
+	if (adapter->parameters != NULL) {
+		for (index = 0; index < adapter->parameter_count; index++) {
+			hq_entity_canopen_parameter_binding_t *binding =
+				&adapter->parameters[index];
+
+			if (binding->entry != NULL) {
+				(void)OD_extension_init(binding->entry, NULL);
+			}
+			free(binding->string_data[0]);
+			free(binding->string_data[1]);
+		}
+	}
+	if (adapter->slots != NULL) {
+		for (index = 0; index < adapter->queue_size; index++) {
+			free(adapter->slots[index].values);
+			free(adapter->slots[index].strings);
+		}
+	}
+	free(adapter->slots);
+	free(adapter->commands);
+	free(adapter->parameters);
+	memset(adapter, 0, sizeof(*adapter));
+}
+
+static hq_entity_canopen_result_t initialize_bindings(
+	hq_entity_canopen_context_t *adapter)
+{
+	const hq_entity_device_desc_t *desc = adapter->dev->desc;
+	size_t command_index = 0u;
+	size_t parameter_index = 0u;
+	size_t index;
+	ODR_t result = ODR_OK;
+
+	adapter->command_count = count_commands(desc);
+	adapter->parameter_count = count_parameters(desc);
+	if (desc->entity_count > HQ_ENTITY_CANOPEN_MAX_MAPPED_ITEMS ||
+	    adapter->command_count > HQ_ENTITY_CANOPEN_MAX_MAPPED_ITEMS ||
+	    adapter->parameter_count > HQ_ENTITY_CANOPEN_MAX_MAPPED_ITEMS) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	if (adapter->command_count > 0u) {
+		adapter->commands = calloc(adapter->command_count,
+					   sizeof(*adapter->commands));
+		if (adapter->commands == NULL) {
+			return HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE;
+		}
+	}
+	if (adapter->parameter_count > 0u) {
+		adapter->parameters = calloc(adapter->parameter_count,
+					     sizeof(*adapter->parameters));
+		if (adapter->parameters == NULL) {
+			return HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE;
+		}
+	}
+	for (index = 0; index < desc->command_count; index++) {
+		const hq_entity_command_desc_t *command = &desc->commands[index];
+
+		if (is_configure_command(command)) {
+			continue;
+		}
+		result = bind_command(adapter, &adapter->commands[command_index],
+				      command, command_index);
+		command_index++;
+		if (result != ODR_OK) {
+			goto od_fail;
+		}
+	}
+	for (index = 0; index < desc->entity_count; index++) {
+		const hq_entity_desc_t *entity = &desc->entities[index];
+		size_t command;
+
+		for (command = 0; command < entity->command_count; command++) {
+			result = bind_command(adapter, &adapter->commands[command_index],
+					      &entity->commands[command], command_index);
+			command_index++;
+			if (result != ODR_OK) {
+				goto od_fail;
+			}
+		}
+	}
+	for (index = 0; index < desc->parameter_count; index++) {
+		result = bind_parameter(adapter, &adapter->parameters[parameter_index],
+					NULL, &desc->parameters[index], parameter_index);
+		parameter_index++;
+		if (result != ODR_OK) {
+			goto od_fail;
+		}
+	}
+	for (index = 0; index < desc->entity_count; index++) {
+		const hq_entity_desc_t *entity = &desc->entities[index];
+		size_t parameter;
+
+		for (parameter = 0; parameter < entity->parameter_count; parameter++) {
+			result = bind_parameter(adapter,
+						&adapter->parameters[parameter_index], entity,
+						&entity->parameters[parameter], parameter_index);
+			parameter_index++;
+			if (result != ODR_OK) {
+				goto od_fail;
+			}
+		}
+	}
+	for (index = 0; index < adapter->command_count; index++) {
+		const hq_entity_command_desc_t *command = adapter->commands[index].command;
+		size_t parameter;
+
+		if (command->param_count > adapter->max_command_params) {
+			adapter->max_command_params = command->param_count;
+		}
+		for (parameter = 0; parameter < command->param_count; parameter++) {
+			if (command->params[parameter].type == HQ_ENTITY_VALUE_STRING) {
+				OD_IO_t io;
+
+				result = OD_getSub(adapter->commands[index].entry,
+						   (uint8_t)(parameter + 2u), &io, true);
+				if (result != ODR_OK) {
+					goto od_fail;
+				}
+				if (io.stream.dataLength + 1u > adapter->max_command_string) {
+					adapter->max_command_string = io.stream.dataLength + 1u;
+				}
+			}
+		}
+	}
+	return HQ_ENTITY_CANOPEN_OK;
+
+od_fail:
+	return result == ODR_OUT_OF_MEM ? HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE :
+					   HQ_ENTITY_CANOPEN_ERR_OD;
+}
+
+static hq_entity_canopen_result_t synchronize_od(
+	hq_entity_canopen_context_t *adapter)
+{
+	const hq_entity_device_desc_t *desc = adapter->dev->desc;
+	OD_entry_t *identity = OD_find(OD, HQ_ENTITY_CANOPEN_IDENTITY_INDEX);
+	OD_entry_t *failsafe = OD_find(OD, HQ_ENTITY_CANOPEN_FAILSAFE_INDEX);
+	size_t entity_index;
+	ODR_t result;
+
+	if (identity == NULL || failsafe == NULL || adapter->game_entry == NULL) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	if (OD_set_u32(identity, 1u, adapter->config.vendor_id, true) != ODR_OK ||
+	    OD_set_u32(identity, 2u, adapter->config.product_code, true) != ODR_OK ||
+	    OD_set_u32(identity, 3u, adapter->config.contract_rev, true) != ODR_OK ||
+	    OD_set_u32(identity, 4u, adapter->config.serial_number, true) != ODR_OK) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
+		const hq_entity_desc_t *entity = &desc->entities[entity_index];
+		size_t field_index;
+
+		if (entity->event_description_count > 0u &&
+		    entity->event_description_count != entity->event_count) {
+			return HQ_ENTITY_CANOPEN_ERR_OD;
+		}
+		for (field_index = 0; field_index < entity->state_count; field_index++) {
+			const hq_entity_field_desc_t *field = &entity->state[field_index];
+			hq_entity_value_t value;
+			OD_entry_t *entry = OD_find(
+				OD, (uint16_t)(HQ_ENTITY_CANOPEN_STATE_BASE + entity_index));
+
+			if (hq_entity_get_state(adapter->dev, entity->id, field->id, &value) !=
+			    HQ_ENTITY_OK) {
+				return HQ_ENTITY_CANOPEN_ERR_OD;
+			}
+			result = store_original(entry, (uint8_t)(field_index + 1u),
+						field, &value);
+			if (result != ODR_OK) {
+				return HQ_ENTITY_CANOPEN_ERR_OD;
+			}
+		}
+		if (entity->event_count > 0u) {
+			OD_entry_t *entry = OD_find(
+				OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
+			uint8_t data[HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE] = { 0 };
+
+			if (OD_set_u8(entry, 1u, 0u, true) != ODR_OK ||
+			    OD_set_u8(entry, 2u, 0u, true) != ODR_OK ||
+			    OD_set_value(entry, 3u, data, sizeof(data), true) != ODR_OK) {
+				return HQ_ENTITY_CANOPEN_ERR_OD;
+			}
+		}
+		if (entity->state_count > 0u || entity->event_count > 0u) {
+			size_t number = tpdo_number(desc, entity_index);
+
+			if (OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE +
+						  number - 1u)) == NULL ||
+			    OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_TPDO_MAPPING_BASE +
+						  number - 1u)) == NULL) {
+				return HQ_ENTITY_CANOPEN_ERR_OD;
+			}
+		}
+	}
+	result = sync_flag(adapter->game_entry,
+			   hq_entity_is_game_active(adapter->dev));
+	if (result != ODR_OK) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	result = sync_flag(failsafe, hq_entity_is_failsafe(adapter->dev));
+	return result == ODR_OK ? HQ_ENTITY_CANOPEN_OK : HQ_ENTITY_CANOPEN_ERR_OD;
+}
+
+hq_entity_canopen_result_t hq_entity_canopen_start(
+	hq_entity_t *dev, const hq_entity_canopen_config_t *config)
+{
+	hq_entity_canopen_context_t *adapter = &s_adapter;
+	hq_entity_canopen_result_t result;
+	uint32_t error_info = 0u;
+	CO_ReturnError_t canopen_result;
+
+	if (dev == NULL || config == NULL || config->can == NULL ||
+	    config->node_id == 0u || config->node_id > 127u ||
+	    config->command_queue_size > HQ_ENTITY_CANOPEN_MAX_COMMAND_QUEUE_SIZE) {
+		return HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT;
+	}
+	if (!dev->initialized || dev->desc == NULL) {
+		return HQ_ENTITY_CANOPEN_ERR_NOT_INITIALIZED;
+	}
+	if (OD == NULL) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	if (adapter->started) {
+		return HQ_ENTITY_CANOPEN_ERR_ALREADY_INITIALIZED;
+	}
+	memset(adapter, 0, sizeof(*adapter));
+	adapter->dev = dev;
+	adapter->config = *config;
+	adapter->queue_size = config->command_queue_size != 0u ?
+				      config->command_queue_size :
+				      HQ_ENTITY_CANOPEN_DEFAULT_COMMAND_QUEUE_SIZE;
+	adapter->game_entry = OD_find(OD, HQ_ENTITY_CANOPEN_GAME_ACTIVE_INDEX);
+	if (adapter->game_entry == NULL) {
+		result = HQ_ENTITY_CANOPEN_ERR_OD;
+		goto fail;
+	}
+	adapter->game_extension.object = adapter;
+	adapter->game_extension.read = game_active_read;
+	adapter->game_extension.write = game_active_write;
+	if (OD_extension_init(adapter->game_entry, &adapter->game_extension) != ODR_OK) {
+		result = HQ_ENTITY_CANOPEN_ERR_OD;
+		goto fail;
+	}
+	result = initialize_bindings(adapter);
+	if (result != HQ_ENTITY_CANOPEN_OK) {
+		goto fail;
+	}
+	if (allocate_command_queue(adapter) != 0) {
+		result = HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE;
+		goto fail;
+	}
+	result = synchronize_od(adapter);
+	if (result != HQ_ENTITY_CANOPEN_OK) {
+		goto fail;
+	}
+	adapter->co = CO_new(NULL, NULL);
+	if (adapter->co == NULL) {
+		result = HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE;
+		goto fail;
+	}
+	canopen_result = CO_CANinit(adapter->co, config->can, 0u);
+	if (canopen_result == CO_ERROR_NO) {
+		canopen_result = CO_CANopenInit(
+			adapter->co, NULL, NULL, OD, NULL, 0u, 500u, 1000u, 1000u,
+			false, config->node_id, &error_info);
+	}
+	if (canopen_result == CO_ERROR_NO) {
+		canopen_result = CO_CANopenInitPDO(adapter->co, adapter->co->em, OD,
+						   config->node_id, &error_info);
+	}
+	if (canopen_result != CO_ERROR_NO) {
+		result = HQ_ENTITY_CANOPEN_ERR_CANOPEN;
+		goto fail;
+	}
+	CO_CANsetNormalMode(adapter->co->CANmodule);
+	if (hq_entity_on_state_change(dev, state_changed, adapter) != HQ_ENTITY_OK) {
+		result = HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT;
+		goto fail;
+	}
+	adapter->callbacks_registered = true;
+	if (hq_entity_on_event(dev, entity_event, adapter) != HQ_ENTITY_OK) {
+		result = HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT;
+		goto fail;
+	}
+	adapter->started = true;
+	return HQ_ENTITY_CANOPEN_OK;
+
+fail:
+	release(adapter);
+	return result;
+}
+
+hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
+						  uint32_t now_ms)
+{
+	hq_entity_canopen_context_t *adapter = &s_adapter;
+	hq_entity_canopen_result_t result = HQ_ENTITY_CANOPEN_OK;
+	uint32_t elapsed_us;
+	bool_t syncWas;
+	OD_entry_t *failsafe;
+	ODR_t od_result;
+
+	if (dev == NULL || !adapter->started || adapter->dev != dev) {
+		return HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT;
+	}
+	elapsed_us = adapter->stepped ?
+			     (uint32_t)(now_ms - adapter->last_step_ms) * 1000u : 0u;
+	adapter->last_step_ms = now_ms;
+	adapter->stepped = true;
+	failsafe = OD_find(OD, HQ_ENTITY_CANOPEN_FAILSAFE_INDEX);
+	od_result = sync_flag(adapter->game_entry, hq_entity_is_game_active(dev));
+	if (od_result == ODR_OK) {
+		od_result = sync_flag(failsafe, hq_entity_is_failsafe(dev));
+	}
+	if (od_result != ODR_OK) {
+		keep_first_error(&result, HQ_ENTITY_CANOPEN_ERR_OD);
+	}
+	(void)CO_process(adapter->co, false, elapsed_us, NULL);
+	syncWas = CO_process_SYNC(adapter->co, elapsed_us, NULL);
+	CO_process_RPDO(adapter->co, syncWas, elapsed_us, NULL);
+	while (adapter->queue_count > 0u) {
+		hq_entity_canopen_command_slot_t *slot =
+			&adapter->slots[adapter->queue_tail];
+		hq_entity_command_result_t command_result = { 0 };
+		hq_entity_status_t status = hq_entity_dispatch(
+			dev, slot->command->wire_name, slot->values, slot->count,
+			&command_result);
+
+		adapter->queue_tail = (adapter->queue_tail + 1u) % adapter->queue_size;
+		adapter->queue_count--;
+		if (status != HQ_ENTITY_OK) {
+			keep_first_error(&result, HQ_ENTITY_CANOPEN_ERR_COMMAND);
+		}
+	}
+	od_result = sync_flag(adapter->game_entry, hq_entity_is_game_active(dev));
+	if (od_result == ODR_OK) {
+		od_result = sync_flag(failsafe, hq_entity_is_failsafe(dev));
+	}
+	if (od_result != ODR_OK) {
+		keep_first_error(&result, HQ_ENTITY_CANOPEN_ERR_OD);
+	}
+	CO_process_TPDO(adapter->co, syncWas, elapsed_us, NULL);
+	if (adapter->od_error) {
+		keep_first_error(&result, HQ_ENTITY_CANOPEN_ERR_OD);
+		adapter->od_error = false;
+	}
+	return result;
+}
+
+void hq_entity_canopen_stop(hq_entity_t *dev)
+{
+	if (!s_adapter.started || s_adapter.dev != dev) {
+		return;
+	}
+	release(&s_adapter);
+}

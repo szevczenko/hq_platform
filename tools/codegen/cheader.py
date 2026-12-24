@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from asyncapi import TOPIC_PREFIX, MqttContract, Topic
-from contract import Command, ContractError, DeviceContract, ValueField
+from contract import Command, ContractError, DeviceContract, Event, ValueField
 
 TOPICS_HEADER_NAME = "hq_mqtt_topics.h"
 TOPICS_HEADER_GUARD = "HQ_MQTT_TOPICS_H"
@@ -363,11 +363,15 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
         names = {
             "state": f"{base}_state",
             "events": f"{base}_events",
+            "event_descriptions": f"{base}_events_descriptions",
             "commands": f"{base}_commands",
             "parameters": f"{base}_parameters",
         }
         out.extend(_render_entity_fields(names["state"], entity.state))
-        out.extend(_render_entity_events(names["events"], entity.events))
+        event_definitions = entity.event_definitions
+        if len(event_definitions) != len(entity.events):
+            event_definitions = tuple(Event(id=event_id) for event_id in entity.events)
+        out.extend(_render_entity_events(names["events"], event_definitions))
         out.extend(_render_entity_commands(names["commands"], entity.commands))
         out.extend(_render_entity_fields(names["parameters"], entity.parameters))
         entities.append((entity, names))
@@ -395,6 +399,10 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
                 name = names[member]
                 out.append(f"\t\t.{member} = {_table_pointer(name, count)},")
                 out.append(f"\t\t.{count_members[member]} = {count}u,")
+            out.append(
+                f"\t\t.event_descriptions = {_table_pointer(names['event_descriptions'], len(entity.events))},"
+            )
+            out.append(f"\t\t.event_description_count = {len(entity.events)}u,")
             out.append("\t},")
         out.append("};")
         out.append("")
@@ -459,12 +467,24 @@ def _render_entity_fields(name: str, fields: Sequence[ValueField]) -> list[str]:
     return out
 
 
-def _render_entity_events(name: str, events: Sequence[str]) -> list[str]:
+def _render_entity_events(name: str, events: Sequence[Event]) -> list[str]:
     if not events:
         return []
     out = [f"static const char *const {name}[] = {{"]
     for event in events:
-        out.append(f"\t{_c_string(event)},")
+        out.append(f"\t{_c_string(event.id)},")
+    out.extend(["};", ""])
+    for event in events:
+        out.extend(_render_entity_fields(f"{name}_{_ident(event.id)}_data", event.data))
+    descriptions_name = f"{name}_descriptions"
+    out.append(f"static const hq_entity_event_desc_t {descriptions_name}[] = {{")
+    for event in events:
+        data_name = f"{name}_{_ident(event.id)}_data"
+        out.append("\t{")
+        out.append(f"\t\t.id = {_c_string(event.id)},")
+        out.append(f"\t\t.data = {_table_pointer(data_name, len(event.data))},")
+        out.append(f"\t\t.data_count = {len(event.data)}u,")
+        out.append("\t},")
     out.extend(["};", ""])
     return out
 

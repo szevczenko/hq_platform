@@ -67,5 +67,6 @@ components:
   hq_homeassistant: integrations
   hq_nodered: integrations
   hq_entity_mqtt: integrations
+  hq_entity_canopen: integrations
   # tools
   hq_cmd: tools

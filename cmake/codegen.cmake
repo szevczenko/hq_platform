@@ -143,7 +143,7 @@ function(hq_codegen_canopen_od device output)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${HQ_CODEGEN_OUT_DIR}"
     COMMAND "${HQ_PYTHON_EXECUTABLE}" "${HQ_CODEGEN_TOOL_DIR}/generate.py"
             "${_hq_device}"
-            --canopen-od "${HQ_CODEGEN_OUT_DIR}"
+            --canopen-od "${_hq_od_dir}"
             --entities-dir "${HQ_ENTITY_CONTRACTS_DIR}"
             ${_hq_cob_id_args}
     DEPENDS "${_hq_device}" "${HQ_DEVICE_SCHEMA}"

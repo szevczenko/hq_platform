@@ -112,6 +112,50 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building hq_entity_mqtt adapter test application (hq_entity_mqtt_tests)")
   endif()
 
+  if(CONFIG_HQ_ENTITY_CANOPEN AND HQ_BUILD_TESTS)
+    include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
+    hq_codegen_require_python()
+    set(HQ_ENTITY_CANOPEN_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity_canopen)
+    set(HQ_ENTITY_CANOPEN_TEST_CONTRACT
+      ${HQ_ENTITY_CANOPEN_TEST_DIR}/hq_entity_canopen_test.yaml)
+    hq_codegen_contract_header(
+      ${HQ_ENTITY_CANOPEN_TEST_CONTRACT}
+      HQ_ENTITY_CANOPEN_TEST_CONTRACT_HEADER)
+    hq_codegen_canopen_od(
+      ${HQ_ENTITY_CANOPEN_TEST_CONTRACT}
+      HQ_ENTITY_CANOPEN_TEST_OD_SOURCES)
+
+    add_library(hq_entity_canopen_test_stack STATIC
+      ${HQ_CANOPEN_NODE_SOURCE}
+      ${HQ_ENTITY_CANOPEN_TEST_OD_SOURCES})
+    target_include_directories(hq_entity_canopen_test_stack
+      PUBLIC ${HQ_CODEGEN_OUT_DIR}/canopen_hq_entity_canopen_test)
+    target_link_libraries(hq_entity_canopen_test_stack PUBLIC hq_canopen)
+
+    add_executable(hq_entity_canopen_tests
+      ${HQ_ENTITY_CANOPEN_TEST_DIR}/hq_entity_canopen_test.c
+      ${HQ_ENTITY_CANOPEN_TEST_CONTRACT_HEADER})
+    target_include_directories(hq_entity_canopen_tests
+      PRIVATE ${HQ_CODEGEN_OUT_DIR}
+              ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix)
+    target_compile_options(hq_entity_canopen_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_entity_canopen_tests
+      hq_entity_canopen
+      hq_entity_canopen_test_stack
+      hq_entity
+      hq_can
+      hq_hal
+      hq_osal
+      unity
+      pthread)
+    add_test(NAME hq_entity_canopen_tests COMMAND hq_entity_canopen_tests)
+    set_tests_properties(hq_entity_canopen_tests PROPERTIES
+      LABELS "unit;integrations;entity;canopen" TIMEOUT 60)
+
+    message(STATUS "Tests: Building hq_entity_canopen virtual-bus test application")
+  endif()
+
   # ---- hq_puzzle domain logic tests ----
   # The component is pure logic as well: the tests drive the vtable with a
   # recording ops table, the persistent configuration with an in-memory store

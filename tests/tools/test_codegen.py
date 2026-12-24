@@ -2600,9 +2600,10 @@ def test_canopen_od_cmake_helper_generates_all_outputs(tmp_path):
         check=False,
     )
     assert built.returncode == 0, built.stdout + built.stderr
-    assert (out_dir / "OD.c").is_file()
-    assert (out_dir / "OD.h").is_file()
-    assert (out_dir / "hq_contract_er_multi_io_canopen.h").is_file()
+    generated_dir = out_dir / "canopen_er_multi_io"
+    assert (generated_dir / "OD.c").is_file()
+    assert (generated_dir / "OD.h").is_file()
+    assert (generated_dir / "hq_contract_er_multi_io_canopen.h").is_file()
 
 
 def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path):

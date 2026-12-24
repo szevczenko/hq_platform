@@ -24,7 +24,8 @@ hq_platform/
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard,
-│                   hq_homeassistant, hq_nodered, hq_entity_mqtt
+│                   hq_homeassistant, hq_nodered, hq_entity_mqtt,
+│                   hq_entity_canopen
 └─ tools/           hq_cmd
 ```
 
@@ -38,7 +39,7 @@ The paths below `src/` are the ones that exist in this tree:
 | io | `src/io/hq_input`, `src/io/hq_output` |
 | domain | `src/domain/hq_liveness`, `src/domain/hq_entity`, `src/domain/hq_entity_blocks`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
-| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered`, `src/integrations/hq_entity_mqtt` |
+| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered`, `src/integrations/hq_entity_mqtt`, `src/integrations/hq_entity_canopen` |
 | tools | `src/tools/hq_cmd` |
 
 The I/O layer provides debounced inputs and `hq_output`, which drives one HAL
@@ -141,6 +142,12 @@ Consequences visible in the current tree:
   and publishes a complete JSON state document whenever its contents change.
   Controller heartbeats are also consumed by the stepping task, which marks
   the game active and applies the configured heartbeat timeout.
+* `hq_entity_canopen` connects one `hq_entity` device to a contract-generated
+  CANopen object dictionary and owns its CANopenNode instance. State changes
+  update OD entries and request TPDOs, command triggers queue dispatch into the
+  stepping task, parameter writes use entity validation and SDO abort codes,
+  and events update per-entity sequence records. The caller supplies the CAN
+  service, node ID, identity values and serial number.
 * `hq_cmd` is diagnostic tooling. `tools/layers.yml` gives the tools layer
   access to every layer below it (the CLI exposes the commands of the modules
   the configuration enables), and no layer may depend on tools, so the graph
@@ -185,9 +192,9 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
 | `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
 | `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
@@ -206,8 +213,9 @@ The core components enabled by every profile are `hq_osal`, `hq_storage`,
 are opt-in and default to `n`. `hq_liveness`, `hq_entity` and `hq_puzzle` are pure
 logic; `hq_entity_blocks` connects entities to the injected I/O interfaces.
 `hq_entity_mqtt` is likewise opt-in and connects the entity runtime to the
-integration contract. `posix` enables all four domain components and the MQTT
-adapter, and `posix_core_only` enables `hq_liveness` and `hq_puzzle`, keeping
+integration contract; `hq_entity_canopen` connects it to a generated CANopen
+OD. `posix` enables all four domain components and both entity adapters, and
+`posix_core_only` enables `hq_liveness` and `hq_puzzle`, keeping
 the domain unit tests (`ctest -L domain`) in the gate; the
 latter profile runs `ctest -L unit`. The profile table lists the components each
 profile enables. `hq_cmd` remains optional: the core-only profile ships it as

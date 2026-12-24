@@ -53,6 +53,12 @@ typedef struct hq_entity_command_desc {
 	size_t param_count;
 } hq_entity_command_desc_t;
 
+typedef struct hq_entity_event_desc {
+	const char *id;
+	const hq_entity_field_desc_t *data;
+	size_t data_count;
+} hq_entity_event_desc_t;
+
 typedef struct hq_entity_desc {
 	const char *id;
 	const char *name;
@@ -65,6 +71,9 @@ typedef struct hq_entity_desc {
 	size_t command_count;
 	const hq_entity_field_desc_t *parameters;
 	size_t parameter_count;
+	/* Optional typed payloads, in the same order as events. */
+	const hq_entity_event_desc_t *event_descriptions;
+	size_t event_description_count;
 } hq_entity_desc_t;
 
 typedef struct hq_entity_device_desc {

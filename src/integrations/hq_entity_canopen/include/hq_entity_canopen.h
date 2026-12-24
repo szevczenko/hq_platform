@@ -1,0 +1,80 @@
+#ifndef HQ_ENTITY_CANOPEN_H
+#define HQ_ENTITY_CANOPEN_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "hq_can.h"
+#include "hq_entity.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HQ_ENTITY_CANOPEN_DEFAULT_COMMAND_QUEUE_SIZE 8u
+#define HQ_ENTITY_CANOPEN_MAX_COMMAND_QUEUE_SIZE 64u
+
+typedef enum hq_entity_canopen_result {
+	HQ_ENTITY_CANOPEN_OK = 0,
+	HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT = -1,
+	HQ_ENTITY_CANOPEN_ERR_NOT_INITIALIZED = -2,
+	HQ_ENTITY_CANOPEN_ERR_ALREADY_INITIALIZED = -3,
+	HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE = -4,
+	HQ_ENTITY_CANOPEN_ERR_OD = -5,
+	HQ_ENTITY_CANOPEN_ERR_CANOPEN = -6,
+	HQ_ENTITY_CANOPEN_ERR_COMMAND = -7,
+} hq_entity_canopen_result_t;
+
+typedef struct hq_entity_canopen_config {
+	hq_can_t *can;
+	uint8_t node_id;
+	uint32_t vendor_id;
+	uint32_t product_code;
+	uint32_t contract_rev;
+	uint32_t serial_number;
+	size_t command_queue_size; /**< Zero selects the default of eight. */
+} hq_entity_canopen_config_t;
+
+/**
+ * Start the process-wide CANopen adapter for one initialized entity device.
+ *
+ * The product must link CANopenNode's CANopen.c and the OD.c generated from
+ * the same contract as dev. The adapter derives object indices, command and
+ * parameter order, event layouts and TPDO numbers from dev->desc. It installs
+ * OD extensions, initializes the stack in pre-operational state and switches
+ * the CAN driver to normal mode. Identity object 0x1018 is filled from config;
+ * in particular, subindex 3 is contract_rev and subindex 4 is serial_number.
+ *
+ * Only one device can be attached because the generated OD and CANopenNode
+ * instance are process-wide. All descriptors and config->can must remain valid
+ * until hq_entity_canopen_stop().
+ */
+hq_entity_canopen_result_t hq_entity_canopen_start(
+	hq_entity_t *dev, const hq_entity_canopen_config_t *config);
+
+/**
+ * Run one iteration in the entity device's single stepping task.
+ *
+ * The CANopen stack processes SDO and NMT work first. Command triggers only
+ * snapshot their parameters and enqueue work in the OD write callback; this
+ * function performs the corresponding hq_entity_dispatch() calls. Parameter
+ * and 0x2001 writes are applied synchronously by their OD callbacks, so SDO
+ * rejection can return an abort in the same stack iteration. State and event
+ * callbacks update OD storage immediately and request the mapped TPDO where
+ * applicable. RPDO and TPDO processing surrounds the queued command drain.
+ *
+ * now_ms is a wrap-safe monotonic millisecond clock. The first error is
+ * returned after pending work has been attempted; a rejected command maps to
+ * HQ_ENTITY_CANOPEN_ERR_COMMAND.
+ */
+hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
+						  uint32_t now_ms);
+
+/** Unregister entity callbacks, delete the CANopen node and release the adapter. */
+void hq_entity_canopen_stop(hq_entity_t *dev);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HQ_ENTITY_CANOPEN_H */

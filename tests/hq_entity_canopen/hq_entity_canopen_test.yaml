@@ -1,0 +1,40 @@
+schema_version: 2
+
+device:
+  id: hq_entity_canopen_test
+  name: CANopen adapter test node
+  description: Small contract covering state, events, commands and parameters.
+  profile: escape_room_node
+
+canopen:
+  vendor_id: 0x1234
+  product_code: 0x5678
+
+entities:
+  - id: reader
+    name: RFID reader
+    type: rfid_reader
+  - id: out
+    name: Output
+    type: output
+
+commands:
+  - id: write
+    description: Write two strings.
+    params:
+      - id: key
+        type: string
+        required: true
+      - id: value
+        type: string
+        required: true
+
+parameters:
+  - id: threshold
+    type: uint
+    default: 5
+    min: 1
+    max: 10
+  - id: label
+    type: string
+    default: node

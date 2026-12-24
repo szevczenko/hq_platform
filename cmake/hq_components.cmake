@@ -247,8 +247,9 @@ hq_register_component(hq_homeassistant    DIR src/integrations/hq_homeassistant 
 # Third integration of the same contract (Node-RED bridge, hq/v1 topic
 # contract). The HQ_INTEGRATION choice keeps the three mutually exclusive.
 hq_register_component(hq_nodered          DIR src/integrations/hq_nodered               SYMBOL HQ_NODERED)
-# Typed entity table adapter over the transport-neutral integration contract.
+# Typed entity table adapters over MQTT and contract-generated CANopen ODs.
 hq_register_component(hq_entity_mqtt      DIR src/integrations/hq_entity_mqtt           SYMBOL HQ_ENTITY_MQTT)
+hq_register_component(hq_entity_canopen   DIR src/integrations/hq_entity_canopen        SYMBOL HQ_ENTITY_CANOPEN)
 hq_register_component(hq_cmd              DIR src/tools/hq_cmd                          SYMBOL HQ_CMD)
 hq_register_component(hq_wifi_provisioning DIR src/connectivity/hq_wifi_provisioning     SYMBOL HQ_WIFI_PROVISIONING)
 

@@ -1,0 +1,603 @@
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "301/CO_ODinterface.h"
+#include "OD.h"
+#include "hal_posix_can.h"
+#include "hq_entity_canopen.h"
+#include "osal_task.h"
+#include "unity.h"
+
+#define HQ_CONTRACT_ENTITY_TABLE
+#include "hq_contract_hq_entity_canopen_test.h"
+#include "hq_contract_hq_entity_canopen_test_canopen.h"
+
+#define NODE_ID 1u
+#define SDO_REQUEST_ID (0x600u + NODE_ID)
+#define SDO_RESPONSE_ID (0x580u + NODE_ID)
+#define GAME_ACTIVE_INDEX 0x2001u
+#define IDENTITY_INDEX 0x1018u
+#define READER_STATE_INDEX 0x2100u
+#define OUT_STATE_INDEX 0x2101u
+#define READER_EVENT_INDEX 0x2400u
+#define WRITE_COMMAND_INDEX \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_COMMAND_WRITE_INDEX
+#define OUT_SET_COMMAND_INDEX \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_COMMAND_OUT_SET_INDEX
+#define THRESHOLD_PARAMETER_INDEX \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_PARAMETER_THRESHOLD_INDEX
+#define LABEL_PARAMETER_INDEX \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_PARAMETER_LABEL_INDEX
+#define READER_TPDO_ID \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_TPDO_COB_ID
+#define OUT_TPDO_ID \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_OUT_TPDO_COB_ID
+#define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+#define LOG_CAPACITY 128u
+#define MAX_HANDLER_PARAMS 4u
+#define HANDLER_STRING_CAPACITY 257u
+
+typedef struct {
+	pthread_mutex_t lock;
+	hal_can_frame_t frames[LOG_CAPACITY];
+	size_t count;
+} rx_log_t;
+
+static hq_can_t s_node_can;
+static hq_can_t s_client_can;
+static hq_can_consumer_t s_client_consumer;
+static rx_log_t s_log;
+static hq_entity_t s_dev;
+static hq_entity_value_t s_storage[HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_STATE_COUNT +
+				   HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_PARAMETER_COUNT];
+static uint32_t s_now;
+static unsigned int s_handler_calls;
+static char s_last_command[64];
+static hq_entity_value_t s_last_params[MAX_HANDLER_PARAMS];
+static size_t s_last_param_count;
+static char s_last_strings[MAX_HANDLER_PARAMS][HANDLER_STRING_CAPACITY];
+
+static void rx_collect(hq_can_t *can, const hal_can_frame_t *frame, void *user)
+{
+	rx_log_t *log = user;
+
+	(void)can;
+	pthread_mutex_lock(&log->lock);
+	if (log->count < LOG_CAPACITY) {
+		log->frames[log->count++] = *frame;
+	}
+	pthread_mutex_unlock(&log->lock);
+}
+
+static size_t rx_count(void)
+{
+	size_t count;
+
+	pthread_mutex_lock(&s_log.lock);
+	count = s_log.count;
+	pthread_mutex_unlock(&s_log.lock);
+	return count;
+}
+
+static void rx_clear(void)
+{
+	pthread_mutex_lock(&s_log.lock);
+	s_log.count = 0u;
+	pthread_mutex_unlock(&s_log.lock);
+}
+
+static bool rx_find_since(size_t first, uint32_t id, hal_can_frame_t *result)
+{
+	bool found = false;
+	size_t index;
+
+	pthread_mutex_lock(&s_log.lock);
+	for (index = first; index < s_log.count; index++) {
+		if (id == 0u || s_log.frames[index].id == id) {
+			*result = s_log.frames[index];
+			found = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&s_log.lock);
+	return found;
+}
+
+static bool rx_find_last(uint32_t id, hal_can_frame_t *result)
+{
+	bool found = false;
+	size_t index;
+
+	pthread_mutex_lock(&s_log.lock);
+	for (index = s_log.count; index > 0u; index--) {
+		if (s_log.frames[index - 1u].id == id) {
+			*result = s_log.frames[index - 1u];
+			found = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&s_log.lock);
+	return found;
+}
+
+static void pump(unsigned int milliseconds)
+{
+	unsigned int elapsed;
+
+	for (elapsed = 0u; elapsed < milliseconds; elapsed += 2u) {
+		s_now += 2u;
+		(void)hq_entity_canopen_step(&s_dev, s_now);
+		(void)osal_task_delay_ms(2u);
+	}
+}
+
+static void start_can(hq_can_t *can, hal_can_controller_t controller)
+{
+	hq_can_config_t config;
+
+	TEST_ASSERT_EQUAL_INT(HAL_OK,
+			      hal_posix_can_bind(controller, "loop:hq_entity_canopen_test"));
+	hq_can_config_default(&config, controller);
+	config.rx_poll_ms = 1u;
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_init(can, &config));
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_start(can));
+}
+
+static hq_entity_status_t record_command(
+	hq_entity_t *dev, const hq_entity_desc_t *entity,
+	const hq_entity_command_desc_t *command,
+	const hq_entity_value_t *params, size_t count,
+	hq_entity_command_result_t *result, void *user)
+{
+	size_t index;
+
+	(void)entity;
+	(void)result;
+	(void)user;
+	s_handler_calls++;
+	(void)snprintf(s_last_command, sizeof(s_last_command), "%s",
+		       command->wire_name);
+	s_last_param_count = count;
+	memset(s_last_params, 0, sizeof(s_last_params));
+	memset(s_last_strings, 0, sizeof(s_last_strings));
+	for (index = 0; index < count && index < MAX_HANDLER_PARAMS; index++) {
+		s_last_params[index] = params[index];
+		if (params[index].type == HQ_ENTITY_VALUE_STRING ||
+		    params[index].type == HQ_ENTITY_VALUE_ENUM) {
+			(void)snprintf(s_last_strings[index], HANDLER_STRING_CAPACITY,
+				       "%s", params[index].as.string);
+			s_last_params[index].as.string = s_last_strings[index];
+		}
+		if (strcmp(command->wire_name, "out.set") == 0) {
+			if (strcmp(params[index].id, "on") == 0) {
+				(void)hq_entity_set_bool(dev, "out", "on",
+							 params[index].as.boolean);
+			} else if (strcmp(params[index].id, "level") == 0) {
+				(void)hq_entity_set_uint(dev, "out", "level",
+							 params[index].as.uint_value);
+			}
+		}
+	}
+	return HQ_ENTITY_OK;
+}
+
+static void start_nmt(void)
+{
+	hal_can_frame_t frame;
+
+	memset(&frame, 0, sizeof(frame));
+	frame.id = 0u;
+	frame.len = 2u;
+	frame.data[0] = 0x01u;
+	frame.data[1] = NODE_ID;
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_send(&s_client_can, &frame, 20u));
+	pump(20u);
+	rx_clear();
+}
+
+void setUp(void)
+{
+	hq_entity_canopen_config_t config;
+	hal_can_filter_t filter = { .id = 0u, .mask = 0u, .extended = false };
+
+	memset(&s_node_can, 0, sizeof(s_node_can));
+	memset(&s_client_can, 0, sizeof(s_client_can));
+	memset(&s_dev, 0, sizeof(s_dev));
+	memset(s_storage, 0, sizeof(s_storage));
+	memset(&s_log, 0, sizeof(s_log));
+	pthread_mutex_init(&s_log.lock, NULL);
+	s_client_consumer = HQ_CAN_CONSUMER_INVALID;
+	s_now = 0u;
+	s_handler_calls = 0u;
+	s_last_param_count = 0u;
+	memset(s_last_command, 0, sizeof(s_last_command));
+	memset(s_last_params, 0, sizeof(s_last_params));
+	memset(s_last_strings, 0, sizeof(s_last_strings));
+	start_can(&s_node_can, 0u);
+	start_can(&s_client_can, 1u);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_subscribe(&s_client_can, &filter, rx_collect,
+					       &s_log, &s_client_consumer));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&s_dev,
+					     &hq_contract_hq_entity_canopen_test_entity_table,
+					     s_storage, ARRAY_SIZE(s_storage)));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&s_dev, NULL, record_command, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&s_dev, "out", record_command, NULL));
+	memset(&config, 0, sizeof(config));
+	config.can = &s_node_can;
+	config.node_id = NODE_ID;
+	config.vendor_id = HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_VENDOR_ID;
+	config.product_code = HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_PRODUCT_CODE;
+	config.contract_rev = HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_REV_U32;
+	config.serial_number = 0x89ABCDEFul;
+	config.command_queue_size = 4u;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK,
+			      hq_entity_canopen_start(&s_dev, &config));
+	start_nmt();
+}
+
+void tearDown(void)
+{
+	hq_entity_canopen_stop(&s_dev);
+	if (s_client_consumer != HQ_CAN_CONSUMER_INVALID) {
+		(void)hq_can_unsubscribe(&s_client_can, s_client_consumer);
+	}
+	(void)hq_can_deinit(&s_client_can);
+	(void)hq_can_deinit(&s_node_can);
+	pthread_mutex_destroy(&s_log.lock);
+}
+
+static ODR_t od_write(uint16_t index, uint8_t subindex, const void *data,
+		      OD_size_t size)
+{
+	OD_entry_t *entry = OD_find(OD, index);
+	OD_IO_t io;
+	OD_size_t written = 0u;
+	ODR_t result = OD_getSub(entry, subindex, &io, false);
+
+	if (result != ODR_OK) {
+		return result;
+	}
+	return io.write(&io.stream, data, size, &written);
+}
+
+static void put_u32(uint8_t *destination, uint32_t value)
+{
+	destination[0] = (uint8_t)value;
+	destination[1] = (uint8_t)(value >> 8u);
+	destination[2] = (uint8_t)(value >> 16u);
+	destination[3] = (uint8_t)(value >> 24u);
+}
+
+static uint32_t get_u32(const uint8_t *source)
+{
+	return (uint32_t)source[0] | ((uint32_t)source[1] << 8u) |
+	       ((uint32_t)source[2] << 16u) | ((uint32_t)source[3] << 24u);
+}
+
+static bool sdo_transaction(const hal_can_frame_t *request,
+			    hal_can_frame_t *response)
+{
+	size_t first = rx_count();
+	unsigned int attempt;
+
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_send(&s_client_can, request, 20u));
+	for (attempt = 0u; attempt < 100u; attempt++) {
+		if (rx_find_since(first, SDO_RESPONSE_ID, response)) {
+			return true;
+		}
+		pump(2u);
+	}
+	return rx_find_since(first, SDO_RESPONSE_ID, response);
+}
+
+static uint32_t expedited_abort_code(const hal_can_frame_t *response)
+{
+	if (response->data[0] == 0x80u) {
+		return get_u32(&response->data[4]);
+	}
+	TEST_ASSERT_EQUAL_UINT8(0x60u, response->data[0]);
+	return 0u;
+}
+
+static uint32_t sdo_write_expedited(uint16_t index, uint8_t subindex,
+				    const void *data, uint8_t size)
+{
+	hal_can_frame_t request;
+	hal_can_frame_t response;
+
+	TEST_ASSERT_TRUE(size >= 1u && size <= 4u);
+	memset(&request, 0, sizeof(request));
+	request.id = SDO_REQUEST_ID;
+	request.len = 8u;
+	request.data[0] = (uint8_t)(0x23u | ((4u - size) << 2u));
+	request.data[1] = (uint8_t)index;
+	request.data[2] = (uint8_t)(index >> 8u);
+	request.data[3] = subindex;
+	memcpy(&request.data[4], data, size);
+	TEST_ASSERT_TRUE(sdo_transaction(&request, &response));
+	return expedited_abort_code(&response);
+}
+
+static uint32_t sdo_write_segmented(uint16_t index, uint8_t subindex,
+				    const void *data, size_t size)
+{
+	hal_can_frame_t request;
+	hal_can_frame_t response;
+	size_t offset = 0u;
+	uint8_t toggle = 0u;
+	bool last = false;
+
+	memset(&request, 0, sizeof(request));
+	request.id = SDO_REQUEST_ID;
+	request.len = 8u;
+	request.data[0] = 0x21u;
+	request.data[1] = (uint8_t)index;
+	request.data[2] = (uint8_t)(index >> 8u);
+	request.data[3] = subindex;
+	put_u32(&request.data[4], (uint32_t)size);
+	TEST_ASSERT_TRUE(sdo_transaction(&request, &response));
+	if (response.data[0] == 0x80u) {
+		return get_u32(&response.data[4]);
+	}
+	TEST_ASSERT_EQUAL_UINT8(0x60u, response.data[0]);
+	while (!last) {
+		size_t chunk = size - offset;
+		uint8_t expected;
+
+		if (chunk > 7u) {
+			chunk = 7u;
+		}
+		last = offset + chunk == size;
+		memset(&request, 0, sizeof(request));
+		request.id = SDO_REQUEST_ID;
+		request.len = 8u;
+		request.data[0] = (uint8_t)(toggle | (last ? 0x01u : 0u) |
+					    ((7u - chunk) << 1u));
+		memcpy(&request.data[1], (const uint8_t *)data + offset, chunk);
+		TEST_ASSERT_TRUE(sdo_transaction(&request, &response));
+		if (response.data[0] == 0x80u) {
+			return get_u32(&response.data[4]);
+		}
+		expected = (uint8_t)(0x20u | toggle);
+		TEST_ASSERT_EQUAL_UINT8(expected, response.data[0]);
+		offset += chunk;
+		toggle ^= 0x10u;
+	}
+	return 0u;
+}
+
+static void test_identity_and_game_active_sdo(void)
+{
+	OD_entry_t *identity = OD_find(OD, IDENTITY_INDEX);
+	uint32_t value = 0u;
+	uint8_t active = 1u;
+
+	TEST_ASSERT_NOT_NULL(identity);
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(identity, 1u, &value, true));
+	TEST_ASSERT_EQUAL_UINT32(0x1234u, value);
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(identity, 2u, &value, true));
+	TEST_ASSERT_EQUAL_UINT32(0x5678u, value);
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(identity, 3u, &value, true));
+	TEST_ASSERT_EQUAL_UINT32(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_REV_U32, value);
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(identity, 4u, &value, true));
+	TEST_ASSERT_EQUAL_UINT32(0x89ABCDEFul, value);
+
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_expedited(GAME_ACTIVE_INDEX, 1u, &active, 1u));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_dev));
+	active = 0u;
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_expedited(GAME_ACTIVE_INDEX, 1u, &active, 1u));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_dev));
+	active = 2u;
+	TEST_ASSERT_EQUAL_UINT32(0x06090030ul,
+				 sdo_write_expedited(GAME_ACTIVE_INDEX, 1u, &active, 1u));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_dev));
+}
+
+static void test_state_changes_update_od_and_request_tpdos(void)
+{
+	OD_entry_t *reader = OD_find(OD, READER_STATE_INDEX);
+	hal_can_frame_t frame;
+	uint8_t present = 0u;
+	char uid[8] = { 0 };
+	static const uint8_t expected_reader[8] = { 1u, '1', '2', '3', '4', '5', '6', '7' };
+	static const uint8_t expected_out[5] = { 0u, 42u, 0u, 0u, 0u };
+	uint32_t level = 42u;
+
+	rx_clear();
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_bool(&s_dev, "reader", "present", true));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(&s_dev, "reader", "uid", "1234567"));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(reader, 1u, &present, true));
+	TEST_ASSERT_EQUAL_UINT8(1u, present);
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(reader, 2u, uid, 7u, true));
+	TEST_ASSERT_EQUAL_STRING("1234567", uid);
+	pump(10u);
+	TEST_ASSERT_TRUE(rx_find_last(READER_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT8(8u, frame.len);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_reader, frame.data, 8u);
+
+	rx_clear();
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_uint(&s_dev, "out", "level", level));
+	pump(10u);
+	TEST_ASSERT_TRUE(rx_find_last(OUT_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT8(5u, frame.len);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_out, frame.data, 5u);
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_u32(OD_find(OD, OUT_STATE_INDEX), 2u, &level, true));
+	TEST_ASSERT_EQUAL_UINT32(42u, level);
+}
+
+static void test_command_trigger_queues_a_parameter_snapshot(void)
+{
+	uint8_t on = 1u;
+	uint8_t trigger = 1u;
+	uint32_t level = 37u;
+
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      od_write(OUT_SET_COMMAND_INDEX, 2u, &on, sizeof(on)));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      od_write(OUT_SET_COMMAND_INDEX, 3u, &level, sizeof(level)));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      od_write(OUT_SET_COMMAND_INDEX, 1u, &trigger, sizeof(trigger)));
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+	level = 99u;
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      od_write(OUT_SET_COMMAND_INDEX, 3u, &level, sizeof(level)));
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK,
+			      hq_entity_canopen_step(&s_dev, s_now + 2u));
+	TEST_ASSERT_EQUAL_UINT(1u, s_handler_calls);
+	TEST_ASSERT_EQUAL_STRING("out.set", s_last_command);
+	TEST_ASSERT_EQUAL_UINT(2u, s_last_param_count);
+	TEST_ASSERT_TRUE(s_last_params[0].as.boolean);
+	TEST_ASSERT_EQUAL_UINT32(37u, s_last_params[1].as.uint_value);
+}
+
+static void test_command_queue_applies_backpressure(void)
+{
+	uint8_t on = 1u;
+	uint8_t trigger = 1u;
+	size_t index;
+
+	for (index = 0u; index < 4u; index++) {
+		TEST_ASSERT_EQUAL_INT(ODR_OK,
+				      od_write(OUT_SET_COMMAND_INDEX, 2u, &on, sizeof(on)));
+		TEST_ASSERT_EQUAL_INT(ODR_OK,
+				      od_write(OUT_SET_COMMAND_INDEX, 1u, &trigger,
+					       sizeof(trigger)));
+	}
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      od_write(OUT_SET_COMMAND_INDEX, 2u, &on, sizeof(on)));
+	TEST_ASSERT_EQUAL_INT(ODR_NO_RESOURCE,
+			      od_write(OUT_SET_COMMAND_INDEX, 1u, &trigger,
+				       sizeof(trigger)));
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK,
+			      hq_entity_canopen_step(&s_dev, s_now + 2u));
+	TEST_ASSERT_EQUAL_UINT(4u, s_handler_calls);
+}
+
+static void test_parameter_sdo_success_readback_and_rejection_abort(void)
+{
+	hq_entity_value_t value;
+	uint32_t number = 9u;
+	uint32_t od_number = 0u;
+	char long_label[41];
+	char readback[257] = { 0 };
+	OD_entry_t *label = OD_find(OD, LABEL_PARAMETER_INDEX);
+	OD_IO_t io;
+	OD_size_t count = 0u;
+
+	memset(long_label, 'x', sizeof(long_label) - 1u);
+	long_label[sizeof(long_label) - 1u] = '\0';
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_expedited(THRESHOLD_PARAMETER_INDEX, 1u,
+						     &number, sizeof(number)));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_dev, NULL, "threshold", &value));
+	TEST_ASSERT_EQUAL_UINT32(9u, value.as.uint_value);
+	number = 0u;
+	TEST_ASSERT_EQUAL_UINT32(0x06090030ul,
+				 sdo_write_expedited(THRESHOLD_PARAMETER_INDEX, 1u,
+						     &number, sizeof(number)));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_dev, NULL, "threshold", &value));
+	TEST_ASSERT_EQUAL_UINT32(9u, value.as.uint_value);
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_u32(OD_find(OD, THRESHOLD_PARAMETER_INDEX), 1u,
+					 &od_number, true));
+	TEST_ASSERT_EQUAL_UINT32(9u, od_number);
+
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_segmented(LABEL_PARAMETER_INDEX, 1u,
+						     long_label, sizeof(long_label)));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_dev, NULL, "label", &value));
+	TEST_ASSERT_EQUAL_STRING(long_label, value.as.string);
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_getSub(label, 1u, &io, false));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      io.read(&io.stream, readback, sizeof(readback), &count));
+	TEST_ASSERT_EQUAL_STRING(long_label, readback);
+}
+
+static void test_string_command_arrives_over_segmented_sdo(void)
+{
+	static const char key[] = "key";
+	char value[41];
+	uint8_t trigger = 1u;
+
+	memset(value, 'v', sizeof(value) - 1u);
+	value[sizeof(value) - 1u] = '\0';
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_segmented(WRITE_COMMAND_INDEX, 2u,
+						     key, sizeof(key)));
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_segmented(WRITE_COMMAND_INDEX, 3u,
+						     value, sizeof(value)));
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_expedited(WRITE_COMMAND_INDEX, 1u,
+						     &trigger, sizeof(trigger)));
+	TEST_ASSERT_EQUAL_UINT(1u, s_handler_calls);
+	TEST_ASSERT_EQUAL_STRING("write", s_last_command);
+	TEST_ASSERT_EQUAL_UINT(2u, s_last_param_count);
+	TEST_ASSERT_EQUAL_STRING(key, s_last_params[0].as.string);
+	TEST_ASSERT_EQUAL_STRING(value, s_last_params[1].as.string);
+}
+
+static void test_event_records_have_typed_data_and_incremented_sequence(void)
+{
+	OD_entry_t *record = OD_find(OD, READER_EVENT_INDEX);
+	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
+				   .as.string = "ABC" };
+	uint8_t sequence = 0u;
+	uint8_t code = 0u;
+	uint8_t payload[6] = { 0 };
+	static const uint8_t expected[6] = { 'A', 'B', 'C', 0u, 0u, 0u };
+
+	TEST_ASSERT_NOT_NULL(s_dev.desc->entities[0].event_descriptions);
+	TEST_ASSERT_EQUAL_UINT(1u, s_dev.desc->entities[0].event_descriptions[0].data_count);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_emit(&s_dev, "reader", "tag_detected", &data, 1u));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
+	TEST_ASSERT_EQUAL_UINT8(1u, code);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, payload, 6u);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_emit(&s_dev, "reader", "tag_removed", NULL, 0u));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
+	memset(payload, 0xFF, sizeof(payload));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_UINT8(2u, sequence);
+	TEST_ASSERT_EQUAL_UINT8(2u, code);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected + 3, payload, 3u);
+}
+
+int main(void)
+{
+	UNITY_BEGIN();
+	RUN_TEST(test_identity_and_game_active_sdo);
+	RUN_TEST(test_state_changes_update_od_and_request_tpdos);
+	RUN_TEST(test_command_trigger_queues_a_parameter_snapshot);
+	RUN_TEST(test_command_queue_applies_backpressure);
+	RUN_TEST(test_parameter_sdo_success_readback_and_rejection_abort);
+	RUN_TEST(test_string_command_arrives_over_segmented_sdo);
+	RUN_TEST(test_event_records_have_typed_data_and_incremented_sequence);
+	return UNITY_END();
+}

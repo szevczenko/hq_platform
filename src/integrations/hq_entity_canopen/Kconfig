@@ -1,0 +1,14 @@
+menu "Entity CANopen adapter"
+
+config HQ_ENTITY_CANOPEN
+  bool "Entity table CANopen node adapter"
+  default n
+  depends on HQ_ENTITY
+  depends on HQ_CANOPEN
+  help
+    Connect one hq_entity device to a contract-generated CANopen object
+    dictionary. State changes update OD storage and request their TPDO, SDO
+    command triggers are queued for the entity stepping task, parameter writes
+    are validated by the entity runtime, and events update sequenced records.
+
+endmenu
