@@ -48,6 +48,8 @@ typedef struct {
 	volatile unsigned int heartbeat_head;
 	volatile unsigned int heartbeat_tail;
 	volatile bool heartbeat_overflow;
+	hq_entity_mqtt_heartbeat_observer_fn_t heartbeat_observer;
+	void *heartbeat_observer_user;
 	bool heartbeat_valid;
 	uint32_t heartbeat_seq;
 	uint32_t heartbeat_ms;
@@ -679,8 +681,14 @@ static hq_integration_result_t apply_heartbeats(hq_entity_t *dev,
 		ring_store(&s_adapter.heartbeat_tail,
 			   (tail + 1u) % HQ_ENTITY_MQTT_HEARTBEAT_RING_SLOTS);
 		if (!s_adapter.heartbeat_valid || seq != s_adapter.heartbeat_seq) {
-			keep_first_error(&result,
-					 entity_result(hq_entity_set_game_active(dev, true)));
+			hq_entity_status_t status = hq_entity_set_game_active(dev, true);
+
+			keep_first_error(&result, entity_result(status));
+			if (status == HQ_ENTITY_OK &&
+			    s_adapter.heartbeat_observer != NULL) {
+				s_adapter.heartbeat_observer(seq,
+							     s_adapter.heartbeat_observer_user);
+			}
 			s_adapter.heartbeat_valid = true;
 			s_adapter.heartbeat_seq = seq;
 			s_adapter.heartbeat_ms = now_ms;
@@ -696,6 +704,17 @@ static hq_integration_result_t apply_heartbeats(hq_entity_t *dev,
 				 entity_result(hq_entity_enter_failsafe(dev)));
 	}
 	return result;
+}
+
+hq_integration_result_t hq_entity_mqtt_set_heartbeat_observer(
+	hq_entity_t *dev, hq_entity_mqtt_heartbeat_observer_fn_t observer, void *user)
+{
+	if (dev == NULL || !s_adapter.started || s_adapter.dev != dev) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	s_adapter.heartbeat_observer = observer;
+	s_adapter.heartbeat_observer_user = observer != NULL ? user : NULL;
+	return HQ_INTEGRATION_OK;
 }
 
 hq_integration_result_t hq_entity_mqtt_start(hq_entity_t *dev)

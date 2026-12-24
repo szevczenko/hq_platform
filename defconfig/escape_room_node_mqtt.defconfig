@@ -1,0 +1,44 @@
+# Escape-room multi-I/O node directly on MQTT (examples/escape_room).
+# POSIX HAL channels, the generated er_multi_io contract and the Node-RED hq/v1
+# integration. er_device owns controller-heartbeat supervision through
+# hq_liveness, so the adapter's separate timeout is disabled.
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_PLATFORM_ESP=n
+
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+
+# --- network and MQTT ------------------------------------------------------
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_MONGOOSE_LOG_LEVEL=2
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+CONFIG_MQTT_APP_MESSAGE_MAX_LEN=4224
+# CONFIG_HQ_OTA_HTTP is not set
+
+# --- Node-RED integration and entity runtime -------------------------------
+CONFIG_HQ_INTEGRATION_NODERED=y
+# CONFIG_HQ_INTEGRATION_THINGSBOARD is not set
+# CONFIG_HQ_INTEGRATION_HOMEASSISTANT is not set
+CONFIG_HQ_NODERED=y
+CONFIG_HQ_LIVENESS=y
+CONFIG_HQ_ENTITY=y
+CONFIG_HQ_ENTITY_BLOCKS=y
+CONFIG_HQ_ENTITY_MQTT=y
+CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS=0
+
+# --- application lifecycle gates -------------------------------------------
+CONFIG_HQ_APP_GATE_NETWORK=y
+# CONFIG_HQ_APP_GATE_PROVISIONING is not set
+CONFIG_HQ_APP_GATE_TLS=y
+# CONFIG_HQ_APP_GATE_SYNC is not set
+CONFIG_HQ_APP_GATE_HEARTBEAT=y
+
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y

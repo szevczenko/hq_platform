@@ -16,6 +16,18 @@ extern "C" {
 #define HQ_ENTITY_MQTT_EVENT_DATA_MAX_BYTES 512u
 #define HQ_ENTITY_MQTT_HEARTBEAT_QUEUE_SIZE 2u
 
+/** Observer called from hq_entity_mqtt_step() for each new heartbeat sequence. */
+typedef void (*hq_entity_mqtt_heartbeat_observer_fn_t)(uint32_t seq, void *user);
+
+/**
+ * Set or clear the stepping-context heartbeat observer.  The adapter owns the
+ * transport registration; the observer runs after a new sequence has marked
+ * the device game-active, never in the transport callback.  Call after
+ * hq_entity_mqtt_start().
+ */
+hq_integration_result_t hq_entity_mqtt_set_heartbeat_observer(
+	hq_entity_t *dev, hq_entity_mqtt_heartbeat_observer_fn_t observer, void *user);
+
 /**
  * Start the process-wide MQTT adapter for one initialized entity device.
  *
