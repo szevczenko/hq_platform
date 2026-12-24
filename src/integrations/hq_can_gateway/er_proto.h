@@ -4,7 +4,8 @@
  *
  * The nodes are CANopen devices (hq_canopen); this header and er_proto.c hold
  * the COB-IDs, the NMT constants and the encoding of the status (TPDO1) and
- * command (RPDO1) payloads. The table of the whole layout is in README.md.
+ * command (RPDO1) payloads. The table of the whole layout is in
+ * examples/escape_room/README.md.
  *
  * node_id is 1..ER_NODE_ID_MAX. Status carries the numeric values of
  * hq_puzzle_state_t and hq_puzzle_solve_reason_t. flags bit 0 is set when the
@@ -17,7 +18,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "hal_can.h"
+#include "hq_can.h"
 
 #ifdef __cplusplus
 extern "C" {

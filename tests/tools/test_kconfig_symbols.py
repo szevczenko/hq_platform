@@ -143,6 +143,18 @@ def test_entity_canopen_component_is_documented_and_requires_entity_and_canopen(
     assert {"HQ_ENTITY", "HQ_CANOPEN"} <= expression_names(symbol.direct_dep)
 
 
+def test_can_gateway_component_is_documented_and_requires_can_stack(config):
+    """The CAN gateway is opt-in and requires its fieldbus and puzzle dependencies."""
+
+    symbol = config.syms["HQ_CAN_GATEWAY"]
+    assert is_prompted(symbol), "HQ_CAN_GATEWAY"
+    assert is_documented(symbol), "HQ_CAN_GATEWAY"
+    assert symbol.str_value == "n"
+    assert {"HQ_CAN", "HQ_CANOPEN", "HQ_PUZZLE"} <= expression_names(
+        symbol.direct_dep
+    )
+
+
 def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
     """The adapter timeout is configurable only when the adapter is enabled."""
 

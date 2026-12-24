@@ -1,8 +1,9 @@
 # examples/escape_room/CMakeLists.txt — escape-room reference (POSIX)
 #
-# The legacy puzzle node and gateway remain in `escape_room_lib` with their
-# hand-written OD. Contract-driven multi-I/O nodes use `er_device` below with
-# either the MQTT adapter or a separately linked generated CANopen OD.
+# The legacy puzzle node remains in `escape_room_lib` with its hand-written OD;
+# the gateway and protocol are provided by `hq_can_gateway`. Contract-driven
+# multi-I/O nodes use `er_device` below with either the MQTT adapter or a
+# separately linked generated CANopen OD.
 #
 # Profiles: defconfig/escape_room_node.defconfig (CAN node),
 # defconfig/escape_room_gateway.defconfig (gateway), and
@@ -10,8 +11,8 @@
 
 include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
 
-if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_PUZZLE AND
-   CONFIG_HQ_LIVENESS AND CONFIG_HQ_PLATFORM_POSIX)
+if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
+   CONFIG_HQ_PUZZLE AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_PLATFORM_POSIX)
 
   set(ER_DIR ${CMAKE_CURRENT_LIST_DIR})
   set(ER_HAL_POSIX_DIR ${CMAKE_CURRENT_LIST_DIR}/../../src/hal/hq_hal/posix)
@@ -26,14 +27,10 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_PUZZLE AND
   target_include_directories(escape_room_canopen PUBLIC ${ER_DIR}/canopen)
   target_link_libraries(escape_room_canopen PUBLIC hq_canopen)
 
-  add_library(escape_room_lib STATIC
-    ${ER_DIR}/er_proto.c
-    ${ER_DIR}/er_node.c
-    ${ER_DIR}/er_gateway.c
-  )
+  add_library(escape_room_lib STATIC ${ER_DIR}/er_node.c)
   target_include_directories(escape_room_lib PUBLIC ${ER_DIR})
   target_compile_options(escape_room_lib PRIVATE -Wall -Wextra -Werror -Wpedantic)
-  target_link_libraries(escape_room_lib PUBLIC escape_room_canopen hq_can hq_puzzle hq_liveness hq_osal)
+  target_link_libraries(escape_room_lib PUBLIC escape_room_canopen hq_can_gateway hq_can hq_puzzle hq_liveness hq_osal)
 
   if(CONFIG_HQ_MQTT)
     add_executable(escape_room_gateway ${ER_DIR}/escape_room_gateway.c)

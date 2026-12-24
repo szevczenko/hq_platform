@@ -24,8 +24,8 @@ hq_platform/
 ├─ connectivity/    hq_wifi, hq_mongoose, hq_net, hq_mqtt, hq_ota_http,
 │                   hq_wifi_provisioning
 ├─ integrations/    hq_integration (contract), hq_thingsboard,
-│                   hq_homeassistant, hq_nodered, hq_entity_mqtt,
-│                   hq_entity_canopen
+│                   hq_homeassistant, hq_nodered, hq_can_gateway,
+│                   hq_entity_mqtt, hq_entity_canopen
 └─ tools/           hq_cmd
 ```
 
@@ -39,7 +39,7 @@ The paths below `src/` are the ones that exist in this tree:
 | io | `src/io/hq_input`, `src/io/hq_output` |
 | domain | `src/domain/hq_liveness`, `src/domain/hq_entity`, `src/domain/hq_entity_blocks`, `src/domain/hq_puzzle` |
 | connectivity | `src/connectivity/hq_wifi`, `src/connectivity/hq_mongoose`, `src/connectivity/hq_net`, `src/connectivity/hq_mqtt`, `src/connectivity/hq_ota_http`, `src/connectivity/hq_wifi_provisioning` |
-| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered`, `src/integrations/hq_entity_mqtt`, `src/integrations/hq_entity_canopen` |
+| integrations | `src/integrations/hq_integration`, `src/integrations/hq_thingsboard`, `src/integrations/hq_homeassistant`, `src/integrations/hq_nodered`, `src/integrations/hq_can_gateway`, `src/integrations/hq_entity_mqtt`, `src/integrations/hq_entity_canopen` |
 | tools | `src/tools/hq_cmd` |
 
 The I/O layer provides debounced inputs and `hq_output`, which drives one HAL
@@ -192,12 +192,12 @@ component and none of its integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
-| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
+| `posix` | POSIX | `hq_can`, `hq_j1939`, `hq_canopen`, `hq_can_gateway`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_puzzle`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_wifi_provisioning`, `hq_thingsboard`, `hq_cmd` | Full host image: tests and all POSIX demos, provisioning enabled |
 | `posix_minimal` | POSIX | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full host image with Wi-Fi provisioning disabled |
-| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_puzzle` | Provisioning-focused host image and demo |
+| `posix_provisioning` | POSIX | same as `posix` without `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_can_gateway`, `hq_puzzle` | Provisioning-focused host image and demo |
 | `posix_no_net` | POSIX | —  | Production-like core image without a shell or any connectivity component |
 | `posix_core_only` | POSIX | `hq_liveness`, `hq_puzzle`, `hq_cmd` | Reference core-only image and core unit-test profile |
-| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
+| `escape_room_node` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_can_gateway`, `hq_liveness`, `hq_puzzle` | Escape-room puzzle node over CAN: no Wi-Fi, no MQTT (`examples/escape_room`) |
 | `escape_room_gateway` | POSIX | `escape_room_node` plus `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway: CAN nodes to MQTT (`examples/escape_room`) |
 | `escape_room_node_mqtt` | POSIX | `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Contract-generated four-input/four-output node directly on MQTT, with HAL blocks and active-game heartbeat fail-safe (`examples/escape_room`) |
 | `posix_nodered` | POSIX | `hq_entity`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Host image with the entity adapter and Node-RED bridge (`hq/v1` topic contract) |

@@ -12,8 +12,9 @@ escape-room product (ARCH-12):
   `contracts/mqtt.asyncapi.yaml`.
   Profile `defconfig/escape_room_gateway.defconfig`.
 
-The logic is in `escape_room_lib` (`er_proto`, `er_node`, `er_gateway`, plus
-`escape_room_canopen` = CANopenNode `CANopen.c` and `canopen/OD.c`); the two
+The legacy node logic is in `escape_room_lib` (`er_node`, plus
+`escape_room_canopen` = CANopenNode `CANopen.c` and `canopen/OD.c`). The gateway
+and protocol live in `src/integrations/hq_can_gateway`; the two
 `escape_room_*.c` files are thin POSIX mains. The MQTT side of the gateway is a
 publish function plus `er_gateway_on_mqtt_message()`, so the host test runs the
 whole chain without a broker.

@@ -13,6 +13,7 @@ CONFIG_HQ_HAL=y
 CONFIG_HQ_HAL_CAN=y
 CONFIG_HQ_CAN=y
 CONFIG_HQ_CANOPEN=y
+CONFIG_HQ_CAN_GATEWAY=y
 
 # --- domain logic ----------------------------------------------------------
 CONFIG_HQ_LIVENESS=y
