@@ -1,0 +1,277 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_mac.h"
+#include "hq_config.h"
+#include "sdkconfig.h"
+
+#define HQ_CONTRACT_ENTITY_TABLE
+#include "hq_contract_er_multi_io.h"
+
+#include "er_device.h"
+#include "hq_cmd.h"
+#include "hq_entity_mqtt.h"
+#include "hq_net_wifi.h"
+#include "mongoose_process.h"
+#include "mqtt_config.h"
+#include "osal_mount.h"
+#include "osal_task.h"
+
+#define LOOP_PERIOD_MS 10u
+#define CONFIG_POLL_PERIOD_MS 100u
+#define FW_VERSION "0.1.0"
+#define STORAGE_DEVICE "storage"
+#define STORAGE_MOUNT "/littlefs"
+
+static er_device_t s_device;
+static char s_device_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
+static hq_entity_value_t
+	s_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
+		  HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+
+static const er_device_channel_t s_channels[] = {
+	{ .entity_id = "out1", .pin = CONFIG_ER_NODE_OUT1_GPIO },
+	{ .entity_id = "out2", .pin = CONFIG_ER_NODE_OUT2_GPIO },
+	{ .entity_id = "out3", .pin = CONFIG_ER_NODE_OUT3_GPIO },
+	{ .entity_id = "out4", .pin = CONFIG_ER_NODE_OUT4_GPIO },
+	{ .entity_id = "in1", .pin = CONFIG_ER_NODE_IN1_GPIO,
+	  .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in2", .pin = CONFIG_ER_NODE_IN2_GPIO,
+	  .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in3", .pin = CONFIG_ER_NODE_IN3_GPIO,
+	  .pull = HAL_GPIO_PULL_DOWN },
+	{ .entity_id = "in4", .pin = CONFIG_ER_NODE_IN4_GPIO,
+	  .pull = HAL_GPIO_PULL_DOWN },
+};
+
+static void on_controller_heartbeat(uint32_t seq, void *user)
+{
+	er_device_on_controller_heartbeat(user, seq);
+}
+
+static int mqtt_start(hq_entity_t *dev, void *context)
+{
+	hq_integration_result_t result = hq_entity_mqtt_start(dev);
+
+	if (result == HQ_INTEGRATION_OK) {
+		result = hq_entity_mqtt_set_heartbeat_observer(
+			dev, on_controller_heartbeat, context);
+		if (result != HQ_INTEGRATION_OK) {
+			hq_entity_mqtt_stop(dev);
+		}
+	}
+	return result;
+}
+
+static int mqtt_step(hq_entity_t *dev, uint32_t now_ms, void *context)
+{
+	(void)context;
+	return hq_entity_mqtt_step(dev, now_ms);
+}
+
+static void mqtt_stop(hq_entity_t *dev, void *context)
+{
+	(void)context;
+	hq_entity_mqtt_stop(dev);
+}
+
+static const er_device_integration_t s_integration = {
+	.context = &s_device,
+	.start = mqtt_start,
+	.step = mqtt_step,
+	.stop = mqtt_stop,
+};
+
+static void on_network_event(void *context)
+{
+	(void)context;
+}
+
+static bool storage_start(void)
+{
+	if (osal_mount(STORAGE_DEVICE, STORAGE_MOUNT) == OSAL_SUCCESS) {
+		return true;
+	}
+
+	printf("er-mqtt-node: mounting storage failed; formatting it\n");
+	if (osal_mkfs(NULL, STORAGE_DEVICE, STORAGE_MOUNT, 0u, 0u) !=
+	    OSAL_SUCCESS) {
+		return false;
+	}
+	return osal_mount(STORAGE_DEVICE, STORAGE_MOUNT) == OSAL_SUCCESS;
+}
+
+static bool make_device_id(void)
+{
+	uint8_t mac[6];
+	esp_err_t mac_result = esp_efuse_mac_get_default(mac);
+	int written;
+
+	if (mac_result != ESP_OK) {
+		printf("er-mqtt-node: cannot read base MAC (%d)\n",
+		       (int)mac_result);
+		return false;
+	}
+	written = snprintf(s_device_id, sizeof(s_device_id),
+			   "%s-%02x%02x%02x%02x%02x%02x",
+			   CONFIG_ER_NODE_DEVICE_PREFIX,
+			   (unsigned)mac[0], (unsigned)mac[1],
+			   (unsigned)mac[2], (unsigned)mac[3],
+			   (unsigned)mac[4], (unsigned)mac[5]);
+	if (written < 0 || (size_t)written >= sizeof(s_device_id)) {
+		printf("er-mqtt-node: device ID prefix is too long\n");
+		return false;
+	}
+	return true;
+}
+
+static void wait_for_network(void)
+{
+	bool reported = false;
+
+	while (!hq_net_is_connected()) {
+		if (!reported) {
+			printf("er-mqtt-node: waiting for Wi-Fi; stored credentials "
+			       "are used automatically, or run: wifi --connect "
+			       "<ssid> --password <pass>\n");
+			reported = true;
+		}
+		(void)osal_task_delay_ms(CONFIG_POLL_PERIOD_MS);
+	}
+}
+
+static void wait_for_broker(void)
+{
+	bool reported = false;
+
+	for (;;) {
+		const char *endpoint =
+			mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
+		const char *username =
+			mqtt_config_get_string(MQTT_CONFIG_VALUE_USERNAME);
+
+		if (endpoint[0] != '\0' &&
+		    (username[0] == '\0' || strcmp(username, s_device_id) == 0)) {
+			return;
+		}
+		if (!reported) {
+			printf("er-mqtt-node: waiting for mqtt.json; run: mqtt "
+			       "--set-address <url>, mqtt --set-user %s, mqtt "
+			       "--set-pass <pass>, mqtt --save\n",
+			       s_device_id);
+			reported = true;
+		}
+		(void)osal_task_delay_ms(CONFIG_POLL_PERIOD_MS);
+	}
+}
+
+void app_main(void)
+{
+	hq_net_wifi_config_t wifi_config = {
+		.startup_mode = HQ_NET_WIFI_STARTUP_MODE_STATION_ONLY,
+	};
+	hq_net_config_t net_config = {
+		.backend = HQ_NET_BACKEND_WIFI,
+		.backend_config = &wifi_config,
+	};
+	hq_net_callbacks_t net_callbacks = {
+		.on_connected = on_network_event,
+		.on_disconnected = on_network_event,
+	};
+	hq_integration_config_t integration_config = { 0 };
+	er_device_config_t device_config = { 0 };
+	bool network_started = false;
+	bool mongoose_started = false;
+	bool integration_started = false;
+	bool device_initialized = false;
+
+	if (!storage_start()) {
+		printf("er-mqtt-node: storage init failed\n");
+		return;
+	}
+
+	/* Initialize before the CLI so its mqtt setters update the loaded file. */
+	mqtt_config_init();
+	if (hq_cmd_init() != 0) {
+		printf("er-mqtt-node: CLI init failed\n");
+		(void)osal_unmount(STORAGE_MOUNT);
+		return;
+	}
+	if (!make_device_id()) {
+		goto out;
+	}
+
+	/* Station-only startup loads wifi_ap.json through Wi-Fi management. */
+	if (hq_net_start(&net_config, &net_callbacks) != HQ_NET_OK) {
+		printf("er-mqtt-node: Wi-Fi start failed\n");
+		goto out;
+	}
+	network_started = true;
+	wait_for_network();
+	wait_for_broker();
+
+	MongooseProcess_Init();
+	if (!MongooseProcess_IsRunning()) {
+		printf("er-mqtt-node: Mongoose start failed\n");
+		goto out;
+	}
+	mongoose_started = true;
+
+	integration_config.endpoint =
+		mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
+	integration_config.integration_id = s_device_id;
+	integration_config.credential =
+		mqtt_config_get_string(MQTT_CONFIG_VALUE_PASSWORD);
+	integration_config.device_name = HQ_CONTRACT_ER_MULTI_IO_NAME;
+	integration_config.site_id = CONFIG_ER_NODE_SITE_ID;
+	integration_config.room_id = CONFIG_ER_NODE_ROOM_ID;
+	integration_config.device_type = HQ_CONTRACT_ER_MULTI_IO_ID;
+	integration_config.contract_rev = HQ_CONTRACT_ER_MULTI_IO_REV;
+	integration_config.fw_version = FW_VERSION;
+	integration_config.meta_entities_json =
+		HQ_CONTRACT_ER_MULTI_IO_META_ENTITIES_JSON;
+	if (hq_integration_init(&integration_config) != HQ_INTEGRATION_OK) {
+		printf("er-mqtt-node: integration init failed\n");
+		goto out;
+	}
+	integration_started = true;
+
+	device_config.contract = &hq_contract_er_multi_io_entity_table;
+	device_config.storage = s_storage;
+	device_config.storage_capacity = sizeof(s_storage) / sizeof(s_storage[0]);
+	device_config.channels = s_channels;
+	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
+	device_config.heartbeat_timeout_ms = CONFIG_ER_NODE_HEARTBEAT_TIMEOUT_MS;
+	device_config.integration = &s_integration;
+	if (!er_device_init(&s_device, &device_config)) {
+		printf("er-mqtt-node: device init failed\n");
+		goto out;
+	}
+	device_initialized = true;
+
+	printf("er-mqtt-node: %s on %s, site=%s room=%s\n",
+	       s_device_id, integration_config.endpoint,
+	       integration_config.site_id, integration_config.room_id);
+	for (;;) {
+		(void)er_device_step(&s_device);
+		(void)osal_task_delay_ms(LOOP_PERIOD_MS);
+	}
+
+out:
+	hq_cmd_deinit();
+	if (device_initialized) {
+		er_device_deinit(&s_device);
+	}
+	if (integration_started) {
+		hq_integration_deinit();
+	}
+	if (mongoose_started) {
+		MongooseProcess_Deinit();
+	}
+	if (network_started) {
+		hq_net_stop();
+	}
+	(void)osal_unmount(STORAGE_MOUNT);
+}

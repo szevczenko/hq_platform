@@ -185,10 +185,11 @@ builds exactly that closure.
 every profile. The full profiles select the ThingsBoard implementation through
 `HQ_INTEGRATION_THINGSBOARD`; the `smart_home_ha` profiles select the Home
 Assistant implementation through `HQ_INTEGRATION_HOMEASSISTANT`; the
-`posix_nodered`, `escape_room_node_mqtt` and `escape_room_gateway` profiles select
-the Node-RED bridge through `HQ_INTEGRATION_NODERED`; the
-no-network/core-only profiles select `HQ_INTEGRATION_NONE`, so no integration
-component and none of its integration-specific headers are built.
+`posix_nodered`, `escape_room_node_mqtt`, `escape_room_node_mqtt_esp` and
+`escape_room_gateway` profiles select the Node-RED bridge through
+`HQ_INTEGRATION_NODERED`; the no-network/core-only profiles select
+`HQ_INTEGRATION_NONE`, so no integration component and none of its
+integration-specific headers are built.
 
 | Profile | Platform | Components enabled (besides the core) | Purpose |
 | ------- | -------- | ------------------------------------ | ------- |
@@ -201,6 +202,7 @@ component and none of its integration-specific headers are built.
 | `escape_room_node_esp` | ESP32, ESP32-S3, ESP32-C6 | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_input`, `hq_output`, `hq_entity_canopen`, `hq_cmd` | Standalone contract-generated multi-I/O CANopen node (`examples/escape_room/esp/node`); serial from the base MAC and I/O pins from Kconfig |
 | `escape_room_gateway` | POSIX | `hq_hal` (CAN), `hq_can`, `hq_canopen`, `hq_can_gateway`, `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_input`, `hq_output`, `hq_entity_mqtt`, `hq_entity_canopen`, `hq_nodered`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt` | Escape-room gateway with its own entities and CAN child devices on Node-RED (`examples/escape_room`) |
 | `escape_room_node_mqtt` | POSIX | `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Contract-generated four-input/four-output node directly on MQTT, with HAL blocks and active-game heartbeat fail-safe (`examples/escape_room`) |
+| `escape_room_node_mqtt_esp` | ESP32, ESP32-S3, ESP32-C6 | `hq_liveness`, `hq_entity`, `hq_entity_blocks`, `hq_input`, `hq_output`, `hq_entity_mqtt`, `hq_nodered`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_cmd` | Standalone Wi-Fi node (`examples/escape_room/esp/mqtt_node`); stored `hq_cmd` network/broker configuration and an ID from the base MAC |
 | `posix_nodered` | POSIX | `hq_entity`, `hq_entity_mqtt`, `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_nodered` | Host image with the entity adapter and Node-RED bridge (`hq/v1` topic contract) |
 | `esp` | ESP32 | `hq_wifi`, `hq_mongoose`, `hq_net`, `hq_mqtt`, `hq_ota_http`, `hq_thingsboard`, `hq_cmd` | Full ESP32 image, provisioning disabled |
 | `esp_provisioning` | ESP32 | same as `posix_provisioning` (including `hq_wifi_provisioning`) | ESP32 image used by the provisioning demo |
@@ -237,12 +239,12 @@ directly from configuration when it is disabled). `HQ_APP_GATE_SYNC` follows
 always, ESP-IDF profiles when `IDF_PATH` is exported), runs the core unit
 tests for the core-only profiles, and requires every configuration in
 `tests/config_negative/` to be rejected with the expected message. The final
-expected gate result without ESP-IDF is **28 passed, 0 failed, 10 skipped**
-(the ten skipped checks are the nine ESP profile/target builds and the ESP
-`core_cli` build; the last full run with ESP-IDF predates the CAN profiles); the
-recorded results are in `docs/archive/MIGRATION_BASELINE.md`. The broker-backed
-half of the verification is
-`scripts/validate_broker_integration_tests.sh`, which runs the seven broker
+expected gate result without ESP-IDF is **28 passed, 0 failed, 13 skipped**
+(the thirteen skipped checks are the twelve ESP profile/target builds and the
+ESP `core_cli` build; the last full run with ESP-IDF predates the escape-room
+ESP profiles); the recorded results are in
+`docs/archive/MIGRATION_BASELINE.md`. The broker-backed half of the verification
+is `scripts/validate_broker_integration_tests.sh`, which runs the seven broker
 binaries (MQTT functional, the two will suites, the Home Assistant light suite,
 the Home Assistant mTLS suite and the two ThingsBoard suites) against local
 containers and reports missing infrastructure as NOT RUN.
