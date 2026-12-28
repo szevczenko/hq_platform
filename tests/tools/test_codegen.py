@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
 import json
 import os
 import re
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -2890,3 +2892,295 @@ def test_gateway_table_and_decoder_compile_and_run_as_c99(tmp_path):
     assert compiled.returncode == 0, compiled.stderr
     result = subprocess.run([str(binary)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------------
+# The object dictionary and the gateway table describe one wire layout
+# --------------------------------------------------------------------------
+
+AGREEMENT_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x780)
+
+
+def _mapped_contracts() -> list[Path]:
+    paths = []
+    for path in sorted(DEVICES_DIR.glob("*.yaml")):
+        try:
+            canopen_map.map_device(contract.load_device(path), AGREEMENT_EXTRA_COB_IDS)
+        except contract.ContractError:
+            continue  # the contract has no CANopen mapping
+        paths.append(path)
+    return paths
+
+
+def _generate_od_and_table(directory: Path, path: Path) -> tuple[str, str, str]:
+    directory.mkdir()
+    od_dir = directory / "od"
+    table = directory / "hq_can_gateway_table.h"
+    extra: list[str] = []
+    for cob_id in AGREEMENT_EXTRA_COB_IDS:
+        extra.extend(["--canopen-extra-cob-id", hex(cob_id)])
+    assert generate.main([str(path), "--canopen-od", str(od_dir), *extra]) == 0
+    assert generate.main([str(path), "--gateway-table", str(table), *extra]) == 0
+    index = next(od_dir.glob("hq_contract_*_canopen.h"))
+    return (
+        (od_dir / "OD.c").read_text(encoding="utf-8"),
+        index.read_text(encoding="utf-8"),
+        table.read_text(encoding="utf-8"),
+    )
+
+
+def _int(text: str) -> int:
+    return int(text.rstrip("uU"), 0)
+
+
+def _od_blocks(od_source: str, first_byte: int) -> dict[int, dict[int, int]]:
+    """Return ``{index: {subindex: data length}}`` for the 0x<first_byte>nn objects."""
+
+    blocks: dict[int, dict[int, int]] = {}
+    pattern = re.compile(
+        rf"\.o_({first_byte:02x}[0-9a-f]{{2}})_\w+ = \{{\n(.*?)\n    \}},",
+        re.DOTALL | re.IGNORECASE,
+    )
+    for match in pattern.finditer(od_source):
+        blocks[int(match.group(1), 16)] = {
+            int(sub): int(length)
+            for sub, length in re.findall(
+                r"\.subIndex = (\d+),.*?\.dataLength = (\d+)", match.group(2), re.DOTALL
+            )
+        }
+    return blocks
+
+
+def _od_tpdos(od_source: str) -> dict[int, tuple[int, list[tuple[int, int, int]]]]:
+    """Return ``{TPDO number: (COB-ID base, [(index, subindex, bits)])}``."""
+
+    tpdos = {}
+    for match in re.finditer(
+        r"\.x(18[0-9A-F]{2})_TPDOCommunicationParameter = \{.*?"
+        r"\.COB_IDUsedByTPDO = (0x[0-9A-Fa-f]+)u",
+        od_source,
+        re.DOTALL,
+    ):
+        number = int(match.group(1), 16) - 0x1800 + 1
+        mapping = re.search(
+            rf"\.x1A{number - 1:02X}_TPDOMappingParameter = \{{(.*?)\n    \}},",
+            od_source,
+            re.DOTALL,
+        )
+        assert mapping is not None, f"no mapping object for TPDO{number}"
+        mapped = []
+        for word in re.findall(r"\.applicationObject\d+ = (0x[0-9A-Fa-f]+)u", mapping.group(1)):
+            value = int(word, 16)
+            if value:
+                mapped.append((value >> 16, (value >> 8) & 0xFF, value & 0xFF))
+        # CANopenNode adds the node ID at run time, so only the base is compared.
+        tpdos[number] = (int(match.group(2), 16) & ~0x7F, mapped)
+    return tpdos
+
+
+def _gateway_rows(text: str) -> list[dict[str, str]]:
+    rows = []
+    for body in re.findall(r"\n\t\{\n(.*?)\n\t\},", text, re.DOTALL):
+        rows.append(dict(re.findall(r"\.(\w+) = ([^,\n]+),", body)))
+    return rows
+
+
+def _gateway_array(table: str, name: str) -> str:
+    match = re.search(rf"{re.escape(name)}\[\] = \{{\n(.*?)\n\}};", table, re.DOTALL)
+    assert match is not None, f"{name} is missing from the gateway table"
+    return "\n" + match.group(1)
+
+
+def _unquote(value: str) -> str:
+    return json.loads(value)
+
+
+def _agreement_errors(od_source: str, index_header: str, table: str) -> list[str]:
+    errors: list[str] = []
+    constants = {
+        name: _int(value)
+        for name, value in re.findall(
+            r"#define (\w+) (0x[0-9A-Fa-f]+u?|\d+u?)\s*$", index_header, re.MULTILINE
+        )
+    }
+    prefix = next(
+        name[: -len("_NODE_ID")] for name in constants if name.endswith("_CANOPEN_NODE_ID")
+    )
+
+    od_tpdos = _od_tpdos(od_source)
+    gateway_tpdos = {}
+    for match in re.finditer(
+        r"hq_can_gateway_d0_t(\d+)_tpdo = \{\s*\.number = (\d+)u,\s*"
+        r"\.cob_id_base = (0x[0-9A-F]+)u,\s*\.size = (\d+)u,",
+        table,
+    ):
+        gateway_tpdos[int(match.group(2))] = (
+            int(match.group(1)),
+            _int(match.group(3)),
+            _int(match.group(4)),
+        )
+    if set(od_tpdos) != set(gateway_tpdos):
+        errors.append(f"TPDO numbers differ: OD {sorted(od_tpdos)} gateway {sorted(gateway_tpdos)}")
+    for number, (position, cob_base, size) in sorted(gateway_tpdos.items()):
+        if number not in od_tpdos:
+            continue
+        od_cob, od_mapped = od_tpdos[number]
+        if od_cob != cob_base:
+            errors.append(f"TPDO{number} COB-ID base: OD 0x{od_cob:X} gateway 0x{cob_base:X}")
+        fields = _gateway_rows(_gateway_array(table, f"hq_can_gateway_d0_t{position}_fields"))
+        gateway_mapped = [
+            (_int(row["sdo_index"]), _int(row["sdo_subindex"]), _int(row["size"]) * 8)
+            for row in fields
+        ]
+        if od_mapped != gateway_mapped:
+            errors.append(f"TPDO{number} mapped objects: OD {od_mapped} gateway {gateway_mapped}")
+        offset = 0
+        for row, (_, _, bits) in zip(fields, od_mapped):
+            if _int(row["offset"]) != offset:
+                errors.append(
+                    f"TPDO{number} {_unquote(row['field'])} offset: "
+                    f"OD packing {offset} gateway {_int(row['offset'])}"
+                )
+            name = (
+                f"{prefix}_ENTITY_{_unquote(row['entity']).upper()}_TPDO_"
+                f"{_unquote(row['field']).upper()}"
+            )
+            if constants.get(f"{name}_OFFSET") != _int(row["offset"]):
+                errors.append(f"TPDO{number} {name}_OFFSET differs from the gateway")
+            if constants.get(f"{name}_SIZE") != _int(row["size"]):
+                errors.append(f"TPDO{number} {name}_SIZE differs from the gateway")
+            offset += bits // 8
+        if offset != size:
+            errors.append(f"TPDO{number} size: OD packing {offset} gateway {size}")
+
+    od_commands = _od_blocks(od_source, 0x22)
+    gateway_commands = {}
+    if "hq_can_gateway_d0_commands[]" in table:
+        rows = _gateway_rows(_gateway_array(table, "hq_can_gateway_d0_commands"))
+        for position, row in enumerate(rows):
+            gateway_commands[_int(row["index"])] = (position, row)
+    if set(od_commands) != set(gateway_commands):
+        errors.append("command objects differ between the OD and the gateway")
+    for index, (position, row) in sorted(gateway_commands.items()):
+        subs = od_commands.get(index)
+        if subs is None:
+            continue
+        wire = _unquote(row["wire_name"])
+        header_name = f"{prefix}_COMMAND_{wire.replace('.', '_').upper()}_INDEX"
+        if constants.get(header_name) != index:
+            errors.append(f"command {wire}: index header disagrees with the gateway")
+        if subs.get(1) != 1:
+            errors.append(f"command {wire}: OD has no one-byte trigger at subindex 1")
+        params = []
+        if _int(row["param_count"]):
+            params = _gateway_rows(
+                _gateway_array(table, f"hq_can_gateway_d0_c{position}_params")
+            )
+        if len(subs) != 2 + len(params):
+            errors.append(
+                f"command {wire}: {len(subs) - 2} OD parameters, {len(params)} in the gateway"
+            )
+        for param in params:
+            sub = _int(param["subindex"])
+            if subs.get(sub) != _int(param["size"]):
+                errors.append(
+                    f"command {wire}.{_unquote(param['name'])}: OD size {subs.get(sub)} "
+                    f"gateway size {_int(param['size'])} at subindex {sub}"
+                )
+
+    od_parameters = _od_blocks(od_source, 0x23)
+    gateway_parameters = {}
+    if "hq_can_gateway_d0_parameters[]" in table:
+        body = _gateway_array(table, "hq_can_gateway_d0_parameters")
+        for match in re.finditer(
+            r"\.wire_name = (\"[^\"]+\"),\s*\.index = (0x[0-9A-F]+)u,.*?"
+            r"\.size = (\d+)u,\s*\.subindex = (\d+)u,",
+            body,
+            re.DOTALL,
+        ):
+            gateway_parameters[_int(match.group(2))] = (
+                _unquote(match.group(1)),
+                _int(match.group(3)),
+                _int(match.group(4)),
+            )
+    if set(od_parameters) != set(gateway_parameters):
+        errors.append("parameter objects differ between the OD and the gateway")
+    for index, (wire, size, sub) in sorted(gateway_parameters.items()):
+        subs = od_parameters.get(index, {})
+        if subs.get(sub) != size:
+            errors.append(f"parameter {wire}: OD size {subs.get(sub)} gateway size {size}")
+        header_name = f"{prefix}_PARAMETER_{wire.replace('.', '_').upper()}_INDEX"
+        if constants.get(header_name) != index:
+            errors.append(f"parameter {wire}: index header disagrees with the gateway")
+    return errors
+
+
+def test_the_object_dictionary_and_the_gateway_table_agree(tmp_path):
+    paths = _mapped_contracts()
+    assert len(paths) >= 3
+    for path in paths:
+        od_source, index_header, table = _generate_od_and_table(tmp_path / path.stem, path)
+        assert _agreement_errors(od_source, index_header, table) == [], path.name
+
+
+def _gateway_view(mutate):
+    """``canopen_map`` as the gateway generator sees it, with ``mutate`` applied."""
+
+    def map_device(device, extra_cob_ids=()):
+        return mutate(canopen_map.map_device(device, extra_cob_ids))
+
+    view = {name: getattr(canopen_map, name) for name in dir(canopen_map)}
+    view["map_device"] = map_device
+    return SimpleNamespace(**view)
+
+
+def _change_tpdo(mapping, **changes):
+    first = dataclasses.replace(mapping.tpdos[0], **changes)
+    return dataclasses.replace(mapping, tpdos=(first, *mapping.tpdos[1:]))
+
+
+def _shift_first_tpdo_cob_id(mapping):
+    return _change_tpdo(mapping, cob_id=mapping.tpdos[0].cob_id + 0x80)
+
+
+def _shift_second_entry_offset(mapping):
+    entries = list(mapping.tpdos[0].entries)
+    entries[1] = dataclasses.replace(entries[1], offset=entries[1].offset + 1)
+    return _change_tpdo(mapping, entries=tuple(entries))
+
+
+def _shift_command_subindex(mapping):
+    objects = list(mapping.objects)
+    for position, obj in enumerate(objects):
+        if obj.kind == "command" and obj.member != "trigger":
+            objects[position] = dataclasses.replace(obj, subindex=obj.subindex + 1)
+            break
+    return dataclasses.replace(mapping, objects=tuple(objects))
+
+
+def _resize_parameter(mapping):
+    objects = list(mapping.objects)
+    for position, obj in enumerate(objects):
+        if obj.kind == "parameter":
+            objects[position] = dataclasses.replace(obj, size=(obj.size or 0) + 1)
+            break
+    return dataclasses.replace(mapping, objects=tuple(objects))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _shift_first_tpdo_cob_id,
+        _shift_second_entry_offset,
+        _shift_command_subindex,
+        _resize_parameter,
+    ],
+)
+def test_a_changed_mapping_in_one_generator_is_detected(tmp_path, monkeypatch, mutate):
+    path = DEVICES_DIR / "er_multi_io.yaml"
+    reference = _generate_od_and_table(tmp_path / "reference", path)
+    assert _agreement_errors(*reference) == []
+
+    monkeypatch.setattr(gateway_table, "canopen_map", _gateway_view(mutate))
+    changed = _generate_od_and_table(tmp_path / "changed", path)
+    assert _agreement_errors(*changed) != []

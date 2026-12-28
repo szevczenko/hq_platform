@@ -611,7 +611,7 @@ Definition of Done:
 - profiles gate passes and its output shows the tests of the four profiles,
 - build passes, `ctest` passes.
 
-## [ ] TASK-672 — Test that the object dictionary and the gateway table agree
+## [x] TASK-672 — Test that the object dictionary and the gateway table agree
 
 Requirements:
 - `tests/tools/test_codegen.py`: for every contract in `contracts/devices/` that has a CANopen mapping, generate the OD (`--canopen-od`) and the gateway table (`--gateway-table`) and assert that every TPDO (COB-ID base, mapped objects, offsets, sizes), every command object and every parameter object agree,
