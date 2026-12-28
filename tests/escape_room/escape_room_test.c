@@ -60,6 +60,7 @@ static bool s_gateway_running;
 static bool s_auto_heartbeat;
 static uint32_t s_heartbeat_seq;
 static unsigned int s_node_id = NODE_ID;
+static uint32_t s_clock_start;
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out1", .pin = OUTPUT_PIN },
@@ -179,7 +180,7 @@ void setUp(void)
 	memset(&s_gateway_entity, 0, sizeof(s_gateway_entity));
 	memset(s_node_storage, 0, sizeof(s_node_storage));
 	memset(s_gateway_storage, 0, sizeof(s_gateway_storage));
-	atomic_init(&s_now_ms, 0u);
+	atomic_init(&s_now_ms, s_clock_start);
 	atomic_init(&s_canopen.heartbeat_pending, false);
 	s_heartbeat_consumer = HQ_CAN_CONSUMER_INVALID;
 	s_node_running = true;
@@ -512,6 +513,133 @@ static void test_two_node_ids_from_one_dictionary_reach_the_right_child(void)
 	}
 }
 
+static bool two_results(void)
+{
+	return hq_integration_stub.result_count == 2u;
+}
+
+static void test_clock_wrap_gives_no_false_offline(void)
+{
+	/* The 32-bit clock wraps about 2 s into the test. */
+	tearDown();
+	s_clock_start = 0xFFFFF800u;
+	setUp();
+	s_clock_start = 0u;
+	s_auto_heartbeat = true;
+	discover_node();
+	pump(4000u);
+	/* The clock did wrap. */
+	TEST_ASSERT_LESS_THAN_UINT32(0x80000000u, atomic_load(&s_now_ms));
+	TEST_ASSERT_TRUE(child()->online);
+	TEST_ASSERT_EQUAL_UINT(1u, child()->online_updates);
+	/* The CAN heartbeat is still forwarded on this side of the wrap. */
+	TEST_ASSERT_LESS_OR_EQUAL_UINT32(
+		CAN_HEARTBEAT_PERIOD_MS * 2u,
+		atomic_load(&s_now_ms) - s_gateway.last_heartbeat_ms);
+}
+
+static void test_commands_are_applied_in_order_across_steps(void)
+{
+	bool was_on = false;
+	unsigned int elapsed;
+
+	discover_node();
+	/* Both are queued before the gateway steps once. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(
+			CHILD_ID, "out1.set", "{\"on\":true,\"level\":80}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.set",
+						       "{\"on\":false}"));
+	for (elapsed = 0u; elapsed < WAIT_TIMEOUT_MS && !two_results();
+	     elapsed += STEP_MS) {
+		pump(STEP_MS);
+		was_on = was_on || output_raw_level() == 1;
+	}
+	TEST_ASSERT_TRUE(two_results());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[1]);
+	/* On first, then off: not the other way round and not coalesced. */
+	TEST_ASSERT_TRUE(was_on);
+	pump(50u);
+	TEST_ASSERT_FALSE(output_on());
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_output_with_failsafe_hold_keeps_its_state(void)
+{
+	discover_node();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(
+			CHILD_ID, "configure",
+			"{\"entity\":\"out1\",\"id\":\"failsafe\",\"value\":\"hold\"}"));
+	TEST_ASSERT_TRUE(wait_for(command_result_received, WAIT_TIMEOUT_MS));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(
+			CHILD_ID, "out1.set", "{\"on\":true,\"level\":80}"));
+	TEST_ASSERT_TRUE(wait_for(two_results, WAIT_TIMEOUT_MS));
+	TEST_ASSERT_TRUE(wait_for(output_on, WAIT_TIMEOUT_MS));
+	s_auto_heartbeat = true;
+	activate_game();
+	s_auto_heartbeat = false;
+	s_gateway_running = false;
+	pump(HEARTBEAT_TIMEOUT_MS + 100u);
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_node.dev));
+	TEST_ASSERT_TRUE(output_on());
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+}
+
+static void test_unknown_or_foreign_messages_are_ignored(void)
+{
+	discover_node();
+	/* A device the gateway does not have is left to someone else. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_UNHANDLED,
+		integration_stub_deliver_child_command(
+			"node-00000063", "out1.set", "{\"on\":true}"));
+	/* A command the node does not have is refused. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_REJECTED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.explode",
+						       "{}"));
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"unknown_command\"}",
+				 hq_integration_stub.callback_response);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_REJECTED,
+		integration_stub_deliver_child_command(
+			CHILD_ID, "out1.set/extra", "{\"on\":true}"));
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"unknown_command\"}",
+				 hq_integration_stub.callback_response);
+	pump(100u);
+	TEST_ASSERT_FALSE(output_on());
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_child_ids_are_matched_exactly(void)
+{
+	static const char *const foreign[] = {
+		"+" CHILD_ID, "node-01234abcd", "node-1234ABCD",
+		"node-1234abc", CHILD_ID "0", CHILD_ID "/",
+	};
+	size_t index;
+
+	discover_node();
+	for (index = 0u; index < ARRAY_SIZE(foreign); index++) {
+		TEST_ASSERT_EQUAL_INT_MESSAGE(
+			HQ_INTEGRATION_COMMAND_UNHANDLED,
+			integration_stub_deliver_child_command(
+				foreign[index], "out1.set", "{\"on\":true}"),
+			foreign[index]);
+	}
+	turn_output_on();
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -522,5 +650,10 @@ int main(void)
 	RUN_TEST(test_gateway_forwards_heartbeat_only_with_game_master);
 	RUN_TEST(test_offline_node_is_reported);
 	RUN_TEST(test_two_node_ids_from_one_dictionary_reach_the_right_child);
+	RUN_TEST(test_clock_wrap_gives_no_false_offline);
+	RUN_TEST(test_commands_are_applied_in_order_across_steps);
+	RUN_TEST(test_output_with_failsafe_hold_keeps_its_state);
+	RUN_TEST(test_unknown_or_foreign_messages_are_ignored);
+	RUN_TEST(test_child_ids_are_matched_exactly);
 	return UNITY_END();
 }

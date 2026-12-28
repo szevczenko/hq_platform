@@ -1445,6 +1445,160 @@ static void test_silent_sdo_server_is_retried_at_the_capped_rate(void)
 	TEST_ASSERT_UINT32_WITHIN(100u, 1000u, time_until_failed(false));
 }
 
+static void test_bootup_identifies_two_nodes(void)
+{
+	const er_gateway_node_t *first;
+	const er_gateway_node_t *second;
+
+	send_node_heartbeat(NODE_ID, ER_NMT_BOOTUP);
+	send_node_heartbeat(NODE2_ID, ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(both_children_ready, 1000u));
+	first = er_gateway_find_node(&s_gateway, NODE_ID);
+	second = er_gateway_find_node(&s_gateway, NODE2_ID);
+
+	TEST_ASSERT_EQUAL_UINT(NODE_ID, first->node_id);
+	TEST_ASSERT_EQUAL_UINT32(s_identity[1], first->vendor_id);
+	TEST_ASSERT_EQUAL_UINT32(PRODUCT_CODE, first->product_code);
+	TEST_ASSERT_EQUAL_UINT32(REVISION, first->revision);
+	TEST_ASSERT_EQUAL_UINT32(SERIAL, first->serial);
+	TEST_ASSERT_EQUAL_STRING(CHILD_ID, first->device_id);
+
+	TEST_ASSERT_EQUAL_UINT(NODE2_ID, second->node_id);
+	TEST_ASSERT_EQUAL_UINT32(s_identity2[1], second->vendor_id);
+	TEST_ASSERT_EQUAL_UINT32(PRODUCT_CODE, second->product_code);
+	TEST_ASSERT_EQUAL_UINT32(REVISION, second->revision);
+	TEST_ASSERT_EQUAL_UINT32(SERIAL2, second->serial);
+	TEST_ASSERT_EQUAL_STRING(CHILD2_ID, second->device_id);
+}
+
+static atomic_uint s_node2_identity_reads;
+
+static void count_node2_identity_reads(hq_can_t *can,
+				       const hal_can_frame_t *frame, void *user)
+{
+	(void)can;
+	(void)user;
+	if (frame->id == 0x600u + NODE2_ID && frame->len == 8u &&
+	    frame->data[0] == 0x40u && frame->data[2] == 0x10u) {
+		atomic_fetch_add(&s_node2_identity_reads, 1u);
+	}
+}
+
+static bool second_identification_failed(void)
+{
+	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE2_ID);
+
+	return node != NULL && node->ident_state == ER_GATEWAY_IDENT_FAILED;
+}
+
+static void test_identification_timeout_is_retried_then_failed(void)
+{
+	const er_gateway_node_t *silent;
+	uint32_t failed_at;
+
+	atomic_store(&s_node2_identity_reads, 0u);
+	s_gateway.config.node_timeout_ms = 100000u;
+	/* Node 2 is heard but its SDO server does not answer. */
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_unsubscribe(&s_node_can,
+							    s_fake2_consumer));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_CAN_OK,
+		hq_can_subscribe(&s_node_can,
+				 &(hal_can_filter_t){ .id = 0u, .mask = 0u },
+				 count_node2_identity_reads, NULL,
+				 &s_fake2_consumer));
+	send_node_heartbeat(NODE_ID, ER_NMT_BOOTUP);
+	send_node_heartbeat(NODE2_ID, ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(second_identification_failed, 500u));
+	failed_at = atomic_load(&s_now_ms);
+	TEST_ASSERT_TRUE(wait_for(child_ready, 1000u));
+
+	silent = er_gateway_find_node(&s_gateway, NODE2_ID);
+	TEST_ASSERT_EQUAL_UINT(2u, silent->ident_retries);
+	TEST_ASSERT_EQUAL_UINT(3u, atomic_load(&s_node2_identity_reads));
+	TEST_ASSERT_EQUAL_STRING("", silent->device_id);
+	TEST_ASSERT_NULL(integration_stub_find_child(CHILD2_ID));
+
+	/* Nothing until the back-off is over, then another round of three. */
+	atomic_store(&s_now_ms, failed_at + 900u);
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(3u, atomic_load(&s_node2_identity_reads));
+	pump(300u);
+	TEST_ASSERT_TRUE(second_identification_failed());
+	TEST_ASSERT_EQUAL_UINT(6u, atomic_load(&s_node2_identity_reads));
+}
+
+static bool child_offline_with_state_and_event(void)
+{
+	return child_timed_out() && hq_integration_stub.child_state_count == 2u &&
+	       hq_integration_stub.child_event_count == 1u;
+}
+
+static void test_failed_publish_is_retried_with_online_and_events(void)
+{
+	identify_command_node();
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+
+	/* The transport is down while the node changes, then falls silent. */
+	hq_integration_stub.child_state_failures_left = 100000;
+	hq_integration_stub.child_event_failures_left = 100000;
+	hq_integration_stub.child_online_failures_left = 100000;
+	send_state();
+	send_event(5u, 1u, "ABC123");
+	pump(30u);
+	atomic_fetch_add(&s_now_ms, 2000u);
+	pump(30u);
+	TEST_ASSERT_TRUE(child_online());
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+
+	hq_integration_stub.child_state_failures_left = 0;
+	hq_integration_stub.child_event_failures_left = 0;
+	hq_integration_stub.child_online_failures_left = 0;
+	TEST_ASSERT_TRUE(wait_for(child_offline_with_state_and_event, 200u));
+	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
+				 hq_integration_stub.child_states[1]);
+	TEST_ASSERT_EQUAL_STRING("tag_detected",
+				 hq_integration_stub.child_event_names[0]);
+	pump(200u);
+	TEST_ASSERT_EQUAL_UINT(2u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
+}
+
+static void test_protocol_round_trip(void)
+{
+	hal_can_frame_t frame;
+	uint8_t node_id;
+	uint8_t nmt_state;
+
+	/* The game-master heartbeat is the CANopen heartbeat of ER_GM_NODE_ID. */
+	er_proto_encode_heartbeat(&frame);
+	TEST_ASSERT_EQUAL_UINT32(0x700u + ER_GM_NODE_ID, frame.id);
+	TEST_ASSERT_EQUAL_UINT8(1u, frame.len);
+	TEST_ASSERT_EQUAL_UINT8(ER_NMT_OPERATIONAL, frame.data[0]);
+	TEST_ASSERT_TRUE(er_proto_decode_heartbeat(&frame));
+	/* It is not the heartbeat of a node. */
+	TEST_ASSERT_FALSE(
+		er_proto_decode_node_heartbeat(&frame, &node_id, &nmt_state));
+	frame.extended = true;
+	TEST_ASSERT_FALSE(er_proto_decode_heartbeat(&frame));
+
+	/* NMT start and a node's boot-up. */
+	er_proto_encode_nmt(&frame, ER_NMT_CMD_START, 5u);
+	TEST_ASSERT_EQUAL_UINT32(ER_ID_NMT, frame.id);
+	TEST_ASSERT_EQUAL_UINT8(2u, frame.len);
+	TEST_ASSERT_EQUAL_UINT8(ER_NMT_CMD_START, frame.data[0]);
+	TEST_ASSERT_EQUAL_UINT8(5u, frame.data[1]);
+	memset(&frame, 0, sizeof(frame));
+	frame.id = 0x700u + 5u;
+	frame.len = 1u;
+	TEST_ASSERT_TRUE(
+		er_proto_decode_node_heartbeat(&frame, &node_id, &nmt_state));
+	TEST_ASSERT_EQUAL_UINT8(5u, node_id);
+	TEST_ASSERT_EQUAL_UINT8(ER_NMT_BOOTUP, nmt_state);
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1473,5 +1627,9 @@ int main(void)
 	RUN_TEST(test_gateway_identifies_nodes_that_already_run);
 	RUN_TEST(test_identification_timeout_is_retried_and_succeeds);
 	RUN_TEST(test_silent_sdo_server_is_retried_at_the_capped_rate);
+	RUN_TEST(test_bootup_identifies_two_nodes);
+	RUN_TEST(test_identification_timeout_is_retried_then_failed);
+	RUN_TEST(test_failed_publish_is_retried_with_online_and_events);
+	RUN_TEST(test_protocol_round_trip);
 	return UNITY_END();
 }
