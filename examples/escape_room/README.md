@@ -139,6 +139,22 @@ mosquitto_pub -t hq/v1/site1/node-00000001/cmd/out1.set -m \
 
 ## ESP hardware bench
 
+Each project under `esp/` takes its default pins from
+`sdkconfig.defaults.<target>`. They avoid strapping, SPI flash, PSRAM,
+USB-JTAG and console UART0 pins; check them against the board schematic.
+
+| Signal | esp32 | esp32s3 | esp32c6 |
+| --- | --- | --- | --- |
+| Outputs 1, 2, 3, 4 | 13, 14, 18, 21 | 4, 5, 6, 7 | 18, 19, 20, 21 |
+| Inputs 1, 2, 3, 4 | 22, 23, 25, 27 | 8, 9, 10, 11 | 0, 1, 2, 3 |
+| TWAI TX, RX | 19, 4 | 17, 18 | 22, 23 |
+
+The gateway uses outputs and inputs 1 and 2 only; esp32c6 is not one of its
+supported targets. The direct Wi-Fi node does not use TWAI. The CAN projects copy the
+TWAI pins of the target file into their defconfig at configure time
+(`esp/target_pins.cmake`), so change them there, not with `menuconfig`. An
+existing `sdkconfig` keeps its GPIO values; delete it to take new defaults.
+
 Flashing the CAN node, direct Wi-Fi node, and gateway images, CAN wiring, broker
 discovery, commands, and heartbeat loss are covered by the
 [escape-room bench checklist](../../docs/tests/ESCAPE_ROOM_BENCH_CHECKLIST.md).

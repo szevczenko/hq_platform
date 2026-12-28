@@ -71,15 +71,16 @@ idf.py -p <serial-port> flash monitor
 ## 3. Wire and start CAN
 
 Power the CAN node and gateway off before changing wiring. The defaults below
-come from their defconfigs; use the actual configured pins if they were changed.
+come from `sdkconfig.defaults.<target>` of each project; use the actual
+configured pins (printed at boot) if they were changed.
 
 - [ ] **3.1** Connect each board through a suitable 3.3 V CAN transceiver, never
   directly from TWAI pins to the bus:
 
   | Board signal | Transceiver signal |
   | --- | --- |
-  | GPIO5 / `CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO=5` | TXD |
-  | GPIO4 / `CONFIG_HQ_HAL_CAN_TWAI_RX_GPIO=4` | RXD |
+  | TWAI TX: GPIO19 (esp32), GPIO17 (esp32s3), GPIO22 (esp32c6) | TXD |
+  | TWAI RX: GPIO4 (esp32), GPIO18 (esp32s3), GPIO23 (esp32c6) | RXD |
   | 3V3 and GND | Transceiver supply and common ground |
 
 - [ ] **3.2** Connect CANH to CANH and CANL to CANL between the two transceivers.

@@ -45,9 +45,11 @@ def test_gpio_defaults_match_esp32_wroom_baseline(tmp_path, target):
     } == GPIO_DEFAULTS
 
 
-def test_sdkconfig_defaults_match_kconfig():
+def test_esp32_target_defaults_match_kconfig():
     configured = {}
-    lines = (NODE_DIR / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+    lines = (NODE_DIR / "sdkconfig.defaults.esp32").read_text(
+        encoding="utf-8"
+    ).splitlines()
     for line in lines:
         if line.startswith("CONFIG_ER_NODE_"):
             name, value = line.removeprefix("CONFIG_").split("=", 1)

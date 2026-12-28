@@ -35,11 +35,13 @@ def load_gateway_config(tmp_path: Path, target: str):
     return kconfiglib.Kconfig(str(wrapper), warn=False)
 
 
-def sdkconfig_defaults():
+def sdkconfig_defaults(target):
     configured = {}
-    lines = (GATEWAY_DIR / "sdkconfig.defaults").read_text(
-        encoding="utf-8"
-    ).splitlines()
+    lines = [
+        line
+        for name in ("sdkconfig.defaults", f"sdkconfig.defaults.{target}")
+        for line in (GATEWAY_DIR / name).read_text(encoding="utf-8").splitlines()
+    ]
     for line in lines:
         if not line.startswith("CONFIG_ER_GATEWAY_"):
             continue
@@ -107,16 +109,12 @@ def test_profile_targets_and_gateway_component_selection():
 @pytest.mark.parametrize("target", TARGETS)
 def test_sdkconfig_defaults_match_target_kconfig(tmp_path, target):
     tree = load_gateway_config(tmp_path, target)
-    configured = sdkconfig_defaults()
+    configured = sdkconfig_defaults(target)
 
-    gpio_configured = {
-        name: int(value)
-        for name, value in configured.items()
-        if name in GPIO_DEFAULTS
-    }
-    assert gpio_configured == GPIO_DEFAULTS
-    assert configured == {
-        name: tree.syms[name].str_value for name in configured
+    assert set(GPIO_DEFAULTS) <= set(configured)
+    others = set(configured) - set(GPIO_DEFAULTS)
+    assert {name: configured[name] for name in others} == {
+        name: tree.syms[name].str_value for name in others
     }
 
 

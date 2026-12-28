@@ -11,8 +11,9 @@ config ER_NODE_OUT1_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_OUT2_GPIO
@@ -26,8 +27,9 @@ config ER_NODE_OUT2_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_OUT3_GPIO
@@ -41,8 +43,9 @@ config ER_NODE_OUT3_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_OUT4_GPIO
@@ -56,8 +59,9 @@ config ER_NODE_OUT4_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_IN1_GPIO
@@ -71,8 +75,9 @@ config ER_NODE_IN1_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_IN2_GPIO
@@ -86,8 +91,9 @@ config ER_NODE_IN2_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_IN3_GPIO
@@ -101,8 +107,9 @@ config ER_NODE_IN3_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_IN4_GPIO
@@ -116,8 +123,9 @@ config ER_NODE_IN4_GPIO
         Defaults are free on ESP32-WROOM-32. Avoid UART0 GPIO1/3, strapping
         GPIO0/2/5/12/15, flash GPIO6-11 and WROVER PSRAM GPIO16/17 there.
         On ESP32-S3, GPIO19/20 are USB and GPIO26-37 are flash. On ESP32-C6,
-        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. Override conflicting
-        defaults for those targets and check the board schematic; numeric
+        GPIO12/13 are USB and GPIO24-30 are XTAL/flash. The project's
+        sdkconfig.defaults.<target> files select free pins; check the board
+        schematic; numeric
         range checks cannot detect pin mux conflicts.
 
 config ER_NODE_ID
