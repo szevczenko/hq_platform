@@ -36,16 +36,9 @@ profiles:
         command: set
         params:
           "on": false
-      turn_on:
-        command: set
-        params:
-          "on": true
-      turn_off:
-        command: set
-        params:
-          "on": false
       pulse:
         command: pulse
+        from_caller: [ms]
     events: {}
 
   contact:

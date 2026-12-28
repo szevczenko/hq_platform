@@ -225,7 +225,7 @@
       }
     },
     "command_alias": {
-      "description": "An alias of a command of the profile's entity type, with fixed parameter values.",
+      "description": "An alias of a command of the profile's entity type, with fixed parameter values and the parameters the caller supplies.",
       "type": "object",
       "additionalProperties": false,
       "required": ["command"],
@@ -237,6 +237,14 @@
           "type": "object",
           "additionalProperties": {
             "type": ["boolean", "integer", "number", "string"]
+          }
+        },
+        "from_caller": {
+          "description": "Parameters of the command the caller of the alias supplies.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
           }
         },
         "description": {

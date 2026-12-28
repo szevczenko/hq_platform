@@ -212,6 +212,11 @@ def test_repository_profiles_define_labels_aliases_and_failsafe():
         "command": "set",
         "params": {"on": False},
     }
+    assert profiles["light"]["commands"]["pulse"] == {
+        "command": "pulse",
+        "from_caller": ["ms"],
+    }
+    assert set(profiles["light"]["commands"]) == {"on", "off", "pulse"}
 
     assert profiles["contact"]["label"] == "Contact"
     assert profiles["contact"]["type"] == "input"
@@ -300,6 +305,117 @@ def test_invalid_profile_references_are_rejected(tmp_path):
     assert "unknown command 'missing'" in message
     assert "unknown event 'missing_event'" in message
     assert "unknown entity type 'absent_type'" in message
+
+
+def _alias_problems(tmp_path, alias):
+    """Problems of one command alias on a type with a parameter of every type."""
+
+    extra_type = base_entity_type()
+    extra_type["type"]["id"] = "alias_type"
+    extra_type["commands"] = [
+        {
+            "id": "apply",
+            "description": "Apply.",
+            "params": [
+                {"id": "flag", "type": "bool"},
+                {"id": "ms", "type": "uint", "min": 1, "max": 600, "required": True},
+                {"id": "count", "type": "uint"},
+                {"id": "offset", "type": "int"},
+                {"id": "ratio", "type": "float", "min": 0, "max": 1},
+                {"id": "label", "type": "string"},
+                {"id": "mode", "type": "enum", "values": ["slow", "fast"]},
+            ],
+        }
+    ]
+    path = write_entity_type(tmp_path, extra_type, name="alias_type")
+    declared = entity_type.load_entity_type(path)
+    document = {
+        "schema_version": 1,
+        "profiles": {
+            "checked": {
+                "label": "Checked",
+                "type": "alias_type",
+                "commands": {"go": {"command": "apply", **alias}},
+                "events": {},
+            }
+        },
+    }
+    return catalog.validate_profiles_document(
+        document, catalog.PROFILES_FILENAME, {declared.id: declared}
+    )
+
+
+@pytest.mark.parametrize(
+    "name, value, expected",
+    [
+        ("flag", 1, "is not a bool"),
+        ("ms", "10", "is not an unsigned integer"),
+        ("ms", True, "is not an unsigned integer"),
+        ("ms", 1.5, "is not an unsigned integer"),
+        ("offset", 0.5, "is not an integer"),
+        ("ratio", "half", "is not a number"),
+        ("label", 3, "is not a string"),
+        ("mode", "medium", "is not one of"),
+        ("mode", 1, "is not one of"),
+        ("ms", 0, "is below min"),
+        ("ms", 601, "is above max"),
+        ("ratio", 1.5, "is above max"),
+        ("ratio", float("nan"), "is not a finite number"),
+        ("count", 2**32, "is outside the uint range"),
+        ("offset", -(2**31) - 1, "is outside the int range"),
+    ],
+)
+def test_profile_alias_rejects_a_bad_fixed_value(tmp_path, name, value, expected):
+    """A fixed value has the declared type and lies in its range or enum."""
+
+    params = {"ms": 10, name: value}
+    errors = _alias_problems(tmp_path, {"params": params})
+
+    assert len(errors) == 1, errors
+    assert "command alias 'go'" in errors[0]
+    assert f"parameter '{name}'" in errors[0]
+    assert expected in errors[0]
+
+
+def test_profile_alias_accepts_values_on_the_limits(tmp_path):
+    """Range limits and enum members are valid fixed values."""
+
+    params = {
+        "flag": False,
+        "ms": 600,
+        "count": 2**32 - 1,
+        "offset": -(2**31),
+        "ratio": 1,
+        "label": "door",
+        "mode": "fast",
+    }
+
+    assert _alias_problems(tmp_path, {"params": params}) == []
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [{}, {"params": {"flag": True}}, {"from_caller": ["flag"]}],
+)
+def test_profile_alias_requires_every_required_parameter(tmp_path, alias):
+    """A required parameter is fixed by the alias or supplied by the caller."""
+
+    errors = _alias_problems(tmp_path, alias)
+
+    assert len(errors) == 1, errors
+    assert "required parameter 'ms'" in errors[0]
+
+
+def test_profile_alias_from_caller(tmp_path):
+    """``from_caller`` names parameters of the command the alias does not fix."""
+
+    assert _alias_problems(tmp_path, {"from_caller": ["ms", "flag"]}) == []
+
+    unknown = _alias_problems(tmp_path, {"from_caller": ["ms", "ghost"]})
+    assert len(unknown) == 1 and "unknown parameter 'ghost'" in unknown[0]
+
+    both = _alias_problems(tmp_path, {"params": {"ms": 10}, "from_caller": ["ms"]})
+    assert len(both) == 1 and "both fixed and supplied by the caller" in both[0]
 
 
 def test_profile_failsafe_requires_a_failsafe_parameter(tmp_path):

@@ -626,38 +626,63 @@ def _range_errors(field: ValueField, where: str) -> list[str]:
     return errors
 
 
+def value_errors(field: ValueField, value: Any, where: str) -> list[str]:
+    """Check a value given to ``field`` from outside its declaration.
+
+    The value has the declared type, lies in ``min``/``max`` or in the enum
+    values and fits the generated C type.
+    """
+
+    errors = _typed_value_errors(field, value, where, "value")
+    if errors:
+        return errors
+    if field.type == "float" and isinstance(value, float) and not math.isfinite(value):
+        errors.append(f"{where}: value {value!r} is not a finite number")
+    elif field.type in INTEGER_RANGES:
+        low, high = INTEGER_RANGES[field.type]
+        if not low <= value <= high:
+            errors.append(
+                f"{where}: value {value!r} is outside the {field.type} range {low}..{high}"
+            )
+    return errors
+
+
 def _default_errors(field: ValueField, where: str) -> list[str]:
     if not field.has_default:
         return []
+    return _typed_value_errors(field, field.default, where, "default")
 
-    value = field.default
+
+def _typed_value_errors(
+    field: ValueField, value: Any, where: str, label: str
+) -> list[str]:
     errors: list[str] = []
     if field.type == "bool":
         if not isinstance(value, bool):
-            errors.append(f"{where}: default {value!r} is not a bool")
+            errors.append(f"{where}: {label} {value!r} is not a bool")
     elif field.type == "uint":
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            errors.append(f"{where}: default {value!r} is not an unsigned integer")
+            errors.append(f"{where}: {label} {value!r} is not an unsigned integer")
     elif field.type == "int":
         if isinstance(value, bool) or not isinstance(value, int):
-            errors.append(f"{where}: default {value!r} is not an integer")
+            errors.append(f"{where}: {label} {value!r} is not an integer")
     elif field.type == "float":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            errors.append(f"{where}: default {value!r} is not a number")
+            errors.append(f"{where}: {label} {value!r} is not a number")
     elif field.type == "string":
         if not isinstance(value, str):
-            errors.append(f"{where}: default {value!r} is not a string")
+            errors.append(f"{where}: {label} {value!r} is not a string")
     elif field.type == "enum":
         if not isinstance(value, str) or value not in field.values:
             errors.append(
-                f"{where}: default {value!r} is not one of {list(field.values)}"
+                f"{where}: {label} {value!r} is not one of {list(field.values)}"
             )
 
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if field.minimum is not None and value < field.minimum:
-            errors.append(f"{where}: default {value!r} is below min {field.minimum!r}")
+            errors.append(f"{where}: {label} {value!r} is below min {field.minimum!r}")
         if field.maximum is not None and value > field.maximum:
-            errors.append(f"{where}: default {value!r} is above max {field.maximum!r}")
+            errors.append(f"{where}: {label} {value!r} is above max {field.maximum!r}")
     return errors
 
 

@@ -304,6 +304,13 @@ profiles:
       unlock: {command: set, params: {"on": false}}
     events: {}
 
+  light:
+    label: Light
+    type: output
+    commands:
+      pulse: {command: pulse, from_caller: [ms]}   # the caller gives ms
+    events: {}
+
   contact:
     label: Contact
     type: input
@@ -316,7 +323,11 @@ profiles:
 A profile has `label`, `type` (an existing entity type) and the command/event
 alias maps (which may be empty), plus optional `description` and `failsafe`.
 Every command alias names an existing command of the type and only parameters
-of that command; every event alias names an existing event. `failsafe` is only
+of that command. `params` fixes parameter values: each has the declared type,
+lies in `min`/`max` or is one of the enum `values`, and fits the C type.
+`from_caller` lists the parameters the user of the alias supplies. A required
+parameter is in one of the two, and no parameter is in both. Every event alias
+names an existing event. `failsafe` is only
 allowed when the type declares a `failsafe` parameter, and its value must be
 one of that parameter's enum values.
 

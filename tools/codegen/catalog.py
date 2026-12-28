@@ -8,8 +8,9 @@ of the entity directories plus the presentation profiles of
 Profile documents and the generated catalogue are validated against
 ``contracts/catalog.schema.json``. The semantic rules the schema cannot express
 are checked as well: a profile applies to an existing entity type, every
-command alias names an existing command and parameter of that type, and every
-event alias names an existing event.
+command alias names an existing command and parameter of that type, fixes only
+values the parameter accepts and leaves no required parameter unsupplied, and
+every event alias names an existing event.
 
 The format is documented in ``docs/CONTRACTS.md``.
 """
@@ -140,15 +141,11 @@ def _profile_semantic_errors(
                             f"unknown command '{command_id}' of type '{type_id}'"
                         )
                         continue
-                    params = target.get("params", {}) if isinstance(target, Mapping) else {}
-                    known = {param.id for param in command.params}
-                    if isinstance(params, Mapping):
-                        for name in params:
-                            if name not in known:
-                                errors.append(
-                                    f"{where}: command alias '{alias}': unknown "
-                                    f"parameter '{name}' of command '{command_id}'"
-                                )
+                    errors.extend(
+                        _alias_param_errors(
+                            target, command, f"{where}: command alias '{alias}'"
+                        )
+                    )
 
         events = profile.get("events", {})
         if isinstance(events, Mapping) and model is not None:
@@ -179,6 +176,43 @@ def _profile_semantic_errors(
                     f"{where}: failsafe '{failsafe}' is not one of "
                     f"{list(parameter.values)}"
                 )
+    return errors
+
+
+def _alias_param_errors(
+    target: Mapping[str, Any], command: contract.Command, where: str
+) -> list[str]:
+    """Check the parameters of one command alias against its command."""
+
+    errors: list[str] = []
+    known = {param.id: param for param in command.params}
+    fixed = target.get("params", {})
+    from_caller = target.get("from_caller", [])
+
+    for name in [*fixed, *from_caller]:
+        if name not in known:
+            errors.append(
+                f"{where}: unknown parameter '{name}' of command '{command.id}'"
+            )
+    for name, value in fixed.items():
+        if name in known:
+            errors.extend(
+                contract.value_errors(
+                    known[name], value, f"{where}: parameter '{name}'"
+                )
+            )
+    for name in from_caller:
+        if name in fixed:
+            errors.append(
+                f"{where}: parameter '{name}' is both fixed and supplied by the caller"
+            )
+    for param in command.params:
+        if param.required and param.id not in fixed and param.id not in from_caller:
+            errors.append(
+                f"{where}: required parameter '{param.id}' of command "
+                f"'{command.id}' is neither fixed in 'params' nor listed in "
+                "'from_caller'"
+            )
     return errors
 
 
