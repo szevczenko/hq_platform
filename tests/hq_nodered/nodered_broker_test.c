@@ -23,6 +23,11 @@
  *      removing a child publishes `offline` and clears its retained topics, so
  *      a new subscription no longer replays them.
  *
+ * With `--acl` the suite runs one case instead, against a broker whose ACL
+ * (nodered_acl.json) grants the prefixes of the gateway and two children only:
+ * the commands of those children arrive, and the subscription of a child
+ * outside the ACL is reported as refused.
+ *
  * The device under test always runs in a child process, so this suite keeps a
  * single Mongoose stack per process: the parent owns the observer (its own
  * mg_mgr and poll thread) and asserts, the child owns the integration.
@@ -90,6 +95,9 @@ static char s_device_id[DEVICE_ID_MAX_LEN + 1u];
  * within a run. */
 static unsigned s_case_index;
 
+/** Is the suite running its `--acl` case? */
+static bool s_acl_case;
+
 /* Topic buffers, filled by build_topics() from the device id of the case. */
 static char s_meta_topic[192];
 static char s_availability_topic[192];
@@ -140,6 +148,10 @@ static char s_state_topic[192];
 	CHILD_COMMAND_TOPIC(id, name) "/res"
 #define CHILD_B_STATE_DOCUMENT \
 	"{\"out1\":{\"on\":false},\"in1\":{\"active\":true}}"
+
+/* The identities the ACL of the `--acl` case grants, and a child it does not. */
+#define ACL_GATEWAY_ID "gw_acl"
+#define ACL_UNLISTED_ID "node_x"
 
 /** Enough for the announcements, the state publications and the replayed
  * retained messages of one case; a full buffer is a test failure, not a silent
@@ -557,7 +569,8 @@ typedef enum {
 	CLIENT_HOLD = 0, /* keeps the session until the parent kills it */
 	CLIENT_CLEAN, /* hq_integration_deinit() on the parent's go-ahead */
 	CLIENT_CHILDREN, /* two children; remove the second on the go-ahead */
-	CLIENT_RECONNECT /* two children; reconnect the transport on go-ahead */
+	CLIENT_RECONNECT, /* two children; reconnect the transport on go-ahead */
+	CLIENT_ACL /* two granted children and one the ACL does not list */
 } client_mode_t;
 
 static hq_integration_command_result_t
@@ -571,6 +584,24 @@ broker_child_command(const char *device_id,
 		       "{\"device\":\"%s\",\"name\":\"%s\"}", device_id,
 		       command->name);
 	return HQ_INTEGRATION_COMMAND_ACCEPTED;
+}
+
+/** Bring one child online and publish its state. The bounded command queue of
+ * the client refuses a publication while the announcements still fill it, so
+ * each call is repeated until the transport takes it. */
+static bool device_set_up_child(const char *id, const char *state)
+{
+	for (uint32_t waited = 0; waited < TEST_WAIT_TOTAL_MS;
+	     waited += TEST_WAIT_STEP_MS) {
+		if (hq_integration_set_child_online(id, true) ==
+			    HQ_INTEGRATION_OK &&
+		    hq_integration_publish_child_state(id, state) ==
+			    HQ_INTEGRATION_OK) {
+			return true;
+		}
+		(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
+	}
+	return false;
 }
 
 /** Add the two children of the child-device case and announce them. */
@@ -601,21 +632,45 @@ static bool device_add_children(void)
 	    hq_integration_add_child(&second) != HQ_INTEGRATION_OK) {
 		return false;
 	}
-	if (hq_integration_set_child_online(CHILD_A_ID, true) !=
-		    HQ_INTEGRATION_OK ||
-	    hq_integration_set_child_online(CHILD_B_ID, true) !=
-		    HQ_INTEGRATION_OK) {
+	return device_set_up_child(CHILD_A_ID, DEVICE_STATE_DOCUMENT) &&
+	       device_set_up_child(CHILD_B_ID, CHILD_B_STATE_DOCUMENT);
+}
+
+/** Add a child the broker ACL does not list, wait for the refusal to show up
+ * in the status and report its count in the state document of the gateway. */
+static bool device_add_unlisted_child(void)
+{
+	hq_integration_child_t unlisted = {
+		.id = ACL_UNLISTED_ID,
+		.name = "Unlisted node",
+		.meta_entities_json = DEVICE_META_ENTITIES,
+	};
+	hq_integration_status_t status;
+	char state[64];
+	uint32_t waited = 0;
+
+	if (hq_integration_add_child(&unlisted) != HQ_INTEGRATION_OK) {
 		return false;
 	}
-	if (hq_integration_publish_child_state(CHILD_A_ID,
-					       DEVICE_STATE_DOCUMENT) !=
-		    HQ_INTEGRATION_OK ||
-	    hq_integration_publish_child_state(CHILD_B_ID,
-					       CHILD_B_STATE_DOCUMENT) !=
-		    HQ_INTEGRATION_OK) {
-		return false;
+	do {
+		(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
+		waited += TEST_WAIT_STEP_MS;
+		if (hq_integration_status(&status) != HQ_INTEGRATION_OK) {
+			return false;
+		}
+	} while (status.refused_subscriptions == 0u &&
+		 waited < TEST_WAIT_TOTAL_MS);
+
+	(void)snprintf(state, sizeof(state), "{\"acl\":{\"refused\":%u}}",
+		       (unsigned)status.refused_subscriptions);
+	for (waited = 0; waited < TEST_WAIT_TOTAL_MS;
+	     waited += TEST_WAIT_STEP_MS) {
+		if (hq_integration_publish_state(state) == HQ_INTEGRATION_OK) {
+			return true;
+		}
+		(void)osal_task_delay_ms(TEST_WAIT_STEP_MS);
 	}
-	return true;
+	return false;
 }
 
 /* Child role: run the integration against the broker, publish the state
@@ -660,8 +715,11 @@ static int device_client_main(const char *device_id, const char *mode)
 	}
 	if (ready &&
 	    (strcmp(mode, "children") == 0 ||
-	     strcmp(mode, "reconnect") == 0)) {
+	     strcmp(mode, "reconnect") == 0 || strcmp(mode, "acl") == 0)) {
 		ready = device_add_children();
+	}
+	if (ready && strcmp(mode, "acl") == 0) {
+		ready = device_add_unlisted_child();
 	}
 
 	(void)write(CLIENT_READY_FD, ready ? "1" : "0", 1);
@@ -734,6 +792,7 @@ static pid_t device_spawn(client_mode_t mode, int *go_fd_out)
 	const char *mode_arg = mode == CLIENT_CLEAN ? "clean" :
 			       mode == CLIENT_CHILDREN ? "children" :
 			       mode == CLIENT_RECONNECT ? "reconnect" :
+			       mode == CLIENT_ACL	? "acl" :
 							  "hold";
 
 	if (pipe(ready_pipe) != 0) {
@@ -820,8 +879,14 @@ static pid_t s_device;
  * topics. The id is handed to the device process, so both agree on them. */
 static void next_device_id(void)
 {
-	(void)snprintf(s_device_id, sizeof(s_device_id), "multiio%ld%03u",
-		       (long)getpid(), (unsigned)(s_case_index % 1000u));
+	if (s_acl_case) {
+		(void)snprintf(s_device_id, sizeof(s_device_id), "%s",
+			       ACL_GATEWAY_ID);
+	} else {
+		(void)snprintf(s_device_id, sizeof(s_device_id),
+			       "multiio%ld%03u", (long)getpid(),
+			       (unsigned)(s_case_index % 1000u));
+	}
 	s_case_index++;
 	(void)snprintf(s_meta_topic, sizeof(s_meta_topic),
 		       "hq/v1/" SITE_ID "/%s/meta", s_device_id);
@@ -1277,6 +1342,59 @@ static void test_children_are_reannounced_after_a_reconnect(void)
 		"node_b re-announced the state that did not fit the first queue");
 }
 
+/* The broker refuses every filter outside the prefixes of the gateway and its
+ * two listed children, as a deployment ACL does. */
+static void test_child_commands_arrive_under_a_prefix_acl(void)
+{
+	int go_fd = -1;
+	char envelope[256];
+	int index;
+	cJSON *document;
+
+	start_device(CLIENT_ACL, &go_fd);
+
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message_payload(CHILD_A_AVAILABILITY_TOPIC, "online",
+				     s_case_base),
+		"node_a announced itself online");
+
+	/* The last state document of the gateway carries the refusals. */
+	do {
+		index = wait_message(STATE_TOPIC, s_case_base);
+		TEST_ASSERT_GREATER_OR_EQUAL(0, index);
+		s_case_base = index + 1;
+	} while (strstr(s_messages[index].payload, "\"refused\"") == NULL);
+	TEST_ASSERT_NOT_NULL_MESSAGE(
+		strstr(s_messages[index].payload, "\"refused\":1"),
+		s_messages[index].payload);
+
+	command_envelope_for(envelope, sizeof(envelope), "acl-cmd-a",
+			     "corr-acl-a", "{\"on\":true}");
+	TEST_ASSERT_TRUE(observer_publish(
+		CHILD_COMMAND_TOPIC(CHILD_A_ID, "out1.set"), envelope));
+	index = wait_message(CHILD_COMMAND_RESULT_TOPIC(CHILD_A_ID, "out1.set"),
+			     s_case_base);
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(0, index,
+					     "node_a answered the command");
+	document = message_document(index);
+	assert_string_member(document, "corr_id", "corr-acl-a");
+	cJSON_Delete(document);
+
+	command_envelope_for(envelope, sizeof(envelope), "acl-cmd-b",
+			     "corr-acl-b", "{\"ms\":250}");
+	TEST_ASSERT_TRUE(observer_publish(
+		CHILD_COMMAND_TOPIC(CHILD_B_ID, "out1.pulse"), envelope));
+	TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+		0,
+		wait_message(CHILD_COMMAND_RESULT_TOPIC(CHILD_B_ID,
+							"out1.pulse"),
+			     s_case_base),
+		"node_b answered the command");
+
+	(void)close(go_fd);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Skip when no broker is available                                           */
 /* ------------------------------------------------------------------------- */
@@ -1352,6 +1470,11 @@ int main(int argc, char *argv[])
 	}
 
 	UNITY_BEGIN();
+	if (argc == 2 && strcmp(argv[1], "--acl") == 0) {
+		s_acl_case = true;
+		RUN_TEST(test_child_commands_arrive_under_a_prefix_acl);
+		return UNITY_END();
+	}
 	RUN_TEST(test_connect_publishes_meta_availability_and_state);
 	RUN_TEST(test_the_documents_are_retained_for_a_new_subscriber);
 	RUN_TEST(test_unclean_loss_reports_offline_through_the_will);

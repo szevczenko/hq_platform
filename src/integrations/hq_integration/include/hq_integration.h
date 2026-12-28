@@ -610,6 +610,11 @@ typedef struct hq_integration_status {
 	uint32_t published_states;
 	/** Commands delivered to the handler since init(). */
 	uint32_t received_commands;
+	/**
+	 * Subscriptions of the integration the broker currently refuses (for
+	 * example by an ACL); an integration that does not track them reports 0.
+	 */
+	uint32_t refused_subscriptions;
 } hq_integration_status_t;
 
 /* ------------------------------------------------------------------------- */
@@ -836,8 +841,8 @@ hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
  * the next API call) until it fits. Child calls and add/remove must come from
  * one application thread. In Home Assistant the child is its own device
  * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX
- * children; every child shares the one wildcard command subscription of the
- * session (see hq_integration_on_child_command()).
+ * children; how their commands are subscribed is up to the integration (see
+ * hq_integration_on_child_command()).
  *
  * @return #HQ_INTEGRATION_OK, #HQ_INTEGRATION_ERR_NOT_INITIALIZED,
  *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT (bad or duplicate id or

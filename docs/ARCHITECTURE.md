@@ -121,7 +121,9 @@ Consequences visible in the current tree:
   `meta`, `availability` and `state` documents on every connect (the state
   document wrapped into the `state_payload` envelope), the persistent command
   subscription with the `command_payload` envelope and its result on
-  `.../cmd/<name>/res`, and `READY` once `meta` is published. A command is
+  `.../cmd/<name>/res`, and `READY` once `meta` is published. Each child has
+  its own command subscription, and a subscription the broker refuses is
+  counted in the integration status. A command is
   idempotent: the last `HQ_NODERED_COMMAND_WINDOW` `command_id` values (default
   16) are kept with their results and a duplicate is answered from the window,
   and a command whose `expires_at` lies in the past is rejected with code

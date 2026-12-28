@@ -55,6 +55,7 @@ typedef struct {
 static hq_mqtt_backend_ack_gate_t backend_ack_gate;
 static hq_mqtt_backend_ack_gate_t backend_wakeup_gate;
 static backend_held_ack_t backend_held_acks[BACKEND_HELD_ACKS_MAX];
+static unsigned backend_failing_subscribes;
 
 /* Control (wakeup) connection ---------------------------------------------- */
 
@@ -151,6 +152,12 @@ static void backend_handle_command_event(hq_mqtt_backend_session_t *session,
 		event.type = HQ_MQTT_BACKEND_EVENT_SUBACK;
 		event.session = session;
 		event.packet_id = mm->id;
+		/* One filter per SUBSCRIBE, so its return code is the last byte
+		 * of the packet; a packet too short to carry one is a failure. */
+		event.suback_code = mm->dgram.len >= 5u ?
+					    (uint8_t)mm->dgram.buf[mm->dgram.len -
+								   1u] :
+					    0x80u;
 		backend_deliver_ack(&event);
 		break;
 	case MQTT_CMD_UNSUBACK:
@@ -473,6 +480,10 @@ bool hq_mqtt_backend_subscribe(hq_mqtt_backend_session_t *session,
 		*packet_id = 0;
 	if (session == NULL || session->nc == NULL || topic == NULL)
 		return false;
+	if (backend_failing_subscribes > 0u) {
+		backend_failing_subscribes--;
+		return false;
+	}
 
 	memset(&opts, 0, sizeof(opts));
 	opts.topic = mg_str(topic);
@@ -525,6 +536,11 @@ void hq_mqtt_backend_test_install_wakeup_gate(
 	hq_mqtt_backend_ack_gate_t gate)
 {
 	backend_wakeup_gate = gate;
+}
+
+void hq_mqtt_backend_test_fail_subscribes(unsigned count)
+{
+	backend_failing_subscribes = count;
 }
 
 void hq_mqtt_backend_test_release_held_acks(void)

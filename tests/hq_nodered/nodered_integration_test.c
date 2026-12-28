@@ -35,7 +35,7 @@
  * Child devices are driven through the same contract: a child has its own
  * retained meta (with `via` = gateway id), availability, state and event
  * topics, is announced again after a reconnect, and every child command
- * arrives through the one wildcard subscription of the site.
+ * arrives through the subscription of that child.
  *
  * The wall clock and the uptime are injected (nodered_integration_set_uptime_source(),
  * nodered_integration_note_controller_heartbeat()), so the expiry of a command
@@ -3380,8 +3380,6 @@ test_deinit_from_the_health_callback_is_refused_and_keeps_the_session(void)
 	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/state"
 #define NODERED_CHILD_EVENT_TOPIC(id) \
 	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/event"
-#define NODERED_CHILD_COMMAND_FILTER \
-	"hq/v1/" NODERED_DEFAULT_SITE "/+/cmd/+"
 #define NODERED_CHILD_COMMAND_TOPIC(id, name) \
 	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/cmd/" name
 #define NODERED_CHILD_COMMAND_RESULT_TOPIC(id, name) \
@@ -3482,8 +3480,7 @@ record_child_command(const char *device_id,
 	return recorder->result;
 }
 
-/* A gateway with no handler of its own still hears its commands through the
- * wildcard of the children. */
+/* A gateway with only a child handler still hears its own commands. */
 static void test_a_command_without_a_handler_is_answered_unknown_command(void)
 {
 	child_command_recorder_t child = { 0 };
@@ -4343,6 +4340,77 @@ static void test_child_command_topic_parsing_is_strict(void)
 	TEST_ASSERT_EQUAL_UINT(1u, s_child_command.calls);
 }
 
+#define NODERED_CHILD_FILTER(id) \
+	"hq/v1/" NODERED_DEFAULT_SITE "/" id "/cmd/+"
+
+/* A broker ACL grants the prefixes of the gateway and its children only, so
+ * there is one filter per child and none for the whole site. */
+static void test_every_child_has_its_own_command_subscription(void)
+{
+	hq_integration_child_t first = make_child(NODERED_CHILD_ID, "Node A");
+	hq_integration_child_t second =
+		make_child(NODERED_SECOND_CHILD_ID, "Node B");
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&first));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&second));
+
+	TEST_ASSERT_EQUAL_INT(MQTT_SUBSCRIPTION_NONE,
+			      mqtt_app_subscription_state(
+				      "hq/v1/" NODERED_DEFAULT_SITE "/+/cmd/+"));
+	TEST_ASSERT_EQUAL_INT(MQTT_SUBSCRIPTION_ACTIVE,
+			      mqtt_app_subscription_state(
+				      NODERED_CHILD_FILTER(NODERED_CHILD_ID)));
+	TEST_ASSERT_EQUAL_INT(
+		MQTT_SUBSCRIPTION_ACTIVE,
+		mqtt_app_subscription_state(
+			NODERED_CHILD_FILTER(NODERED_SECOND_CHILD_ID)));
+
+	mqtt_app_mock_simulate_connect();
+	(void)hq_integration_remove_child(NODERED_CHILD_ID);
+	TEST_ASSERT_EQUAL_INT(MQTT_SUBSCRIPTION_NONE,
+			      mqtt_app_subscription_state(
+				      NODERED_CHILD_FILTER(NODERED_CHILD_ID)));
+	TEST_ASSERT_EQUAL_INT(
+		MQTT_SUBSCRIPTION_ACTIVE,
+		mqtt_app_subscription_state(
+			NODERED_CHILD_FILTER(NODERED_SECOND_CHILD_ID)));
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_child_command(NULL, NULL));
+	TEST_ASSERT_EQUAL_INT(
+		MQTT_SUBSCRIPTION_NONE,
+		mqtt_app_subscription_state(
+			NODERED_CHILD_FILTER(NODERED_SECOND_CHILD_ID)));
+}
+
+static void test_status_counts_the_refused_subscriptions(void)
+{
+	hq_integration_child_t first = make_child(NODERED_CHILD_ID, "Node A");
+	hq_integration_status_t status;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&first));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_status(&status));
+	TEST_ASSERT_EQUAL_UINT32(0u, status.refused_subscriptions);
+
+	mqtt_app_mock_set_refused_topic(NODERED_CHILD_FILTER(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_status(&status));
+	TEST_ASSERT_EQUAL_UINT32(1u, status.refused_subscriptions);
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_child_command(NULL, NULL));
+}
+
 static void test_child_commands_are_routed_by_device(void)
 {
 	hq_integration_child_t first =
@@ -4372,16 +4440,11 @@ static void test_child_commands_are_routed_by_device(void)
 		hq_integration_on_child_command(record_child_command,
 						&s_child_command));
 
-	/* One wildcard subscription covers every child, next to the gateway's
-	 * own filter. */
-	TEST_ASSERT_EQUAL_INT(2, mock_subscribe_count);
-	TEST_ASSERT_EQUAL_INT(1, mock_subscribes[0].qos);
-	TEST_ASSERT_EQUAL_INT(1, mock_subscribes[1].qos);
-	TEST_ASSERT_TRUE(
-		strcmp(mock_subscribes[0].topic,
-		       NODERED_CHILD_COMMAND_FILTER) == 0 ||
-		strcmp(mock_subscribes[1].topic,
-		       NODERED_CHILD_COMMAND_FILTER) == 0);
+	/* One subscription per child, next to the gateway's own filter. */
+	TEST_ASSERT_EQUAL_INT(3, mock_subscribe_count);
+	for (int i = 0; i < 3; i++) {
+		TEST_ASSERT_EQUAL_INT(1, mock_subscribes[i].qos);
+	}
 
 	base = mock_publish_count;
 	deliver_child_command(NODERED_CHILD_ID, "out1.set",
@@ -5699,6 +5762,8 @@ int main(int argc, char **argv)
 	RUN_TEST(test_removal_cleanup_retries_a_partial_publish_failure);
 	RUN_TEST(test_removal_cleanup_retries_a_refused_offline_publication);
 	RUN_TEST(test_child_command_topic_parsing_is_strict);
+	RUN_TEST(test_every_child_has_its_own_command_subscription);
+	RUN_TEST(test_status_counts_the_refused_subscriptions);
 	RUN_TEST(test_child_commands_are_routed_by_device);
 	RUN_TEST(test_removing_a_child_publishes_offline_and_clears_retained);
 	RUN_TEST(test_deinit_marks_children_offline);

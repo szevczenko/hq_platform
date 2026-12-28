@@ -40,6 +40,10 @@ CONFIG_HQ_NET_WIFI=y
 # CONFIG_HQ_NET_ETH is not set
 CONFIG_HQ_MQTT=y
 CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+# The gateway's own commands, the controller heartbeat and one command filter
+# per child (HQ_INTEGRATION_CHILDREN_MAX = 8) need 10 subscriptions.
+# Exactly that: a slot costs about 0.5 KB of static DRAM.
+CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS=10
 # RAM budget of the ESP32 image: the child state document is bounded by
 # HQ_CAN_GATEWAY_CHILD_STATE_MAX, so one message of 1536 bytes is enough.
 CONFIG_MQTT_APP_MESSAGE_MAX_LEN=1536

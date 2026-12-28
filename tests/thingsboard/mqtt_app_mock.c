@@ -37,6 +37,7 @@ mock_verified_record_t mock_verified;
 mqtt_config_validation_callback_t mock_config_validator = NULL;
 
 static bool s_will_failure_enabled = false;
+static char s_refused_topic[MOCK_MAX_TOPIC_LEN];
 static int s_publish_budget = -1;
 
 /* Publish park: a test that must observe a publication in flight arms a park
@@ -225,6 +226,7 @@ void mqtt_app_mock_reset(void)
     mock_will_set_count = 0;
     mock_will_clear_count = 0;
     s_will_failure_enabled = false;
+    s_refused_topic[0] = '\0';
     pthread_mutex_lock(&s_publish_lock);
     s_publish_budget = -1;
     pthread_mutex_unlock(&s_publish_lock);
@@ -478,6 +480,25 @@ bool mqtt_app_subscribe_persistent(const char *topic, int qos,
                        s_auto_suback_delay_ms);
     }
     return true;
+}
+
+void mqtt_app_mock_set_refused_topic(const char *topic)
+{
+    (void)snprintf(s_refused_topic, sizeof(s_refused_topic), "%s",
+                   topic != NULL ? topic : "");
+}
+
+mqtt_subscription_state_t mqtt_app_subscription_state(const char *topic)
+{
+    for (int i = 0; topic != NULL && i < MOCK_MAX_SUBS; i++) {
+        if (s_subscriptions[i].active &&
+            strcmp(s_subscriptions[i].topic, topic) == 0) {
+            return strcmp(topic, s_refused_topic) == 0 ?
+                       MQTT_SUBSCRIPTION_REFUSED :
+                       MQTT_SUBSCRIPTION_ACTIVE;
+        }
+    }
+    return MQTT_SUBSCRIPTION_NONE;
 }
 
 bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
