@@ -472,7 +472,9 @@ typedef struct hq_integration_command {
 	 * NULL when the integration does not support deferred results. A callback
 	 * returning #HQ_INTEGRATION_COMMAND_DEFERRED must copy this token; the
 	 * integration keeps it valid until hq_integration_publish_deferred_result()
-	 * consumes it or the integration is deinitialized. The other command
+	 * consumes it, the integration is deinitialized or the integration gives
+	 * up waiting for it (the Node-RED bridge answers `timeout`; the late
+	 * completion is then refused and publishes nothing). The other command
 	 * members retain their callback-only lifetime.
 	 */
 	void *defer_token;
@@ -482,7 +484,11 @@ typedef struct hq_integration_command {
  * @brief Outcome of a command callback.
  */
 typedef enum hq_integration_command_result {
-	/** The command is not handled; the integration sends no response. */
+	/**
+	 * The command is not handled. The response buffer is ignored; what the
+	 * integration answers is part of its own contract (the Node-RED bridge
+	 * answers `unknown_command`, others send no response).
+	 */
 	HQ_INTEGRATION_COMMAND_UNHANDLED = 0,
 	/** The command was executed; the response buffer is the result. */
 	HQ_INTEGRATION_COMMAND_ACCEPTED,
