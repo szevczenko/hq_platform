@@ -161,9 +161,18 @@ void hq_mqtt_backend_abort(hq_mqtt_backend_session_t *session);
  */
 void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session);
 
+/**
+ * @brief Send a PUBLISH.
+ *
+ * @param[out] packet_id  When non-NULL, receives the packet ID the PUBACK of a
+ *                        QoS 1 publication will carry, 0 for QoS 0 or failure.
+ *
+ * @return false when the packet was not handed to the transport.
+ */
 bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
 			     const char *topic, const char *message, int qos,
-			     bool retain);
+			     bool retain, uint16_t *packet_id);
+
 /**
  * @brief Send a SUBSCRIBE for `topic`.
  *

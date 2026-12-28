@@ -45,6 +45,17 @@ config HQ_NODERED_DEFERRED_TIMEOUT_MS
     deferred. After it the bridge answers the command itself with `ok: false`
     and code `timeout`, releases it and ignores a later completion.
 
+config HQ_NODERED_WORKER_STACK_SIZE
+  int "Retry task stack size (bytes)"
+  range 3072 16384
+  default 4096
+  depends on HQ_NODERED
+  help
+    Stack of the task that retries the publications the transport refused,
+    collects the acknowledgements of a child removal and times out deferred
+    commands. A periodic timer only wakes it, so none of this waits on the
+    timer daemon. On the host the stack is never smaller than a thread needs.
+
 config HQ_NODERED_HEALTH_PERIOD_S
   int "Health publication period (s)"
   range 0 3600

@@ -872,7 +872,10 @@ hq_integration_add_child(const hq_integration_child_t *child);
  * and from the next reconnect or API call when the session is down or the
  * transport queue is full; the child is logically removed at once, and the
  * call reports `HQ_INTEGRATION_ERR_NOT_CONNECTED` or
- * `HQ_INTEGRATION_ERR_TRANSPORT` while cleanup publications are still pending.
+ * `HQ_INTEGRATION_ERR_TRANSPORT` while cleanup publications are still to be
+ * queued. #HQ_INTEGRATION_OK means all of them are queued; an implementation
+ * may still hold the child's slot until the broker acknowledged them, and
+ * send them again when the session dropped first.
  */
 hq_integration_result_t hq_integration_remove_child(const char *device_id);
 

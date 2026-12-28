@@ -149,6 +149,43 @@ void mqtt_app_deinit(void);
 bool mqtt_app_publish(const char *topic, const char *message, int qos,
 		      bool retain);
 
+/** Tracked publications that can await their PUBACK at the same time. */
+#define MQTT_APP_TRACKED_PUBLISHES_MAX 24
+
+/** Identity of a tracked publication; 0 is never one. */
+typedef uint32_t mqtt_publish_ticket_t;
+
+/** What happened to a tracked publication. */
+typedef enum {
+	/** Queued or sent; the PUBACK has not arrived. */
+	MQTT_PUBLISH_PENDING = 0,
+	/** The broker acknowledged it. */
+	MQTT_PUBLISH_DELIVERED,
+	/** The session ended first (or the ticket is unknown): the broker may
+	 *  never have received it. */
+	MQTT_PUBLISH_LOST,
+} mqtt_publish_state_t;
+
+/**
+ * Like mqtt_app_publish() with QoS 1, and remember what becomes of it.
+ *
+ * A successful mqtt_app_publish() only means the publication was queued: the
+ * transport thread discards it when the session is gone by then.
+ *
+ * @return false when it was not queued, also when
+ *         #MQTT_APP_TRACKED_PUBLISHES_MAX publications are pending.
+ */
+bool mqtt_app_publish_tracked(const char *topic, const char *message,
+			      bool retain, mqtt_publish_ticket_t *out_ticket);
+
+/**
+ * State of a tracked publication. A result other than #MQTT_PUBLISH_PENDING is
+ * reported once: the ticket is forgotten with it. A finished ticket that is not
+ * asked for can be forgotten when its room is needed, and then reads as
+ * #MQTT_PUBLISH_LOST. mqtt_app_deinit() forgets every ticket.
+ */
+mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket);
+
 /** Equivalent to mqtt_app_publish(..., retain = false). */
 bool mqtt_app_post_data(const char *topic, const char *message, int qos);
 bool mqtt_app_is_connected(void);

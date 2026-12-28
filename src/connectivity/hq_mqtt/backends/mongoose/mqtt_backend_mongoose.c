@@ -421,9 +421,13 @@ void hq_mqtt_backend_disconnect(hq_mqtt_backend_session_t *session)
 
 bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
 			     const char *topic, const char *message, int qos,
-			     bool retain)
+			     bool retain, uint16_t *packet_id)
 {
 	struct mg_mqtt_opts opts;
+	uint16_t id;
+
+	if (packet_id != NULL)
+		*packet_id = 0;
 
 	if (session == NULL || session->nc == NULL || topic == NULL ||
 	    message == NULL)
@@ -436,7 +440,13 @@ bool hq_mqtt_backend_publish(hq_mqtt_backend_session_t *session,
 	opts.message = mg_str(message);
 	opts.retain = retain;
 
-	(void)mg_mqtt_pub(session->nc, &opts);
+	id = mg_mqtt_pub(session->nc, &opts);
+	/* mg_mqtt_pub() has no failure return either (see
+	 * backend_packet_accepted()). */
+	if (session->nc->is_closing)
+		return false;
+	if (packet_id != NULL && qos > 0)
+		*packet_id = id;
 	return true;
 }
 

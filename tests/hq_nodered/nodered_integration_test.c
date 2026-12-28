@@ -57,6 +57,8 @@
 
 #include "cJSON.h"
 #include "hq_integration.h"
+#include <stdatomic.h>
+
 #include "mqtt_app.h"
 #include "mqtt_app_mock.h"
 #include "mqtt_config.h"
@@ -68,6 +70,63 @@
 /* ------------------------------------------------------------------------- */
 /* Fixtures and helpers                                                       */
 /* ------------------------------------------------------------------------- */
+
+/* The timer callbacks of the bridge are wrapped (-Wl,--wrap) to observe that
+ * they return. */
+typedef struct {
+	void (*callback)(osal_timer_id_t);
+	atomic_uint left;
+} timer_probe_t;
+
+static timer_probe_t s_retry_probe;
+static timer_probe_t s_health_probe;
+
+static void retry_probe_callback(osal_timer_id_t timer_id)
+{
+	s_retry_probe.callback(timer_id);
+	atomic_fetch_add(&s_retry_probe.left, 1u);
+}
+
+static void health_probe_callback(osal_timer_id_t timer_id)
+{
+	s_health_probe.callback(timer_id);
+	atomic_fetch_add(&s_health_probe.left, 1u);
+}
+
+osal_status_t __real_osal_timer_create(osal_timer_id_t *timer_id,
+				       const char *name, uint32_t period_ms,
+				       bool auto_reload,
+				       void (*callback)(osal_timer_id_t),
+				       void *callback_arg,
+				       osal_stackptr_t stack_pointer,
+				       size_t stack_size);
+osal_status_t __wrap_osal_timer_create(osal_timer_id_t *timer_id,
+				       const char *name, uint32_t period_ms,
+				       bool auto_reload,
+				       void (*callback)(osal_timer_id_t),
+				       void *callback_arg,
+				       osal_stackptr_t stack_pointer,
+				       size_t stack_size);
+
+osal_status_t __wrap_osal_timer_create(osal_timer_id_t *timer_id,
+				       const char *name, uint32_t period_ms,
+				       bool auto_reload,
+				       void (*callback)(osal_timer_id_t),
+				       void *callback_arg,
+				       osal_stackptr_t stack_pointer,
+				       size_t stack_size)
+{
+	if (strcmp(name, "nodered_pending") == 0) {
+		s_retry_probe.callback = callback;
+		callback = retry_probe_callback;
+	} else if (strcmp(name, "nodered_health") == 0) {
+		s_health_probe.callback = callback;
+		callback = health_probe_callback;
+	}
+	return __real_osal_timer_create(timer_id, name, period_ms, auto_reload,
+					callback, callback_arg, stack_pointer,
+					stack_size);
+}
 
 #define NODERED_DEVICE_ID "multiio01"
 #define NODERED_DEFAULT_SITE "default"
@@ -5515,6 +5574,136 @@ static void test_two_publishing_threads_never_share_a_sequence_number(void)
 /* Fixture and runner                                                        */
 /* ------------------------------------------------------------------------- */
 
+/* ------------------------------------------------------------------------- */
+/* Removal on a dying link, and the timers beside a running command handler   */
+/* ------------------------------------------------------------------------- */
+
+/* `mqtt_app_publish()` accepted the whole cleanup, but the session dropped
+ * before the transport thread sent it: the broker still holds the retained
+ * topics, so the cleanup has to be sent again on the next connect. */
+static void test_removal_on_a_dying_link_is_sent_again_on_the_next_connect(void)
+{
+	static const char *const cleared[] = {
+		NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID),
+		NODERED_CHILD_AVAILABILITY_TOPIC(NODERED_CHILD_ID),
+		NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID),
+	};
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_child_state(NODERED_CHILD_ID,
+						   NODERED_STATE_DOCUMENT));
+
+	mqtt_app_mock_set_link_dropping(true);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_set_link_dropping(false);
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_connect();
+	(void)osal_task_delay_ms(100u);
+
+	for (size_t index = 0; index < 3u; index++) {
+		TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(
+			0, find_publish_payload(cleared[index], "", 0),
+			cleared[index]);
+	}
+	/* Delivered now: nothing is left of the child. */
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+	(void)osal_task_delay_ms(60u);
+	TEST_ASSERT_EQUAL_INT(-1, find_publish(cleared[0], 0));
+}
+
+/* The slot waits for the PUBACKs; the same child may come back before them,
+ * and then nothing of the removed one may stay retained. */
+static void test_a_child_comes_back_before_its_removal_is_acknowledged(void)
+{
+	const char *state_topic = NODERED_CHILD_STATE_TOPIC(NODERED_CHILD_ID);
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	mqtt_app_mock_set_hold_pubacks(true);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	mqtt_app_mock_set_hold_pubacks(false);
+
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	TEST_ASSERT_GREATER_OR_EQUAL(
+		0, find_publish(NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID), 0));
+	TEST_ASSERT_GREATER_OR_EQUAL(0,
+				     find_publish_payload(state_topic, "", 0));
+
+	/* The clears of the old child are forgotten with its tombstone. */
+	mock_publish_count = 0;
+	mqtt_app_mock_simulate_remote_disconnect();
+	mqtt_app_mock_simulate_connect();
+	(void)osal_task_delay_ms(60u);
+	TEST_ASSERT_EQUAL_INT(
+		-1, find_publish_payload(
+			    NODERED_CHILD_META_TOPIC(NODERED_CHILD_ID), "", 0));
+}
+
+/* The timers share one daemon on the target, so a callback that waits for the
+ * pump while a command handler runs stalls every software timer. */
+static void test_timer_callbacks_do_not_wait_for_a_command_handler(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+	osal_task_id_t command_task;
+	unsigned ticks;
+
+	nodered_integration_set_health_period_s(1u);
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&child));
+	s_block_child_release = false;
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(blocking_child_command, NULL));
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(
+		OSAL_SUCCESS,
+		osal_task_create(&command_task, "child_cmd_timer",
+				 deliver_blocked_child_command_task, NULL,
+				 NULL, OSAL_TASK_MIN_STACK_SIZE, 10u, NULL));
+	for (unsigned waited = 0u;
+	     !s_block_child_entered && waited < NODERED_RETRY_WAIT_MS;
+	     waited += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE(s_block_child_entered);
+
+	ticks = atomic_load(&s_retry_probe.left);
+	(void)osal_task_delay_ms(1300u);
+	ticks = atomic_load(&s_retry_probe.left) - ticks;
+	const unsigned health_ticks = atomic_load(&s_health_probe.left);
+	const int health = find_publish(NODERED_HEALTH_TOPIC, 0);
+
+	/* Released before the assertions: a failure must not leave the handler
+	 * holding the pump for the teardown. */
+	s_block_child_release = true;
+	for (unsigned waited = 0u;
+	     !s_unreg_command_task.done && waited < NODERED_RETRY_WAIT_MS;
+	     waited += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE(s_unreg_command_task.done);
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_task_delete(command_task));
+
+	TEST_ASSERT_GREATER_THAN_UINT_MESSAGE(5u, ticks,
+					      "the retry timer is blocked");
+	TEST_ASSERT_GREATER_THAN_UINT_MESSAGE(0u, health_ticks,
+					      "the health timer is blocked");
+	TEST_ASSERT_GREATER_OR_EQUAL(0, health);
+}
+
 void setUp(void)
 {
 	mqtt_app_mock_reset();
@@ -5823,5 +6012,8 @@ int main(int argc, char **argv)
 	RUN_TEST(test_command_survives_removal_and_slot_reuse);
 	RUN_TEST(test_child_command_waits_for_a_parked_announcement_flush);
 	RUN_TEST(test_unregistering_the_child_handler_waits_for_dispatch);
+	RUN_TEST(test_removal_on_a_dying_link_is_sent_again_on_the_next_connect);
+	RUN_TEST(test_a_child_comes_back_before_its_removal_is_acknowledged);
+	RUN_TEST(test_timer_callbacks_do_not_wait_for_a_command_handler);
 	return UNITY_END();
 }

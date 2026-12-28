@@ -107,6 +107,10 @@
  * broker ACL limited to the gateway and its children grants all of them;
  * hq_integration_remove_child() drops it, publishes `offline` and clears the child's
  * retained meta, availability and state topics with empty retained payloads.
+ * The removed child keeps its slot as a tombstone until the broker
+ * acknowledged the three clears: the transport discards a publication it
+ * accepted when the session drops before it was sent, so a lost one is sent
+ * again, with `offline`, on the next connect.
  *
  * The transport is plaintext `mqtt://`: TLS and per-device certificates are
  * outside the POC (docs/ESCAPE_ROOM_POC.md §1.3), so a TLS endpoint is rejected
@@ -117,6 +121,7 @@
 #include "hq_integration.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,6 +138,7 @@
 #include "hq_config.h"
 #include "mqtt_app.h"
 #include "mqtt_config.h"
+#include "osal_bin_sem.h"
 #include "osal_log.h"
 #include "osal_mutex.h"
 #include "osal_task.h"
@@ -219,10 +225,21 @@
  * The queue cannot drain while the connect callback runs on the transport poll
  * thread, so the documents that did not fit stay pending. Nothing else is
  * guaranteed to call an API function afterwards (the health publication may be
- * switched off and the application idle), so this timer hands the rest over on
- * its own until nothing is pending or the session is down.
+ * switched off and the application idle), so this timer wakes a task that hands
+ * the rest over on its own until nothing is pending or the session is down.
  */
 #define NODERED_PENDING_RETRY_PERIOD_MS 20u
+
+/** Stack of the task that does the work the retry timer asks for. */
+#ifndef CONFIG_HQ_NODERED_WORKER_STACK_SIZE
+#define CONFIG_HQ_NODERED_WORKER_STACK_SIZE 4096
+#endif
+
+/** Priority of that task: the one of the transport poll task. */
+#define NODERED_WORKER_PRIORITY 5u
+
+/** Retained topics a removed child clears. */
+#define NODERED_CHILD_CLEARS 3u
 
 /**
  * Length of one topic of the device namespace (`hq/v1/<site>/<id>/...`),
@@ -358,6 +375,11 @@ typedef struct nodered_child {
 	/** The child is removed and waits for its retained cleanup to be queued. */
 	bool removing;
 	uint8_t pending;
+	/** Clears of the removal that await their PUBACK, 0 when none. */
+	mqtt_publish_ticket_t clear_tickets[NODERED_CHILD_CLEARS];
+	/** Added over a removal that was not acknowledged yet: the retained
+	 *  state of the removed child may still be on the broker. */
+	bool stale_state;
 	bool online;
 	/** Was the persistent command subscription of the child registered?
 	 *  Changed under the pump and the state lock. */
@@ -858,6 +880,12 @@ static osal_status_t (*s_health_timer_delete_source)(osal_timer_id_t,
  */
 static osal_timer_id_t s_pending_retry_timer;
 static bool s_pending_retry_timer_allocated;
+/* The worker the retry timer wakes, and its handshakes. */
+static osal_task_id_t s_pending_retry_task;
+static bool s_pending_retry_worker_running;
+static osal_bin_sem_id_t s_pending_retry_signal;
+static osal_bin_sem_id_t s_pending_retry_exited;
+static atomic_bool s_pending_retry_stop;
 
 /**
  * Scratch of the command being dispatched. The buffers are static because they
@@ -1594,15 +1622,19 @@ static bool publish_child_availability_message(const nodered_child_t *child,
 	return true;
 }
 
+/** Publish an empty retained document; a non-NULL @p ticket tracks it. */
 static bool clear_child_retained_topic(const char *child_id,
-				       const char *channel)
+				       const char *channel,
+				       mqtt_publish_ticket_t *ticket)
 {
 	char topic[NODERED_TOPIC_MAX_LEN];
 
 	if (!build_child_topic(child_id, channel, topic, sizeof(topic))) {
 		return false;
 	}
-	if (!mqtt_app_publish(topic, "", NODERED_PUBLISH_QOS, true)) {
+	if (ticket != NULL ?
+		    !mqtt_app_publish_tracked(topic, "", true, ticket) :
+		    !mqtt_app_publish(topic, "", NODERED_PUBLISH_QOS, true)) {
 		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		return false;
 	}
@@ -1693,6 +1725,8 @@ static void queue_child_announcement(nodered_child_t *child)
 				  NODERED_CHILD_PENDING_AVAILABILITY;
 		if (child->last_state[0] != '\0') {
 			child->pending |= NODERED_CHILD_PENDING_STATE;
+		} else if (child->stale_state) {
+			child->pending |= NODERED_CHILD_PENDING_CLEAR_STATE;
 		}
 	}
 }
@@ -1721,7 +1755,7 @@ static bool has_pending_work(void)
 	     index < HQ_INTEGRATION_CHILDREN_MAX && !pending; index++) {
 		const nodered_child_t *child = &s_integration.children[index];
 
-		if (child->used && (child->pending != 0u ||
+		if (child->used && (child->removing || child->pending != 0u ||
 				    child->pending_event_count != 0u)) {
 			pending = true;
 		}
@@ -1730,27 +1764,67 @@ static bool has_pending_work(void)
 	return pending;
 }
 
+/** The ordered cleanup of a removed child. */
+#define NODERED_CHILD_REMOVAL                      \
+	(NODERED_CHILD_PENDING_REMOVE_OFFLINE |    \
+	 NODERED_CHILD_PENDING_CLEAR_META |        \
+	 NODERED_CHILD_PENDING_CLEAR_AVAILABILITY | \
+	 NODERED_CHILD_PENDING_CLEAR_STATE)
+
+/** Collect the PUBACKs of the clears of a tombstone. A lost clear starts the
+ *  whole cleanup over. The caller holds the pump lock. */
+static void confirm_child_removal(nodered_child_t *child)
+{
+	bool lost = false;
+
+	for (size_t index = 0; index < NODERED_CHILD_CLEARS; index++) {
+		mqtt_publish_state_t state;
+
+		if (child->clear_tickets[index] == 0u) {
+			continue;
+		}
+		state = mqtt_app_publish_state(child->clear_tickets[index]);
+		if (state != MQTT_PUBLISH_PENDING) {
+			child->clear_tickets[index] = 0u;
+			lost = lost || state == MQTT_PUBLISH_LOST;
+		}
+	}
+	if (lost) {
+		child->pending = NODERED_CHILD_REMOVAL;
+	}
+}
+
 /**
  * Publish the removal cleanup of one child tombstone, in order: `offline`
- * first, then the clears of the retained topics.
+ * first, then the clears of the retained topics, and release the slot once
+ * the broker acknowledged the clears.
  *
  * The offline publication is the prerequisite of every clear: a clear that
  * was accepted before the offline publication would leave a consumer that
  * reconnects in between with a cleared topic and no `offline` that explains
  * it. The sequence therefore stops at the first refusal - all remaining flags
- * stay pending - and a retry starts over with `offline`, so the final
- * publication of the availability topic is always the empty clear.
+ * stay pending - and a retry resumes at it, so the final publication of the
+ * availability topic is always the empty clear.
  *
- * @return true when the whole cleanup was accepted and the tombstone is gone.
+ * @return true when the whole cleanup was accepted by the transport.
  */
 static bool flush_child_removal(nodered_child_t *child)
 {
+	static const struct {
+		uint8_t flag;
+		const char *channel;
+	} clears[NODERED_CHILD_CLEARS] = {
+		{ NODERED_CHILD_PENDING_CLEAR_META, "meta" },
+		{ NODERED_CHILD_PENDING_CLEAR_AVAILABILITY, "availability" },
+		{ NODERED_CHILD_PENDING_CLEAR_STATE, "state" },
+	};
+
 	/* The pump lock is held for the whole walk: the checklist advances only
 	 * on an accepted publication, so a refused step stops here and every
 	 * retry resumes at it. */
-	uint8_t pending = child->pending;
+	confirm_child_removal(child);
 
-	if ((pending & NODERED_CHILD_PENDING_REMOVE_OFFLINE) != 0u) {
+	if ((child->pending & NODERED_CHILD_PENDING_REMOVE_OFFLINE) != 0u) {
 		if (!publish_child_availability_message(
 			    child, NODERED_AVAILABILITY_OFFLINE)) {
 			return false;
@@ -1759,38 +1833,35 @@ static bool flush_child_removal(nodered_child_t *child)
 			(uint8_t)~NODERED_CHILD_PENDING_REMOVE_OFFLINE;
 	}
 
-	if ((pending & NODERED_CHILD_PENDING_CLEAR_META) != 0u) {
-		if (!clear_child_retained_topic(child->id, "meta")) {
+	for (size_t index = 0; index < NODERED_CHILD_CLEARS; index++) {
+		if ((child->pending & clears[index].flag) == 0u) {
+			continue;
+		}
+		if (!clear_child_retained_topic(child->id,
+						clears[index].channel,
+						&child->clear_tickets[index])) {
 			return false;
 		}
-		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_CLEAR_META;
+		child->pending &= (uint8_t)~clears[index].flag;
 	}
 
-	if ((pending & NODERED_CHILD_PENDING_CLEAR_AVAILABILITY) != 0u) {
-		if (!clear_child_retained_topic(child->id, "availability")) {
-			return false;
+	confirm_child_removal(child);
+	if (child->pending != 0u) {
+		return false;
+	}
+	for (size_t index = 0; index < NODERED_CHILD_CLEARS; index++) {
+		if (child->clear_tickets[index] != 0u) {
+			return true;
 		}
-		child->pending &=
-			(uint8_t)~NODERED_CHILD_PENDING_CLEAR_AVAILABILITY;
 	}
 
-	if ((pending & NODERED_CHILD_PENDING_CLEAR_STATE) != 0u) {
-		if (!clear_child_retained_topic(child->id, "state")) {
-			return false;
-		}
-		child->pending &= (uint8_t)~NODERED_CHILD_PENDING_CLEAR_STATE;
-	}
-
-	/* The checklist is empty: the tombstone has nothing left to wait for.
-	 * The slot is cleared under the pump lock (held by the caller), so a
-	 * reader of the table never sees a half-cleared slot. The pending event
-	 * documents of the removed child are released with the record: an event
-	 * of a child that no longer exists is not published anymore. */
-	if (child->pending == 0u) {
-		clear_child_slot(child);
-		return true;
-	}
-	return false;
+	/* The broker has every clear: the tombstone has nothing left to wait
+	 * for. The slot is cleared under the pump lock (held by the caller), so
+	 * a reader of the table never sees a half-cleared slot. The pending
+	 * event documents of the removed child are released with the record: an
+	 * event of a child that no longer exists is not published anymore. */
+	clear_child_slot(child);
+	return true;
 }
 
 /** Publish the pending announcement documents of one active child.
@@ -1834,6 +1905,17 @@ static bool flush_child_announcement(nodered_child_t *child,
 			(uint8_t)~NODERED_CHILD_PENDING_AVAILABILITY;
 	}
 
+	/* Only a child added over an unacknowledged removal has this. */
+	if ((pending & NODERED_CHILD_PENDING_CLEAR_STATE) != 0u) {
+		if (child->last_state[0] == '\0' &&
+		    !clear_child_retained_topic(child->id, "state", NULL)) {
+			*out_failed = true;
+			return false;
+		}
+		child->pending &=
+			(uint8_t)~NODERED_CHILD_PENDING_CLEAR_STATE;
+	}
+
 	if ((pending & NODERED_CHILD_PENDING_STATE) != 0u &&
 	    child->last_state[0] != '\0') {
 		if (!build_child_topic(child->id, "state", topic,
@@ -1857,7 +1939,7 @@ static bool flush_child_announcement(nodered_child_t *child,
  * A reconnect announces the gateway and every child in one callback that runs
  * on the transport poll thread; the queue that carries the publications cannot
  * drain until the callback returns. Documents that did not fit stay flagged;
- * the deferred retry timer (pending_retry_timer_callback()) and the next API
+ * the retry worker (run_pending_retry()) and the next API
  * call flush them again.
  *
  * The pump lock is held for the whole walk, and every caller that mutates the
@@ -1995,26 +2077,19 @@ static bool flush_pending_announcements(void)
 /* ------------------------------------------------------------------------- */
 
 /**
- * OSAL timer callback: hand the pending announcements to the transport.
- *
- * The callback never touches its own timer: a start or stop of a timer from
- * its own callback only queues a command for the timer service, which a
- * concurrent osal_timer_delete() (hq_integration_deinit()) could order behind
- * its delete command - after the handle was already destroyed. The timer is
- * therefore periodic and runs for the whole session; a tick with nothing
- * pending costs the pending scan alone, and a disconnected session is left
- * alone (the next connect republishes everything anyway), except that the
- * deferred commands keep timing out.
+ * The work of one retry period: hand the pending announcements to the
+ * transport and time the deferred commands out. A period with nothing pending
+ * costs the pending scan alone, and a disconnected session is left alone (the
+ * next connect republishes everything anyway), except that the deferred
+ * commands keep timing out.
  */
-static void pending_retry_timer_callback(osal_timer_id_t timer_id)
+static void run_pending_retry(void)
 {
 	bool connected;
 
-	(void)timer_id;
-
 	/* The pending scan, the child table and the flush are one pump
-	 * operation: the timer never reads a child slot beside a removal or an
-	 * API update holding the pump lock. */
+	 * operation: a child slot is never read beside a removal or an API
+	 * update holding the pump lock. */
 	pump_lock();
 	expire_pending_commands_locked();
 	state_lock();
@@ -2028,6 +2103,96 @@ static void pending_retry_timer_callback(osal_timer_id_t timer_id)
 		(void)flush_pending_announcements_locked();
 	}
 	pump_unlock();
+}
+
+/**
+ * The worker of the retry timer. The work waits for the pump lock, which is
+ * held while a command handler runs on the transport task, so it cannot run on
+ * the timer daemon: every software timer of the system would wait with it.
+ */
+static void pending_retry_task(void *arg)
+{
+	(void)arg;
+
+	for (;;) {
+		(void)osal_bin_sem_take(s_pending_retry_signal);
+		if (atomic_load(&s_pending_retry_stop)) {
+			break;
+		}
+		run_pending_retry();
+	}
+
+	(void)osal_bin_sem_give(s_pending_retry_exited);
+#ifdef ESP_PLATFORM
+	/* A FreeRTOS task must not return: wait to be deleted. */
+	for (;;) {
+		(void)osal_task_delay_ms(1000u);
+	}
+#endif
+}
+
+/**
+ * OSAL timer callback: only wake the worker, never wait.
+ *
+ * The callback never touches its own timer: a start or stop of a timer from
+ * its own callback only queues a command for the timer service, which a
+ * concurrent osal_timer_delete() (hq_integration_deinit()) could order behind
+ * its delete command - after the handle was already destroyed. The timer is
+ * therefore periodic and runs for the whole session.
+ */
+static void pending_retry_timer_callback(osal_timer_id_t timer_id)
+{
+	(void)timer_id;
+	(void)osal_bin_sem_give(s_pending_retry_signal);
+}
+
+static bool start_pending_retry_worker(void)
+{
+	size_t stack_size = CONFIG_HQ_NODERED_WORKER_STACK_SIZE;
+
+	if (s_pending_retry_worker_running) {
+		return true;
+	}
+#ifndef ESP_PLATFORM
+	/* A host thread needs more than the target's task. */
+	if (stack_size < 4u * OSAL_TASK_MIN_STACK_SIZE) {
+		stack_size = 4u * OSAL_TASK_MIN_STACK_SIZE;
+	}
+#endif
+	if (osal_bin_sem_create(&s_pending_retry_signal, "nodered_retry",
+				OSAL_SEM_EMPTY) != OSAL_SUCCESS) {
+		return false;
+	}
+	if (osal_bin_sem_create(&s_pending_retry_exited, "nodered_exit",
+				OSAL_SEM_EMPTY) != OSAL_SUCCESS) {
+		(void)osal_bin_sem_delete(s_pending_retry_signal);
+		return false;
+	}
+	atomic_store(&s_pending_retry_stop, false);
+	if (osal_task_create(&s_pending_retry_task, "nodered_retry",
+			     pending_retry_task, NULL, NULL, stack_size,
+			     NODERED_WORKER_PRIORITY, NULL) != OSAL_SUCCESS) {
+		(void)osal_bin_sem_delete(s_pending_retry_exited);
+		(void)osal_bin_sem_delete(s_pending_retry_signal);
+		return false;
+	}
+	s_pending_retry_worker_running = true;
+	return true;
+}
+
+/** Join the worker. The timer that wakes it must be deleted already. */
+static void stop_pending_retry_worker(void)
+{
+	if (!s_pending_retry_worker_running) {
+		return;
+	}
+	atomic_store(&s_pending_retry_stop, true);
+	(void)osal_bin_sem_give(s_pending_retry_signal);
+	(void)osal_bin_sem_take(s_pending_retry_exited);
+	(void)osal_task_delete(s_pending_retry_task);
+	(void)osal_bin_sem_delete(s_pending_retry_exited);
+	(void)osal_bin_sem_delete(s_pending_retry_signal);
+	s_pending_retry_worker_running = false;
 }
 
 /**
@@ -2085,12 +2250,17 @@ static void start_pending_retry_timer(void)
 	if (s_pending_retry_timer_allocated) {
 		return;
 	}
+	if (!start_pending_retry_worker()) {
+		osal_log_warning("[nodered] pending retry task not created");
+		return;
+	}
 	if (osal_timer_create(&s_pending_retry_timer, "nodered_pending",
 			     NODERED_PENDING_RETRY_PERIOD_MS, true,
 			     pending_retry_timer_callback, NULL, NULL,
 			     0u) != OSAL_SUCCESS) {
 		s_pending_retry_timer = NULL;
 		osal_log_warning("[nodered] pending retry timer not created");
+		stop_pending_retry_worker();
 		return;
 	}
 	s_pending_retry_timer_allocated = true;
@@ -2101,7 +2271,9 @@ static void start_pending_retry_timer(void)
 		/* A failed delete keeps the handle and the allocated flag, so the
 		 * hq_integration_deinit() of this session finishes it instead of
 		 * leaking the bounded timer slot. */
-		(void)delete_pending_retry_timer();
+		if (delete_pending_retry_timer()) {
+			stop_pending_retry_worker();
+		}
 	}
 }
 
@@ -2427,7 +2599,6 @@ hq_integration_result_t nodered_integration_publish_health(void)
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 
-	(void)flush_pending_announcements();
 	if (!snapshot.connected || !mqtt_app_is_connected()) {
 		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
 		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
@@ -4023,6 +4194,7 @@ void hq_integration_deinit(void)
 	if (!delete_pending_retry_timer()) {
 		return;
 	}
+	stop_pending_retry_worker();
 
 	if (s_integration.initialized && s_integration.mqtt_started) {
 		/* A pending removal still has to put its cleanup on the wire before
@@ -4416,11 +4588,18 @@ hq_integration_add_child(const hq_integration_child_t *child)
 	 * half-initialized slot nor completes a removal that frees this slot in
 	 * between. */
 	pump_lock();
-	if (find_child_slot(child->id) != NULL) {
+	/* A tombstone whose cleanup is all queued only awaits the PUBACKs: the
+	 * same child may come back into its slot, and what it announces replaces
+	 * what may not have been cleared. */
+	slot = find_child_slot(child->id);
+	if (slot != NULL && (!slot->removing || slot->pending != 0u)) {
 		pump_unlock();
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
-	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+	const bool revived = slot != NULL;
+
+	for (size_t index = 0;
+	     index < HQ_INTEGRATION_CHILDREN_MAX && slot == NULL; index++) {
 		if (!s_integration.children[index].used) {
 			slot = &s_integration.children[index];
 			break;
@@ -4432,6 +4611,7 @@ hq_integration_add_child(const hq_integration_child_t *child)
 	}
 
 	clear_child_slot(slot);
+	slot->stale_state = revived;
 	(void)copy_string(slot->id, sizeof(slot->id), child->id);
 	(void)copy_string(slot->name, sizeof(slot->name), child->name);
 	(void)copy_string(slot->device_type, sizeof(slot->device_type),
@@ -4483,8 +4663,7 @@ hq_integration_result_t hq_integration_remove_child(const char *device_id)
 	}
 
 	/* The child is logically gone at once, but its record stays as a
-	 * tombstone until `offline` and every retained clear were accepted by
-	 * the transport. A removal during a disconnect (or when the command
+	 * tombstone until the broker acknowledged every retained clear. A removal during a disconnect (or when the command
 	 * queue is full) is finished by the retry timer, the next connect or
 	 * the next API call. An event of the removed child that the transport
 	 * still refused is dropped with the child: a tombstone publishes its
@@ -4493,15 +4672,12 @@ hq_integration_result_t hq_integration_remove_child(const char *device_id)
 	child->online = false;
 	drop_child_command_subscription(child);
 	discard_child_pending_events(child);
-	child->pending = NODERED_CHILD_PENDING_REMOVE_OFFLINE |
-			 NODERED_CHILD_PENDING_CLEAR_META |
-			 NODERED_CHILD_PENDING_CLEAR_AVAILABILITY |
-			 NODERED_CHILD_PENDING_CLEAR_STATE;
+	child->pending = NODERED_CHILD_REMOVAL;
 
 	set_last_error(0);
 	(void)flush_pending_announcements_locked();
 
-	complete = !(child->used && child->removing);
+	complete = !(child->used && child->removing && child->pending != 0u);
 	pump_unlock();
 	if (complete) {
 		set_last_error(0);

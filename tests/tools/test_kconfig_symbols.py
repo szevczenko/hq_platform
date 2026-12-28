@@ -347,6 +347,20 @@ def test_nodered_command_window_needs_the_bridge(tmp_path):
     assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == ""
 
 
+def test_nodered_worker_stack_is_visible_and_bounded(tmp_path):
+    """The stack of the retry task of the bridge is a bounded setting."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_WORKER_STACK_SIZE"]
+    assert is_prompted(symbol), "HQ_NODERED_WORKER_STACK_SIZE"
+    assert is_documented(symbol), "HQ_NODERED_WORKER_STACK_SIZE"
+    assert symbol.str_value == "4096"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("3072", "16384")
+
+
 def test_nodered_deferred_timeout_is_visible_and_bounded(tmp_path):
     """The time a deferred command may take is a documented symbol of the bridge."""
 

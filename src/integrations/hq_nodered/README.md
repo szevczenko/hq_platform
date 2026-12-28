@@ -10,7 +10,7 @@ this one — never two and never none by accident.
 | File | Purpose |
 | --- | --- |
 | `nodered_integration.c` | `hq_integration.h` implementation |
-| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice), `HQ_NODERED_COMMAND_WINDOW` and `HQ_NODERED_HEALTH_PERIOD_S` |
+| `Kconfig` | component symbol `HQ_NODERED` (derived from the integration choice), `HQ_NODERED_COMMAND_WINDOW`, `HQ_NODERED_WORKER_STACK_SIZE` and `HQ_NODERED_HEALTH_PERIOD_S` |
 
 The component exports no header of its own: the contract is `hq_integration.h`,
 the topic layout is the platform MQTT contract
@@ -254,6 +254,12 @@ callback runs on its poll thread: announcements that did not fit stay pending
 and a periodic OSAL timer of the integration retries them (as does the next
 API call), so no child document waits for another reconnect to arrive.
 
+The timer only wakes a task of the integration (stack
+`CONFIG_HQ_NODERED_WORKER_STACK_SIZE`, default 4096), which does the retries and
+times deferred commands out. That work waits for the lock a command handler
+runs under on the MQTT task, and a timer callback that waited there would stall
+every software timer of the target. The health timer never takes that lock.
+
 Every child has one persistent subscription
 (`hq/v1/<site_id>/<child id>/cmd/+`), registered with the child (while the
 child command handler is set) and dropped with it, so a broker ACL limited to
@@ -270,11 +276,20 @@ device for duplicates too. `hq_integration_remove_child()` publishes `offline`
 on the child availability topic and clears the retained `meta`, `availability`
 and `state` topics with empty retained payloads; the clean
 `hq_integration_deinit()` marks every child offline, because the gateway's
-DISCONNECT suppresses its will and the children have none. A removal whose
-cleanup cannot be queued (a disconnect, or a full transport command queue)
-keeps a tombstone with the remaining publications and finishes them on the next
-connect or API call, reporting `NOT_CONNECTED` / `TRANSPORT` instead of a
-success that would lose the retained cleanup.
+DISCONNECT suppresses its will and the children have none.
+
+`mqtt_app_publish()` only queues: the transport discards a publication when the
+session drops before it was sent. The clears are therefore tracked
+(`mqtt_app_publish_tracked()`), and the removed child keeps its slot as a
+tombstone until the broker acknowledged all three. A clear that is lost starts
+the cleanup over, `offline` included, on the next connect.
+`hq_integration_remove_child()` returns `HQ_INTEGRATION_OK` once the whole
+cleanup is queued, and `NOT_CONNECTED` / `TRANSPORT` while part of it could not
+be (a disconnect, or a full transport command queue); the retry finishes it.
+While the tombstone only awaits acknowledgements, adding the same child again
+takes its slot back. Adding a *different* child can answer `NO_RESOURCE` until
+then when every other slot is in use. A removal that is still unacknowledged at
+`hq_integration_deinit()` is forgotten.
 
 ### Health
 
