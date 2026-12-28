@@ -396,6 +396,7 @@ typedef struct nodered_child {
 	char fw_version[HQ_INTEGRATION_NAME_MAX_LEN + 1u];
 	char meta_entities_json[NODERED_META_ENTITIES_MAX_BYTES];
 	bool unsupported;
+	bool revision_mismatch;
 	char last_state[NODERED_STATE_PAYLOAD_MAX_BYTES];
 } nodered_child_t;
 
@@ -1363,6 +1364,7 @@ static bool build_meta_document(const char *device_type,
 				const char *contract_rev, const char *fw_version,
 				const char *name, const char *via,
 				const char *entities_json, bool unsupported,
+				bool revision_mismatch,
 				char **out_payload)
 {
 	cJSON *root;
@@ -1384,6 +1386,9 @@ static bool build_meta_document(const char *device_type,
 	}
 	if (unsupported) {
 		(void)cJSON_AddBoolToObject(root, "unsupported", true);
+	}
+	if (revision_mismatch) {
+		(void)cJSON_AddBoolToObject(root, "revision_mismatch", true);
 	}
 
 	entities = !is_blank(entities_json) ?
@@ -1415,7 +1420,7 @@ static bool build_meta_payload(char **out_payload)
 				   s_integration.contract_rev,
 				   s_integration.fw_version,
 				   s_integration.device_name, NULL,
-				   s_integration.meta_entities_json, false,
+				   s_integration.meta_entities_json, false, false,
 				   out_payload);
 }
 
@@ -1602,6 +1607,7 @@ static bool build_child_meta_payload(const nodered_child_t *child,
 				   child->fw_version, child->name,
 				   s_integration.integration_id,
 				   child->meta_entities_json, child->unsupported,
+				   child->revision_mismatch,
 				   out_payload);
 }
 
@@ -4624,6 +4630,7 @@ hq_integration_add_child(const hq_integration_child_t *child)
 			  sizeof(slot->meta_entities_json),
 			  child->meta_entities_json);
 	slot->unsupported = child->unsupported;
+	slot->revision_mismatch = child->revision_mismatch;
 	slot->used = true;
 	slot->online = false;
 
