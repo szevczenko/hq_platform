@@ -684,7 +684,7 @@ Requirements:
 Definition of Done:
 - build passes, tools gate passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-678 — Validate profile aliases completely
+## [x] TASK-678 — Validate profile aliases completely
 
 Requirements:
 - `tools/codegen/catalog.py`: an alias is checked against the command it maps to: every fixed parameter value has the declared type and lies in its range or enum, and every required parameter is either fixed by the alias or listed as supplied by the caller (`from_caller: [ms]`),
