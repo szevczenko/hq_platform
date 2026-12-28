@@ -882,7 +882,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes, broker gate run or NOT RUN, profiles gate passes.
 
-## [ ] TASK-693 — `hq_nodered`: child removal on a dying link, non-blocking retry timer
+## [x] TASK-693 — `hq_nodered`: child removal on a dying link, non-blocking retry timer
 
 Both findings were plausible but not reproduced; verify first.
 
