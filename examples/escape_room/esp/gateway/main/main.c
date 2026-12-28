@@ -303,6 +303,10 @@ static void gateway_run(void)
 	       CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO, CONFIG_HQ_HAL_CAN_TWAI_RX_GPIO);
 	printf("er-gateway: game master: %s; RFID uses the absent-card stub\n",
 	       gateway_config.gm_timeout_ms == 0u ? "this gateway" : "MQTT");
+	if (gateway_config.gm_timeout_ms == 0u) {
+		printf("er-gateway: WARNING: gateway is the game master; losing "
+		       "the controller does not end the game\n");
+	}
 	for (;;) {
 		(void)er_device_step(&s_device);
 		(void)er_gateway_step(&s_gateway);

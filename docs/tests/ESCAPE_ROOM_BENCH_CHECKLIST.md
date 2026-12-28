@@ -38,13 +38,7 @@ schematic and override conflicting default GPIOs before flashing.
 - [ ] **1.1** Confirm an ESP-IDF environment, three suitable boards, a broker
   reachable from their Wi-Fi network, and `mosquitto_pub`/`mosquitto_sub` on the
   operator workstation.
-- [ ] **1.2** For the heartbeat-loss step, configure the gateway after
-  `idf.py set-target` and before `idf.py build` with
-  `CONFIG_ER_GATEWAY_GM_TIMEOUT_MS=3000` (or another recorded non-zero value).
-  The default value `0` makes the gateway its own game master, so stopping MQTT
-  heartbeats does **not** stop its CAN heartbeat; in that configuration mark
-  section 7 NOT RUN rather than claiming a pass.
-- [ ] **1.3** Record the configured heartbeat timeouts. The supplied defaults are
+- [ ] **1.2** Record the configured heartbeat timeouts. The supplied defaults are
   3000 ms for the nodes and gateway, with site `site1` and room `room1`.
 
 ## 2. Flash the three images
@@ -72,7 +66,7 @@ idf.py -p <serial-port> flash monitor
 - [ ] **2.5** Direct Wi-Fi node boots and reports `node-<12 MAC hex digits>` in the
   `er-mqtt-node:` serial log.
 - [ ] **2.6** Gateway boots and reports `gw-<12 MAC hex digits>`, its TWAI pins,
-  and `game master: MQTT` when the non-zero forwarding timeout is configured.
+  and `game master: MQTT`.
 
 ## 3. Wire and start CAN
 
@@ -177,7 +171,6 @@ mosquitto_pub -h "$BROKER" -q 1 \
 
 ## 7. Lose the game-controller heartbeat
 
-This section requires the non-zero gateway forwarding timeout from step 1.2.
 Start a one-heartbeat-per-second publisher in a dedicated terminal:
 
 ```bash

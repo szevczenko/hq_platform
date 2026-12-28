@@ -62,12 +62,14 @@ config ER_GATEWAY_HEARTBEAT_TIMEOUT_MS
 
 config ER_GATEWAY_GM_TIMEOUT_MS
     int "Forwarded game-master heartbeat timeout (ms)"
-    default 0
+    default 3000
     range 0 60000
     help
-        Zero makes this gateway the game master and always sends the CAN
-        heartbeat. Non-zero forwards it only while the MQTT controller
-        heartbeat is younger than this timeout.
+        The CAN heartbeat is forwarded only while the MQTT controller
+        heartbeat is younger than this timeout, so losing the controller
+        drives the CAN nodes to fail-safe. Zero makes this gateway the game
+        master: it always sends the CAN heartbeat, and losing the controller
+        does not end the game.
 
 config ER_GATEWAY_DEVICE_PREFIX
     string "Gateway device ID prefix"

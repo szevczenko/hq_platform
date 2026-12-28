@@ -5,8 +5,9 @@
  *   ER_MQTT_URL       broker, default "mqtt://127.0.0.1:1883"
  *   ER_SITE, ER_ROOM, ER_DEVICE_ID   ids, default "site1", "room1", "gw1"
  *   ER_RFID_UID       fixed hexadecimal tag; without it, read tags from stdin
- *   ER_GM_TIMEOUT_MS  0 (default): gateway is game master; otherwise forward
- *                     only while the MQTT controller heartbeat is this fresh
+ *   ER_GM_TIMEOUT_MS  forward the CAN game-master heartbeat only while the
+ *                     MQTT controller heartbeat is this fresh, default 3000;
+ *                     0: gateway is game master
  *   ER_HB_TIMEOUT_MS  own-entity controller heartbeat timeout, default 3000
  *   ER_STORAGE_IMAGE  stored parameters, default
  *                     /tmp/er_gateway_<device id>.littlefs
@@ -25,6 +26,7 @@
 
 #include "er_device.h"
 #include "er_gateway.h"
+#include "er_gateway_defaults.h"
 #include "er_rfid_fake_posix.h"
 #include "hal_posix_can.h"
 #include "hq_entity_mqtt.h"
@@ -204,7 +206,8 @@ int main(void)
 	gateway_config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
 	gateway_config.entity_device = &s_device.dev;
 	gateway_config.fw_version = FW_VERSION;
-	gateway_config.gm_timeout_ms = env_uint("ER_GM_TIMEOUT_MS", 0u);
+	gateway_config.gm_timeout_ms = env_uint(
+		"ER_GM_TIMEOUT_MS", ER_GATEWAY_DEFAULT_GM_TIMEOUT_MS);
 	if (!er_gateway_init(&s_gateway, &gateway_config)) {
 		fprintf(stderr, "[er-gateway] CAN gateway init failed\n");
 		goto cleanup;
@@ -220,6 +223,10 @@ int main(void)
 	printf("[er-gateway] %s/%s on %s, game master: %s\n",
 	       integration_config.site_id, device_id, iface,
 	       gateway_config.gm_timeout_ms == 0u ? "this gateway" : "MQTT");
+	if (gateway_config.gm_timeout_ms == 0u) {
+		printf("[er-gateway] WARNING: gateway is the game master; losing "
+		       "the controller does not end the game\n");
+	}
 	fflush(stdout);
 	while (!s_stop) {
 		(void)er_device_step(&s_device);
