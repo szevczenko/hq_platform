@@ -800,7 +800,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes, deps gate passes.
 
-## [ ] TASK-687 — Reference devices store their parameters
+## [x] TASK-687 — Reference devices store their parameters
 
 `hq_entity_param_load()` is never called and no parameter store is attached,
 so every configured parameter is lost at reboot.
