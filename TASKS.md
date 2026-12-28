@@ -944,7 +944,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes; the test count of `escape_room_tests` and the new suites is stated in the commit message.
 
-## [ ] TASK-698 — Gateway: locking between the integration task and the step task
+## [x] TASK-698 — Gateway: locking between the integration task and the step task
 
 Requirements:
 - replace the `try_lock` paths in `src/integrations/hq_can_gateway/er_gateway_command.c` that turn a held lock into `busy` or `rejected`: the integration task pushes commands into a per-node single-producer queue (or takes a blocking mutex for a bounded, short section); `busy` means only "queue full",
