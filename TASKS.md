@@ -749,7 +749,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-683 — `hq_entity` owns string and enum parameter values
+## [x] TASK-683 — `hq_entity` owns string and enum parameter values
 
 `configure` stores a pointer to the caller's text; the MQTT adapter frees that
 text, so a configured `failsafe` points at freed memory (confirmed with ASan).
