@@ -955,7 +955,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-699 — Gateway: string result codes for SDO outcomes
+## [x] TASK-699 — Gateway: string result codes for SDO outcomes
 
 Decision R7. The SDO abort is sent as a number and `hq_nodered` keeps only
 string codes, so Node-RED cannot tell a timeout from an abort.
