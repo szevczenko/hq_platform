@@ -251,6 +251,10 @@ output and does not change whether the game is active. While it is latched,
 `configure` stays allowed and a changed parameter of an entity is applied to
 its fail-safe position at once.
 
+Entering fail-safe cancels a running pulse of an `output`; with `failsafe: hold`
+the output returns to its state from before the pulse. `reset` turns every
+`output` logically off and cancels its pulse.
+
 ```yaml
 commands:
   - id: solve

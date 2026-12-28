@@ -564,6 +564,139 @@ static void test_failsafe_parameter_change_while_latched_moves_the_output(void)
 	assert_output_state(false, 60u);
 }
 
+static void set_invert(bool invert)
+{
+	hq_entity_value_t value = {
+		.id = "invert",
+		.type = HQ_ENTITY_VALUE_BOOL,
+		.as.boolean = invert,
+	};
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_set(&s_dev, "out1", "invert",
+						  &value));
+}
+
+static void dispatch_pulse(uint32_t ms)
+{
+	hq_entity_value_t param = {
+		.id = "ms",
+		.type = HQ_ENTITY_VALUE_UINT,
+		.as.uint_value = ms,
+	};
+	hq_entity_command_result_t result = { 0 };
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_dev, "out1.pulse", &param,
+						 1u, &result));
+}
+
+static void assert_logical_output(bool on, bool invert)
+{
+	bool entity_on = !on;
+
+	TEST_ASSERT_EQUAL_INT(on != invert, s_pins[TEST_OUTPUT_PIN].level);
+	TEST_ASSERT_EQUAL_INT(on, s_output.on);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_bool(&s_dev, "out1", "on",
+						 &entity_on));
+	TEST_ASSERT_EQUAL_INT(on, entity_on);
+}
+
+/* The pulse starts from an output that is off. */
+static void check_failsafe_during_pulse(const char *mode, bool invert,
+					bool expected_on)
+{
+	init_output();
+	set_invert(invert);
+	set_failsafe(mode);
+	hq_blocks_poll(&s_dev, 100u);
+	dispatch_pulse(50u);
+	assert_logical_output(true, invert);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	TEST_ASSERT_FALSE(s_output.pulse_active);
+	assert_logical_output(expected_on, invert);
+
+	hq_blocks_poll(&s_dev, 200u);
+	assert_logical_output(expected_on, invert);
+}
+
+static void test_failsafe_off_during_pulse(void)
+{
+	check_failsafe_during_pulse("off", false, false);
+}
+
+static void test_failsafe_off_during_pulse_inverted(void)
+{
+	check_failsafe_during_pulse("off", true, false);
+}
+
+static void test_failsafe_on_during_pulse(void)
+{
+	check_failsafe_during_pulse("on", false, true);
+}
+
+static void test_failsafe_on_during_pulse_inverted(void)
+{
+	check_failsafe_during_pulse("on", true, true);
+}
+
+static void test_failsafe_hold_during_pulse(void)
+{
+	check_failsafe_during_pulse("hold", false, false);
+}
+
+static void test_failsafe_hold_during_pulse_inverted(void)
+{
+	check_failsafe_during_pulse("hold", true, false);
+}
+
+static void test_failsafe_hold_restores_an_output_that_was_on(void)
+{
+	init_output();
+	set_failsafe("hold");
+	dispatch_set(true, false, 0u);
+	dispatch_pulse(50u);
+	dispatch_pulse(80u);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	TEST_ASSERT_FALSE(s_output.pulse_active);
+	assert_logical_output(true, false);
+}
+
+static void test_reset_after_failsafe_turns_output_off(void)
+{
+	hq_entity_command_result_t result = { 0 };
+
+	init_output();
+	set_invert(true);
+	set_failsafe("on");
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	assert_logical_output(true, true);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_dev, "reset", NULL, 0u,
+						 &result));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_dev));
+	assert_logical_output(false, true);
+}
+
+static void test_reset_cancels_a_running_pulse(void)
+{
+	hq_entity_command_result_t result = { 0 };
+
+	init_output();
+	hq_blocks_poll(&s_dev, 100u);
+	dispatch_pulse(50u);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_dev, "reset", NULL, 0u,
+						 &result));
+	TEST_ASSERT_FALSE(s_output.pulse_active);
+	assert_logical_output(false, false);
+}
+
 static void test_input_emits_events_only_after_debounced_edges(void)
 {
 	bool active = true;
@@ -721,6 +854,15 @@ int main(void)
 	RUN_TEST(test_failsafe_on_turns_output_on);
 	RUN_TEST(test_failsafe_hold_preserves_either_state);
 	RUN_TEST(test_failsafe_parameter_change_while_latched_moves_the_output);
+	RUN_TEST(test_failsafe_off_during_pulse);
+	RUN_TEST(test_failsafe_off_during_pulse_inverted);
+	RUN_TEST(test_failsafe_on_during_pulse);
+	RUN_TEST(test_failsafe_on_during_pulse_inverted);
+	RUN_TEST(test_failsafe_hold_during_pulse);
+	RUN_TEST(test_failsafe_hold_during_pulse_inverted);
+	RUN_TEST(test_failsafe_hold_restores_an_output_that_was_on);
+	RUN_TEST(test_reset_after_failsafe_turns_output_off);
+	RUN_TEST(test_reset_cancels_a_running_pulse);
 	RUN_TEST(test_input_emits_events_only_after_debounced_edges);
 	RUN_TEST(test_rfid_emits_once_per_presentation_and_on_removal);
 	RUN_TEST(test_rfid_ignores_invalid_uid_lengths);
