@@ -648,7 +648,7 @@ Requirements:
 Definition of Done:
 - tools and contracts gates pass, build passes.
 
-## [ ] TASK-675 — Value ranges fit the generated C types
+## [x] TASK-675 — Value ranges fit the generated C types
 
 Requirements:
 - `tools/codegen/contract.py` and `entity_type.py`: for `uint` reject `default`, `min`, `max` outside 0..4294967295 or not integral; for `int` outside the int32 range or not integral; `min`/`max` of a float must be finite,
