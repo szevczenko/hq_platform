@@ -119,13 +119,13 @@ function(hq_codegen_contract_header device output)
   set(${output} "${_hq_header}" PARENT_SCOPE)
 endfunction()
 
-# hq_codegen_canopen_od(<device.yaml> <output variable> [extra COB-ID ...])
+# hq_codegen_canopen_od(<device.yaml> <output variable>)
 #
 # Generates OD.c, OD.h and hq_contract_<id>_canopen.h in
 # ${HQ_CODEGEN_OUT_DIR}/canopen_<device-id>. The output variable contains all
 # three paths for use as target sources; add that subdirectory to the target's
-# include directories. Extra arguments are COB-ID bases for TPDO5 onwards. The
-# generated node ID defaults to 1.
+# include directories. COB-ID bases for TPDO5 onwards are declared in the device
+# contract (canopen.extra_tpdo_cob_ids).
 function(hq_codegen_canopen_od device output)
   get_filename_component(_hq_device "${device}" ABSOLUTE)
   get_filename_component(_hq_id "${_hq_device}" NAME_WE)
@@ -133,10 +133,6 @@ function(hq_codegen_canopen_od device output)
   set(_hq_od_c "${_hq_od_dir}/OD.c")
   set(_hq_od_h "${_hq_od_dir}/OD.h")
   set(_hq_index_header "${_hq_od_dir}/hq_contract_${_hq_id}_canopen.h")
-  set(_hq_cob_id_args)
-  foreach(_hq_cob_id IN LISTS ARGN)
-    list(APPEND _hq_cob_id_args --canopen-extra-cob-id "${_hq_cob_id}")
-  endforeach()
   file(GLOB _hq_entity_documents CONFIGURE_DEPENDS
        "${HQ_ENTITY_CONTRACTS_DIR}/*.yaml")
 
@@ -147,7 +143,6 @@ function(hq_codegen_canopen_od device output)
             "${_hq_device}"
             --canopen-od "${_hq_od_dir}"
             --entities-dir "${HQ_ENTITY_CONTRACTS_DIR}"
-            ${_hq_cob_id_args}
     DEPENDS "${_hq_device}" "${HQ_DEVICE_SCHEMA}"
             "${HQ_ENTITY_SCHEMA}" ${_hq_entity_documents}
             ${HQ_CODEGEN_SOURCES}

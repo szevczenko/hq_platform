@@ -9,6 +9,11 @@
 
 schema_version: 2
 
+# CANopen: the four inputs and four outputs need eight TPDOs; TPDO5..8 use these
+# COB-ID bases (TPDO1..4 use 0x180, 0x280, 0x380, 0x480).
+canopen:
+  extra_tpdo_cob_ids: [0x500, 0x300, 0x680, 0x400]
+
 device:
   id: er_multi_io
   name: Multi I/O node

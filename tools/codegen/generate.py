@@ -15,8 +15,8 @@ status.
 ``--canopen-od`` writes ``OD.c``, ``OD.h`` and
 ``hq_contract_<id>_canopen.h`` for exactly one device. ``--gateway-table``
 writes one C header containing the decode tables of all supplied devices.
-Repeat ``--canopen-extra-cob-id`` to supply COB-ID bases for TPDO5 onwards;
-TPDO COB-IDs in the dictionary and in gateway tables are bases; the node ID is
+COB-ID bases for TPDO5 onwards come from ``canopen.extra_tpdo_cob_ids`` of the
+device contract; TPDO COB-IDs in the dictionary and in gateway tables are bases; the node ID is
 chosen at run time and added by the node and the gateway.
 
 Output directories are build directories; generated files are never committed
@@ -80,16 +80,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="write one gateway decode table header for all DEVICE.yaml files",
-    )
-    parser.add_argument(
-        "--canopen-extra-cob-id",
-        metavar="COB_ID",
-        dest="canopen_extra_cob_ids",
-        action="append",
-        type=_integer,
-        default=[],
-        help="COB-ID base for TPDO5 onwards in OD and gateway output "
-        "(repeatable, decimal or 0x-prefixed)",
     )
     parser.add_argument(
         "--catalog",
@@ -188,7 +178,6 @@ def main(argv: list[str] | None = None) -> int:
         canopen_documents = (
             canopen_od.render_object_dictionary(
                 devices[0][1],
-                args.canopen_extra_cob_ids,
             )
             if args.canopen_od is not None
             else None
@@ -196,7 +185,6 @@ def main(argv: list[str] | None = None) -> int:
         gateway_document = (
             gateway_table.render_gateway_table(
                 [device for _path, device in devices],
-                args.canopen_extra_cob_ids,
             )
             if args.gateway_table is not None
             else None

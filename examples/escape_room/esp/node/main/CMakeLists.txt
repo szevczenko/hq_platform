@@ -6,7 +6,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     ER_CONTRACT_HEADER)
   hq_codegen_canopen_od(
     "${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml"
-    ER_OD_SOURCES 0x500 0x300 0x680 0x780)
+    ER_OD_SOURCES)
 endif()
 
 idf_component_register(

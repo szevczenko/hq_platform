@@ -105,7 +105,7 @@ layout is documented in its README.
 ### Contract-generated application objects
 
 `tools/codegen/canopen_map.py` maps a validated `DeviceContract` with
-`map_device(device, extra_cob_ids=())`. It returns the application objects,
+`map_device(device)`. It returns the application objects,
 event layouts and TPDO layouts; it does not write `OD.c` or `OD.h`. All indices
 and payload offsets are computed from declaration order, so products do not
 maintain a second, hand-written index table.
@@ -167,11 +167,13 @@ string state, or exhausted index/subindex range is rejected with a
 `ContractError` naming the entity, command or event.
 
 TPDO1..4 use COB-ID bases `0x180`, `0x280`, `0x380` and `0x480`; the
-object-dictionary generator adds the node ID. `extra_cob_ids` supplies unique
-11-bit bases for TPDO5 onwards, in TPDO order. A mapping that needs more than
-four TPDOs without enough extra bases is rejected. For every extra base, the
-complete `base + node_id` window for node IDs 1..127 must stay clear of the
-RPDO1 command frames (`0x200`–`0x27F`), both SDO ranges (`0x580`–`0x67F`) and
-the NMT heartbeat range (`0x700`–`0x77F`); an overlapping base is rejected with
-a `ContractError`. TPDO `n` also determines its communication object
+object-dictionary generator adds the node ID. The device contract supplies the
+bases for TPDO5 onwards in `canopen.extra_tpdo_cob_ids`, in TPDO order; they are
+part of `contract_rev`. A mapping that needs more than four TPDOs without enough
+bases is rejected. One function, `canopen_map.validate_cob_id_bases`, checks every
+base for both the object-dictionary and the gateway-table generators. It rejects
+`0x000`, `0x080`–`0x0FF` (SYNC, EMCY), `0x200`–`0x27F` (RPDO1 command frames sent
+by the gateway), `0x580`–`0x67F` (SDO), `0x700`–`0x7FF` (heartbeat, LSS), bases
+that are not a multiple of `0x80` (node-aligned) and duplicates, including
+duplicates of the four default bases. TPDO `n` also determines its communication object
 `0x1800 + n - 1` and mapping object `0x1A00 + n - 1`.

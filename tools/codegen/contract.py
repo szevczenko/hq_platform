@@ -81,6 +81,7 @@ class CanopenConfig:
 
     vendor_id: int = 0
     product_code: int | None = None
+    extra_tpdo_cob_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -659,6 +660,7 @@ def _build_canopen(
     return CanopenConfig(
         vendor_id=raw.get("vendor_id", 0),
         product_code=raw.get("product_code", int(revision, 16)),
+        extra_tpdo_cob_ids=tuple(raw.get("extra_tpdo_cob_ids", ())),
     )
 
 

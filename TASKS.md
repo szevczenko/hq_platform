@@ -634,7 +634,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes, tools gate passes; ESP node builds or is reported skipped.
 
-## [ ] TASK-674 — Extra TPDO COB-IDs in the contract and one COB-ID validator
+## [x] TASK-674 — Extra TPDO COB-IDs in the contract and one COB-ID validator
 
 The extra TPDO bases are written by hand in four CMake files and are not covered
 by `contract_rev`; the two generators validate COB-IDs differently.

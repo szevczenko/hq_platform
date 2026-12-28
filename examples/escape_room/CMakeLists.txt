@@ -28,10 +28,6 @@ if(CONFIG_HQ_CAN AND CONFIG_HQ_CANOPEN AND CONFIG_HQ_CAN_GATEWAY AND
       ${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml
       --gateway-table ${ER_GATEWAY_TABLE}
       --entities-dir ${HQ_ENTITY_CONTRACTS_DIR}
-      --canopen-extra-cob-id 0x500
-      --canopen-extra-cob-id 0x300
-      --canopen-extra-cob-id 0x680
-      --canopen-extra-cob-id 0x780
     DEPENDS
       ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
       ${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml
@@ -120,7 +116,7 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
   if(CONFIG_HQ_ENTITY_CANOPEN)
     hq_codegen_canopen_od(
       ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
-      ER_MULTI_IO_OD_SOURCES 0x500 0x300 0x680 0x780)
+      ER_MULTI_IO_OD_SOURCES)
     list(GET ER_MULTI_IO_OD_SOURCES 2 ER_MULTI_IO_INDEX_HEADER)
     add_library(escape_room_multi_io_canopen STATIC
       ${HQ_CANOPEN_NODE_SOURCE}

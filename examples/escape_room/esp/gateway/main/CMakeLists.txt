@@ -16,10 +16,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
       "${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml"
       --gateway-table "${ER_GATEWAY_TABLE}"
       --entities-dir "${HQ_ENTITY_CONTRACTS_DIR}"
-      --canopen-extra-cob-id 0x500
-      --canopen-extra-cob-id 0x300
-      --canopen-extra-cob-id 0x680
-      --canopen-extra-cob-id 0x780
     DEPENDS
       "${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml"
       "${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml"

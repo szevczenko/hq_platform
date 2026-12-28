@@ -2470,7 +2470,7 @@ def test_canopen_rejects_event_data_over_six_bytes(tmp_path):
     assert "at most 6" in str(error.value)
 
 
-def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
+def _five_tpdo_device(tmp_path, extra_cob_ids=None):
     entity = base_entity_type()
     entity["state"] = [{"id": "power", "type": "bool"}]
     entity["events"] = []
@@ -2481,40 +2481,90 @@ def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
         {"id": f"entity_{index}", "name": f"Entity {index}", "type": "demo_type"}
         for index in range(5)
     ]
-    device = _canopen_device(tmp_path, document, entity)
+    if extra_cob_ids is not None:
+        document["canopen"] = {"extra_tpdo_cob_ids": extra_cob_ids}
+    return _canopen_device(tmp_path, document, entity)
+
+
+def test_canopen_extra_cob_ids_are_required_beyond_four_tpdos(tmp_path):
+    device = _five_tpdo_device(tmp_path)
 
     with pytest.raises(contract.ContractError) as error:
         canopen_map.map_device(device)
     assert "needs 5 TPDOs" in str(error.value)
-    assert "extra_cob_ids" in str(error.value)
+    assert "extra_tpdo_cob_ids" in str(error.value)
 
-    mapping = canopen_map.map_device(device, [0x300])
+    mapping = canopen_map.map_device(_five_tpdo_device(tmp_path / "ok", [0x300]))
     assert len(mapping.tpdos) == 5
     fifth = mapping.tpdos[-1]
     assert (fifth.number, fifth.cob_id) == (5, 0x300)
     assert (fifth.communication_index, fifth.mapping_index) == (0x1804, 0x1A04)
 
 
-def test_canopen_extra_cob_ids_reject_sdo_and_heartbeat_ranges(tmp_path):
-    entity = base_entity_type()
-    entity["state"] = [{"id": "power", "type": "bool"}]
-    entity["events"] = []
-    entity["commands"] = []
-    entity["parameters"] = []
-    document = base_device()
-    document["entities"] = [
-        {"id": f"entity_{index}", "name": f"Entity {index}", "type": "demo_type"}
-        for index in range(5)
-    ]
-    device = _canopen_device(tmp_path, document, entity)
+def test_canopen_extra_cob_ids_are_part_of_the_contract_revision(tmp_path):
+    first = _five_tpdo_device(tmp_path / "a", [0x300])
+    second = _five_tpdo_device(tmp_path / "b", [0x400])
+    assert first.contract_rev != second.contract_rev
+    assert first.canopen.extra_tpdo_cob_ids == (0x300,)
 
-    for cob_id in (0x200, 0x580, 0x600, 0x700, 0x540, 0x6C0):
-        with pytest.raises(contract.ContractError) as error:
-            canopen_map.map_device(device, [cob_id])
-        assert "overlaps a reserved COB-ID range" in str(error.value)
 
-    mapping = canopen_map.map_device(device, [0x300, 0x680])
-    assert [tpdo.cob_id for tpdo in mapping.tpdos] == [0x180, 0x280, 0x380, 0x480, 0x300]
+REJECTED_COB_ID_BASES = (
+    (0x000, "reserved range"),
+    (0x080, "reserved range"),
+    (0x0C0, "reserved range"),
+    (0x0FF, "reserved range"),
+    (0x200, "reserved range"),
+    (0x580, "reserved range"),
+    (0x600, "reserved range"),
+    (0x67F, "reserved range"),
+    (0x700, "reserved range"),
+    (0x780, "reserved range"),
+    (0x7FF, "reserved range"),
+    (0x540, "not node-ID aligned"),
+    (0x6C0, "not node-ID aligned"),
+    (0x301, "not node-ID aligned"),
+    (0x800, "not an 11-bit CAN identifier"),
+)
+
+
+@pytest.mark.parametrize(("cob_id", "message"), REJECTED_COB_ID_BASES)
+def test_canopen_extra_cob_ids_reject_reserved_misaligned_and_wide_bases(
+    cob_id, message
+):
+    errors = canopen_map.validate_cob_id_bases(canopen_map.DEFAULT_TPDO_COB_IDS + (cob_id,))
+    assert len(errors) == 1
+    assert f"0x{cob_id:03X}" in errors[0] or str(cob_id) in errors[0]
+    assert message in errors[0]
+
+
+def test_canopen_extra_cob_ids_reject_duplicates(tmp_path):
+    for bases in ([0x300, 0x300], [0x180, 0x300]):
+        errors = canopen_map.validate_cob_id_bases(
+            canopen_map.DEFAULT_TPDO_COB_IDS + tuple(bases)
+        )
+        assert any("used twice" in error for error in errors), bases
+    with pytest.raises(contract.ContractError) as error:
+        canopen_map.map_device(_five_tpdo_device(tmp_path, [0x280]))
+    assert "used twice" in str(error.value)
+
+
+def test_canopen_extra_cob_ids_accept_free_bases(tmp_path):
+    mapping = canopen_map.map_device(_five_tpdo_device(tmp_path, [0x680]))
+    assert [tpdo.cob_id for tpdo in mapping.tpdos] == [0x180, 0x280, 0x380, 0x480, 0x680]
+    assert canopen_map.validate_cob_id_bases([0x100, 0x300, 0x400, 0x500, 0x680]) == []
+
+
+def test_both_generators_give_the_same_error_for_a_bad_cob_id_base(tmp_path):
+    for cob_id in (0x780, 0x540, 0x080):
+        device = _five_tpdo_device(tmp_path / hex(cob_id), [cob_id])
+        with pytest.raises(contract.ContractError) as map_error:
+            canopen_map.map_device(device)
+        with pytest.raises(contract.ContractError) as od_error:
+            canopen_od.render_object_dictionary(device)
+        with pytest.raises(contract.ContractError) as table_error:
+            gateway_table.render_gateway_table([device])
+        assert str(od_error.value) == str(map_error.value)
+        assert str(table_error.value) == str(map_error.value)
 
 
 # --------------------------------------------------------------------------
@@ -2522,27 +2572,16 @@ def test_canopen_extra_cob_ids_reject_sdo_and_heartbeat_ranges(tmp_path):
 # --------------------------------------------------------------------------
 
 CANOPEN_NODE = REPO_ROOT / "third_party" / "CANopenNode"
-MULTI_IO_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x780)
+MULTI_IO_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x400)
 
 
 def _generate_multi_io_od(out_dir: Path) -> None:
     arguments = [str(DEVICES_DIR / "er_multi_io.yaml"), "--canopen-od", str(out_dir)]
-    for cob_id in MULTI_IO_EXTRA_COB_IDS:
-        arguments.extend(["--canopen-extra-cob-id", hex(cob_id)])
     assert generate.main(arguments) == 0
 
 
 def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsys):
     out_dir = tmp_path / "od"
-    assert (
-        generate.main(
-            [str(DEVICES_DIR / "er_multi_io.yaml"), "--canopen-od", str(out_dir)]
-        )
-        == 1
-    )
-    assert "extra_cob_ids" in capsys.readouterr().err
-    assert not out_dir.exists()
-
     _generate_multi_io_od(out_dir)
     assert {path.name for path in out_dir.iterdir()} == {
         "OD.c",
@@ -2559,7 +2598,7 @@ def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsy
     assert "#define OD_CNT_TPDO 8" in header
     assert ".applicationObject1 = 0x21000108u" in source
     assert ".applicationObject2 = 0x21000220u" in source
-    assert ".COB_IDUsedByTPDO = 0x00000780u" in source
+    assert ".COB_IDUsedByTPDO = 0x00000400u" in source
     assert (
         "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_STATE_INDEX 0x2100u"
         in constants
@@ -2581,16 +2620,17 @@ def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsy
         in constants
     )
     assert (
-        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_IN4_TPDO_COB_ID_BASE 0x780u"
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_IN4_TPDO_COB_ID_BASE 0x400u"
         in constants
     )
     assert "_TPDO_COB_ID 0x" not in constants
     assert "_CANOPEN_NODE_ID" not in constants.replace("_DEFAULT_NODE_ID", "")
 
     device = contract.load_device(DEVICES_DIR / "er_multi_io.yaml")
+    assert device.canopen.extra_tpdo_cob_ids == MULTI_IO_EXTRA_COB_IDS
     assert canopen_od.render_object_dictionary(
-        device, MULTI_IO_EXTRA_COB_IDS
-    ) == canopen_od.render_object_dictionary(device, MULTI_IO_EXTRA_COB_IDS)
+        device
+    ) == canopen_od.render_object_dictionary(device)
 
 
 def test_canopen_od_writes_every_tpdo_cob_id_as_a_base(tmp_path):
@@ -2622,7 +2662,6 @@ def test_canopen_node_id_cannot_be_fixed_at_generation_time(tmp_path, capsys):
     with pytest.raises(TypeError):
         canopen_od.render_object_dictionary(
             contract.load_device(DEVICES_DIR / "er_multi_io.yaml"),
-            MULTI_IO_EXTRA_COB_IDS,
             node_id=2,
         )
 
@@ -2642,7 +2681,7 @@ def test_canopen_od_cmake_helper_generates_all_outputs(tmp_path):
         f"set(HQ_CODEGEN_OUT_DIR {json.dumps(str(out_dir))} CACHE PATH '' FORCE)\n"
         "include(${HQ_REPO_ROOT}/cmake/codegen.cmake)\n"
         f"hq_codegen_canopen_od({json.dumps(str(DEVICES_DIR / 'er_multi_io.yaml'))} "
-        "OD_SOURCES 0x500 0x300 0x680 0x780)\n"
+        "OD_SOURCES)\n"
         "add_custom_target(generate_od ALL DEPENDS ${OD_SOURCES})\n",
         encoding="utf-8",
     )
@@ -2722,7 +2761,7 @@ def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path
         "\tif (OD_get_u32(OD_ENTRY_H2100, 2, &value, true) != ODR_OK ||\n"
         "\t\tvalue != 0u) return 9;\n"
         "\tif (OD_PERSIST_COMM.x1807_TPDOCommunicationParameter.COB_IDUsedByTPDO !=\n"
-        "\t\t0x780u) return 10;\n"
+        "\t\t0x400u) return 10;\n"
         "\tif (HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_TPDO_SIZE != 5u) return 11;\n"
         "\tCO_delete(co);\n"
         "\treturn 0;\n"
@@ -2795,14 +2834,9 @@ def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path
 # Gateway decode table generation
 # --------------------------------------------------------------------------
 
-GATEWAY_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x780)
-
-
 def _gateway_arguments(output: Path, *devices: Path) -> list[str]:
     arguments = [str(path) for path in devices]
     arguments.extend(["--gateway-table", str(output)])
-    for cob_id in GATEWAY_EXTRA_COB_IDS:
-        arguments.extend(["--canopen-extra-cob-id", hex(cob_id)])
     return arguments
 
 
@@ -2815,8 +2849,8 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     source = output.read_text(encoding="utf-8")
     multi = contract.load_device(multi_path)
     rfid = contract.load_device(rfid_path)
-    multi_mapping = canopen_map.map_device(multi, GATEWAY_EXTRA_COB_IDS)
-    rfid_mapping = canopen_map.map_device(rfid, GATEWAY_EXTRA_COB_IDS)
+    multi_mapping = canopen_map.map_device(multi)
+    rfid_mapping = canopen_map.map_device(rfid)
 
     assert "#include \"hq_can_gateway.h\"" in source
     assert "#define HQ_CAN_GATEWAY_TABLE_COUNT 2u" in source
@@ -2859,9 +2893,7 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert ".code = 2u" in source
     assert ".event_count = 2u" in source
     assert ".size = 6u" in source
-    assert source == gateway_table.render_gateway_table(
-        [multi, rfid], GATEWAY_EXTRA_COB_IDS
-    )
+    assert source == gateway_table.render_gateway_table([multi, rfid])
 
 
 def test_gateway_table_preserves_enum_domains(tmp_path):
@@ -2934,14 +2966,11 @@ def test_gateway_table_and_decoder_compile_and_run_as_c99(tmp_path):
 # The object dictionary and the gateway table describe one wire layout
 # --------------------------------------------------------------------------
 
-AGREEMENT_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x780)
-
-
 def _mapped_contracts() -> list[Path]:
     paths = []
     for path in sorted(DEVICES_DIR.glob("*.yaml")):
         try:
-            canopen_map.map_device(contract.load_device(path), AGREEMENT_EXTRA_COB_IDS)
+            canopen_map.map_device(contract.load_device(path))
         except contract.ContractError:
             continue  # the contract has no CANopen mapping
         paths.append(path)
@@ -2952,11 +2981,8 @@ def _generate_od_and_table(directory: Path, path: Path) -> tuple[str, str, str]:
     directory.mkdir()
     od_dir = directory / "od"
     table = directory / "hq_can_gateway_table.h"
-    extra: list[str] = []
-    for cob_id in AGREEMENT_EXTRA_COB_IDS:
-        extra.extend(["--canopen-extra-cob-id", hex(cob_id)])
-    assert generate.main([str(path), "--canopen-od", str(od_dir), *extra]) == 0
-    assert generate.main([str(path), "--gateway-table", str(table), *extra]) == 0
+    assert generate.main([str(path), "--canopen-od", str(od_dir)]) == 0
+    assert generate.main([str(path), "--gateway-table", str(table)]) == 0
     index = next(od_dir.glob("hq_contract_*_canopen.h"))
     return (
         (od_dir / "OD.c").read_text(encoding="utf-8"),
@@ -3164,8 +3190,8 @@ def test_the_object_dictionary_and_the_gateway_table_agree(tmp_path):
 def _gateway_view(mutate):
     """``canopen_map`` as the gateway generator sees it, with ``mutate`` applied."""
 
-    def map_device(device, extra_cob_ids=()):
-        return mutate(canopen_map.map_device(device, extra_cob_ids))
+    def map_device(device):
+        return mutate(canopen_map.map_device(device))
 
     view = {name: getattr(canopen_map, name) for name in dir(canopen_map)}
     view["map_device"] = map_device

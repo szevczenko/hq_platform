@@ -415,13 +415,12 @@ def _render_device(
 
 def render_gateway_table(
     devices: Sequence[contract.DeviceContract],
-    extra_cob_ids: Sequence[int] = (),
 ) -> str:
     """Render a deterministic header for ``devices`` in the supplied order."""
 
     if not devices:
         raise contract.ContractError("gateway table requires at least one device")
-    mappings = [canopen_map.map_device(device, extra_cob_ids) for device in devices]
+    mappings = [canopen_map.map_device(device) for device in devices]
     seen: dict[int, contract.DeviceContract] = {}
     for device, mapping in zip(devices, mappings):
         previous = seen.get(mapping.product_code)

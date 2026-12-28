@@ -23,7 +23,6 @@ from contract import (
 #: The node ID of a running node is chosen at run time; TPDO COB-IDs in the
 #: generated dictionary are bases to which the stack adds that node ID.
 DEFAULT_NODE_ID = 1
-_MAX_NODE_ID = 127
 DEFAULT_SDO_STRING_SIZE = 256
 _RPDO_COUNT = 4
 _MAX_PDO_MAPPED_OBJECTS = 8
@@ -532,18 +531,6 @@ def _validate_options(
         or not 1 <= sdo_string_size <= 65535
     ):
         raise _error(device, f"SDO string size {sdo_string_size!r} is outside 1..65535")
-    for tpdo in mapping.tpdos:
-        if tpdo.cob_id & 0x7F:
-            raise _error(
-                device,
-                f"TPDO{tpdo.number} COB-ID base {_hex(tpdo.cob_id, 3)} is not node-ID aligned",
-            )
-        if tpdo.cob_id + _MAX_NODE_ID > 0x7FF:
-            raise _error(
-                device,
-                f"TPDO{tpdo.number} COB-ID base {_hex(tpdo.cob_id, 3)} plus node ID "
-                f"{_MAX_NODE_ID} exceeds the 11-bit CAN identifier range",
-            )
 
 
 def _field_declaration(field: _Field) -> str:
@@ -908,13 +895,12 @@ def _render_index_header(
 
 def render_object_dictionary(
     device: DeviceContract,
-    extra_cob_ids: Sequence[int] = (),
     *,
     sdo_string_size: int = DEFAULT_SDO_STRING_SIZE,
 ) -> dict[str, str]:
     """Return ``OD.c``, ``OD.h`` and the contract index header contents."""
 
-    mapping = canopen_map.map_device(device, extra_cob_ids)
+    mapping = canopen_map.map_device(device)
     _validate_options(device, mapping, sdo_string_size)
     objects = _build_objects(device, mapping, sdo_string_size)
     return {
@@ -940,7 +926,6 @@ def write_documents(out_dir: Path, documents: Mapping[str, str]) -> list[Path]:
 def write_object_dictionary(
     device: DeviceContract,
     out_dir: Path,
-    extra_cob_ids: Sequence[int] = (),
     *,
     sdo_string_size: int = DEFAULT_SDO_STRING_SIZE,
 ) -> list[Path]:
@@ -950,7 +935,6 @@ def write_object_dictionary(
         out_dir,
         render_object_dictionary(
             device,
-            extra_cob_ids,
             sdo_string_size=sdo_string_size,
         ),
     )

@@ -39,7 +39,7 @@
   },
   "$defs": {
     "canopen": {
-      "description": "Optional CANopen identity. The product code defaults to the numeric contract revision.",
+      "description": "Optional CANopen identity and TPDO5+ COB-ID bases. The product code defaults to the numeric contract revision.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -52,6 +52,15 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295
+        },
+        "extra_tpdo_cob_ids": {
+          "description": "COB-ID bases of TPDO5 onwards, in TPDO order. Part of the contract revision.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2047
+          }
         }
       }
     },

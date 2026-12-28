@@ -33,15 +33,15 @@ FAILSAFE_INDEX = 0x2002
 TPDO_COMMUNICATION_BASE = 0x1800
 TPDO_MAPPING_BASE = 0x1A00
 DEFAULT_TPDO_COB_IDS = (0x180, 0x280, 0x380, 0x480)
-#: COB-ID ranges every node uses regardless of its contract; a TPDO base whose
-#: ``base + node_id`` window (node IDs 1..127) reaches into one of these would
-#: collide with another node's SDO or heartbeat traffic, or with the command
-#: frames the gateway transmits on RPDO1.
-RESERVED_COB_ID_RANGES = (
-    (0x200, 0x27F),  # RPDO1 command frames transmitted by the gateway
-    (0x580, 0x5FF),  # SDO server-to-client responses
-    (0x600, 0x67F),  # SDO client-to-server requests
-    (0x700, 0x77F),  # NMT heartbeat and boot-up
+#: Inclusive ranges of TPDO COB-ID *bases* that are never allowed: NMT/zero,
+#: SYNC and EMCY, the RPDO1 command frames the gateway transmits, both SDO
+#: ranges, and the heartbeat/LSS range.
+RESERVED_COB_ID_BASE_RANGES = (
+    (0x000, 0x000, "0x000 (NMT)"),
+    (0x080, 0x0FF, "SYNC/EMCY"),
+    (0x200, 0x27F, "RPDO1 command frames"),
+    (0x580, 0x67F, "SDO"),
+    (0x700, 0x7FF, "heartbeat/LSS"),
 )
 MAX_TPDO_SIZE = 8
 EVENT_DATA_SIZE = 6
@@ -181,13 +181,49 @@ def _field_spec(field: ValueField, string_size: int | None) -> tuple[str, int | 
     raise ValueError(f"unsupported contract value type {field.type!r}")
 
 
+def _extra_cob_ids(device: DeviceContract) -> tuple[int, ...]:
+    config = device.canopen
+    return tuple(config.extra_tpdo_cob_ids) if config is not None else ()
+
+
 def _source(device: DeviceContract) -> str:
     return str(device.source) if device.source is not None else device.id
 
 
-def validate_mapping(
-    device: DeviceContract, extra_cob_ids: Sequence[int] = ()
-) -> list[str]:
+def validate_cob_id_bases(bases: Sequence[int]) -> list[str]:
+    """Return the problems of a list of TPDO COB-ID bases, without a source prefix.
+
+    The only place that decides which bases are acceptable; the object
+    dictionary and gateway table generators both reach it through
+    :func:`validate_mapping`.
+    """
+
+    problems: list[str] = []
+    seen: set[int] = set()
+    for base in bases:
+        if isinstance(base, bool) or not isinstance(base, int) or not 0 <= base <= 0x7FF:
+            problems.append(f"TPDO COB-ID base {base!r} is not an 11-bit CAN identifier")
+            continue
+        reserved = next(
+            (name for low, high, name in RESERVED_COB_ID_BASE_RANGES if low <= base <= high),
+            None,
+        )
+        if reserved is not None:
+            problems.append(
+                f"TPDO COB-ID base 0x{base:03X} is in a reserved range ({reserved})"
+            )
+        elif base & 0x7F:
+            problems.append(
+                f"TPDO COB-ID base 0x{base:03X} is not node-ID aligned "
+                "(a multiple of 0x80 is required)"
+            )
+        elif base in seen:
+            problems.append(f"TPDO COB-ID base 0x{base:03X} is used twice")
+        seen.add(base)
+    return problems
+
+
+def validate_mapping(device: DeviceContract) -> list[str]:
     """Return all CANopen mapping violations; an empty list means the contract fits."""
 
     errors: list[str] = []
@@ -252,38 +288,16 @@ def validate_mapping(
                 "at most 254 fit beside its trigger"
             )
 
-    extras = tuple(extra_cob_ids)
-    valid_extras: list[int] = []
-    for cob_id in extras:
-        if (
-            isinstance(cob_id, bool)
-            or not isinstance(cob_id, int)
-            or not 0 <= cob_id <= 0x7FF
-        ):
-            error(f"extra TPDO COB-ID {cob_id!r} is not an 11-bit CAN identifier")
-            continue
-        if any(
-            cob_id + 1 <= high and cob_id + 0x7F >= low
-            for low, high in RESERVED_COB_ID_RANGES
-        ):
-            error(
-                f"extra TPDO COB-ID base 0x{cob_id:03X} overlaps a reserved "
-                "COB-ID range (RPDO1 commands, SDO or heartbeat traffic)"
-            )
-            continue
-        valid_extras.append(cob_id)
+    extras = _extra_cob_ids(device)
     needed = max(0, tpdo_count - len(DEFAULT_TPDO_COB_IDS))
-    if len(valid_extras) < needed:
+    if len(extras) < needed:
         error(
             f"mapping needs {tpdo_count} TPDOs but only {len(DEFAULT_TPDO_COB_IDS)} "
-            f"default COB-IDs are configured; provide {needed} extra COB-ID(s) "
-            "with extra_cob_ids"
+            f"default COB-IDs are configured; provide {needed} COB-ID base(s) "
+            "in canopen.extra_tpdo_cob_ids"
         )
-    used_cob_ids = DEFAULT_TPDO_COB_IDS[: min(tpdo_count, 4)] + tuple(
-        valid_extras[:needed]
-    )
-    if len(set(used_cob_ids)) != len(used_cob_ids):
-        error("default and extra TPDO COB-IDs must be unique")
+    for problem in validate_cob_id_bases(DEFAULT_TPDO_COB_IDS + extras):
+        error(problem)
     return errors
 
 
@@ -342,16 +356,14 @@ def _fixed_object(
     )
 
 
-def map_device(
-    device: DeviceContract, extra_cob_ids: Sequence[int] = ()
-) -> CanopenMapping:
+def map_device(device: DeviceContract) -> CanopenMapping:
     """Map ``device`` or raise :class:`ContractError` with every fitting violation.
 
-    ``extra_cob_ids`` supplies COB-ID bases for TPDO5 onwards.  The node ID is
-    deliberately left to the object-dictionary generator.
+    The COB-ID bases of TPDO5 onwards come from ``canopen.extra_tpdo_cob_ids``.
+    The node ID is deliberately left to the object-dictionary generator.
     """
 
-    errors = validate_mapping(device, extra_cob_ids)
+    errors = validate_mapping(device)
     if errors:
         raise ContractError("\n".join(errors))
 
@@ -382,7 +394,7 @@ def map_device(
     ]
     events: list[EventMapping] = []
     tpdos: list[TPDO] = []
-    cob_ids = DEFAULT_TPDO_COB_IDS + tuple(extra_cob_ids)
+    cob_ids = DEFAULT_TPDO_COB_IDS + _extra_cob_ids(device)
 
     for entity_index, entity in enumerate(device.entities):
         state_index = STATE_BASE + entity_index
