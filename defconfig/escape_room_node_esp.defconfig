@@ -11,8 +11,10 @@ CONFIG_HQ_STORAGE=y
 CONFIG_HQ_APP_SERVICES=y
 CONFIG_HQ_HAL=y
 CONFIG_HQ_HAL_CAN=y
-CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO=5
-CONFIG_HQ_HAL_CAN_TWAI_RX_GPIO=4
+# Free on every listed target; the ESP builds replace them with the pins of
+# examples/escape_room/esp/*/sdkconfig.defaults.<target> (target_pins.cmake).
+CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO=18
+CONFIG_HQ_HAL_CAN_TWAI_RX_GPIO=21
 CONFIG_HQ_CAN=y
 CONFIG_HQ_CAN_RX_TASK_STACK_SIZE=6144
 CONFIG_HQ_CANOPEN=y

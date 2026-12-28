@@ -22,6 +22,13 @@ if(NOT DEFINED HQ_DEFCONFIG OR HQ_DEFCONFIG STREQUAL "")
   endif()
 endif()
 
+if(ESP_PLATFORM)
+  # Sets IDF_TARGET, which selects the CAN pins of the escape-room profiles.
+  include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+  include(${CMAKE_CURRENT_LIST_DIR}/examples/escape_room/esp/target_pins.cmake)
+  er_apply_root_target_pins(HQ_DEFCONFIG)
+endif()
+
 # Generate and load the project configuration (CONFIG_* variables) before any
 # configuration-dependent logic: platform dispatch, Kconfig validation and the
 # component registration/list all read it.
@@ -48,7 +55,6 @@ if(ESP_PLATFORM)
   # they must be defined before it, exactly as every ESP-IDF example does.
   include(${CMAKE_CURRENT_LIST_DIR}/cmake/modules.cmake)
 
-  include($ENV{IDF_PATH}/tools/cmake/project.cmake)
   project(hq_platform)
 else()
   project(hq_platform C)

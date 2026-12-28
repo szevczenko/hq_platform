@@ -2,11 +2,18 @@
 # project defconfig and does not see sdkconfig.defaults.<target>. Configure
 # from a copy of the defconfig that carries the pins of the target instead.
 
-# Sets <defconfig_var> to that copy, written into the build directory. Without
-# a sdkconfig.defaults.<IDF_TARGET> naming TWAI pins it is left unchanged.
+set(ER_ESP_PROJECTS_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
+# Sets <defconfig_var> to that copy, written into the build directory. The pins
+# come from sdkconfig.defaults.<IDF_TARGET> of the current project, or of the
+# directory given as the second argument; without such a file naming TWAI pins
+# the variable is left unchanged.
 function(er_apply_target_pins defconfig_var)
-  set(target_defaults
-    "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.${IDF_TARGET}")
+  set(project_dir "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(ARGC GREATER 1)
+    set(project_dir "${ARGV1}")
+  endif()
+  set(target_defaults "${project_dir}/sdkconfig.defaults.${IDF_TARGET}")
   if(NOT EXISTS "${target_defaults}")
     return()
   endif()
@@ -28,4 +35,15 @@ function(er_apply_target_pins defconfig_var)
       "${defconfig}" "${target_defaults}")
   endif()
   set(${defconfig_var} "${generated}" PARENT_SCOPE)
+endfunction()
+
+# For the root ESP-IDF project: a root escape-room CAN profile takes the pins of
+# the project it belongs to. Other profiles are left unchanged.
+function(er_apply_root_target_pins defconfig_var)
+  get_filename_component(name "${${defconfig_var}}" NAME)
+  if(name MATCHES "^escape_room_(node|gateway)_esp\\.defconfig$")
+    er_apply_target_pins(${defconfig_var}
+      "${ER_ESP_PROJECTS_DIR}/${CMAKE_MATCH_1}")
+    set(${defconfig_var} "${${defconfig_var}}" PARENT_SCOPE)
+  endif()
 endfunction()

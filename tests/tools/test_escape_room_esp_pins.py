@@ -163,3 +163,82 @@ def test_twai_pins_reach_the_platform_configuration(tmp_path, project, target):
         encoding="utf-8"
     )
     assert "er_apply_target_pins(HQ_DEFCONFIG)" in project_file
+
+
+# Root profile: the escape-room project whose pins the root build takes.
+ROOT_PROFILES = {
+    config: project for project, (_, config) in PROJECTS.items() if config
+}
+
+
+def profile_targets(defconfig):
+    line = next(
+        line
+        for line in defconfig.read_text(encoding="utf-8").splitlines()
+        if line.startswith("# hq-idf-targets:")
+    )
+    return line.split(":", 1)[1].split()
+
+
+@pytest.mark.parametrize("name", ROOT_PROFILES)
+def test_root_profile_pins_are_free_on_every_target(name):
+    defconfig = REPO_ROOT / "defconfig" / name
+    values = assignments(defconfig)
+    pins = [int(values[symbol]) for symbol in TWAI_PINS]
+
+    assert len(set(pins)) == len(pins), pins
+    for target in profile_targets(defconfig):
+        forbidden = set().union(*FORBIDDEN[target].values())
+        for pin in pins:
+            assert 0 <= pin < GPIO_COUNT[target], target
+            assert pin not in forbidden, f"{target}: GPIO{pin}"
+            assert pin not in INPUT_ONLY.get(target, set()), target
+
+
+@pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake not found")
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("name", ROOT_PROFILES)
+def test_root_project_takes_the_target_pins(tmp_path, name, target):
+    script = tmp_path / "apply.cmake"
+    script.write_text(
+        f'set(IDF_TARGET "{target}")\n'
+        f'set(CMAKE_CURRENT_SOURCE_DIR "{REPO_ROOT}")\n'
+        f'set(CMAKE_CURRENT_BINARY_DIR "{tmp_path}")\n'
+        f'include("{ESP_DIR / "target_pins.cmake"}")\n'
+        f'set(HQ_DEFCONFIG "{REPO_ROOT / "defconfig" / name}")\n'
+        "er_apply_root_target_pins(HQ_DEFCONFIG)\n"
+        'file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/selected" "${HQ_DEFCONFIG}")\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["cmake", "-P", str(script)], check=True)
+
+    selected = Path((tmp_path / "selected").read_text(encoding="utf-8"))
+    assert selected == tmp_path / name
+    values = assignments(selected)
+    pins = target_pins(ROOT_PROFILES[name], target)
+    assert {symbol: int(values[symbol]) for symbol in TWAI_PINS} == {
+        symbol: pins[symbol] for symbol in TWAI_PINS
+    }
+
+    root_file = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "er_apply_root_target_pins(HQ_DEFCONFIG)" in root_file
+
+
+def partitions(path):
+    rows = (
+        [field.strip() for field in line.split(",")]
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    )
+    return {row[0]: row for row in rows}
+
+
+def test_root_project_has_ota_slots_on_4mb_flash():
+    defaults = assignments(REPO_ROOT / "sdkconfig.defaults")
+    table = partitions(REPO_ROOT / "partitions.csv")
+
+    assert defaults["PARTITION_TABLE_CUSTOM"] == "y"
+    assert defaults["ESPTOOLPY_FLASHSIZE_4MB"] == "y"
+    assert {"otadata", "ota_0", "ota_1", "storage"} <= set(table)
+    assert table["ota_0"][4] == table["ota_1"][4]
+    assert int(table["storage"][3], 16) + int(table["storage"][4], 16) <= 0x400000

@@ -152,7 +152,8 @@ USB-JTAG and console UART0 pins; check them against the board schematic.
 The gateway uses outputs and inputs 1 and 2 only; esp32c6 is not one of its
 supported targets. The direct Wi-Fi node does not use TWAI. The CAN projects copy the
 TWAI pins of the target file into their defconfig at configure time
-(`esp/target_pins.cmake`), so change them there, not with `menuconfig`. An
+(`esp/target_pins.cmake`), so change them there, not with `menuconfig`. The root
+project does the same for the `escape_room_{node,gateway}_esp` profiles. An
 existing `sdkconfig` keeps its GPIO values; delete it to take new defaults.
 
 Flashing the CAN node, direct Wi-Fi node, and gateway images, CAN wiring, broker
