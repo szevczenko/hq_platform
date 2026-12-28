@@ -671,7 +671,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes, tools gate passes.
 
-## [ ] TASK-677 — TPDO event timer
+## [x] TASK-677 — TPDO event timer
 
 `docs/ESCAPE_ROOM_POC.md` §6.3 asks for TPDOs on change and on an event timer;
 the generator writes `eventTimer = 0`.
