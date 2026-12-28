@@ -65,6 +65,8 @@ typedef struct {
 	uint8_t connack_code;
 	/** Packet ID of the acknowledged packet (SUBACK/UNSUBACK/PUBACK). */
 	uint16_t packet_id;
+	/** SUBACK return code: the granted QoS, or a failure (>= 0x80). */
+	uint8_t suback_code;
 	const char *topic;
 	size_t topic_len;
 	const char *payload;
@@ -217,6 +219,12 @@ void hq_mqtt_backend_test_install_ack_gate(hq_mqtt_backend_ack_gate_t gate);
  */
 void hq_mqtt_backend_test_install_wakeup_gate(
 	hq_mqtt_backend_ack_gate_t gate);
+
+/**
+ * @brief Make the next @p count calls of hq_mqtt_backend_subscribe() fail
+ * without sending anything.
+ */
+void hq_mqtt_backend_test_fail_subscribes(unsigned count);
 
 /**
  * @brief Deliver the events held by the installed gates.

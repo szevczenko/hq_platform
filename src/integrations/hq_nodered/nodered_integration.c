@@ -102,9 +102,10 @@
  * gateway id), `availability` and `state`, its event topic and its command
  * topic. Children start offline when added and are re-announced on every
  * reconnect; the broker last will covers the gateway only, so every child's
- * availability is republished with its meta as well. One persistent wildcard
- * subscription (`hq/v1/<site>/+/cmd/+`) carries the commands of every child;
- * hq_integration_remove_child() publishes `offline` and clears the child's
+ * availability is republished with its meta as well. Every child has a
+ * persistent subscription of its own (`hq/v1/<site>/<child id>/cmd/+`), so a
+ * broker ACL limited to the gateway and its children grants all of them;
+ * hq_integration_remove_child() drops it, publishes `offline` and clears the child's
  * retained meta, availability and state topics with empty retained payloads.
  *
  * The transport is plaintext `mqtt://`: TLS and per-device certificates are
@@ -358,6 +359,9 @@ typedef struct nodered_child {
 	bool removing;
 	uint8_t pending;
 	bool online;
+	/** Was the persistent command subscription of the child registered?
+	 *  Changed under the pump and the state lock. */
+	bool command_subscribed;
 	uint32_t event_seq;
 	/** Refused events of this child, oldest at `pending_event_head`. */
 	nodered_child_event_t pending_events[NODERED_CHILD_PENDING_EVENTS_MAX];
@@ -432,10 +436,6 @@ typedef struct nodered_integration_state {
 	bool command_subscribed;
 	hq_integration_command_fn_t command_handler;
 	void *command_user_data;
-	/** Filter of the child command subscription (`...+` wildcard). */
-	char child_command_filter[NODERED_TOPIC_MAX_LEN];
-	/** Was the persistent child command subscription registered? */
-	bool child_command_subscribed;
 	hq_integration_child_command_fn_t child_handler;
 	void *child_user_data;
 	nodered_child_t children[HQ_INTEGRATION_CHILDREN_MAX];
@@ -1165,14 +1165,6 @@ static bool build_topics(void)
 			   s_integration.integration_id);
 	if (written < 0 ||
 	    (size_t)written >= sizeof(s_integration.command_filter)) {
-		return false;
-	}
-
-	written = snprintf(s_integration.child_command_filter,
-			   sizeof(s_integration.child_command_filter),
-			   "hq/v1/%s/+/cmd/+", s_integration.site_id);
-	if (written < 0 ||
-	    (size_t)written >= sizeof(s_integration.child_command_filter)) {
 		return false;
 	}
 
@@ -2680,11 +2672,9 @@ static bool match_command_topic(const char *topic, const char **name)
 }
 
 /**
- * Match @p topic against the child command wildcard
- * (`hq/v1/<site>/+/cmd/+`) and return the child id and the command name.
- *
- * The wildcard covers every child of the site (and the gateway device id,
- * which is not in the child table).
+ * Match @p topic against a child command subscription
+ * (`hq/v1/<site>/<child id>/cmd/+`) and return the child id and the command
+ * name.
  */
 static bool match_child_command_topic(const char *topic, char *child_id,
 				      size_t child_id_size,
@@ -3428,14 +3418,6 @@ static void nodered_integration_on_child_message(const char *topic,
 	pump_lock();
 	child = find_child(child_id);
 	if (child == NULL) {
-		/* The wildcard also carries the commands of the gateway. Without
-		 * a subscription of its own nothing else answers them. */
-		if (strcmp(child_id, s_integration.integration_id) == 0 &&
-		    !s_integration.command_subscribed) {
-			handle_command_message(s_integration.integration_id,
-					       name, false, message,
-					       message_len);
-		}
 		pump_unlock();
 		return;
 	}
@@ -3628,33 +3610,69 @@ static void drop_command_subscription(void)
 	s_integration.command_subscribed = false;
 }
 
-static bool ensure_child_command_subscription(void)
+/** The flag is read by hq_integration_status() under the state lock. */
+static void set_child_subscribed(nodered_child_t *child, bool subscribed)
 {
-	if (s_integration.child_command_subscribed) {
+	state_lock();
+	child->command_subscribed = subscribed;
+	state_unlock();
+}
+
+/** Subscribe the commands of one child. The caller holds the pump lock. */
+static bool ensure_child_command_subscription(nodered_child_t *child)
+{
+	char filter[NODERED_TOPIC_MAX_LEN];
+
+	if (child->command_subscribed) {
 		return true;
 	}
-	if (s_integration.child_command_filter[0] == '\0') {
+	if (!build_child_topic(child->id, "cmd/+", filter, sizeof(filter))) {
 		return false;
 	}
-	if (!mqtt_app_subscribe_persistent(s_integration.child_command_filter,
-					   NODERED_COMMAND_QOS,
+	if (!mqtt_app_subscribe_persistent(filter, NODERED_COMMAND_QOS,
 					   nodered_integration_on_child_message)) {
 		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
-		osal_log_warning("[nodered] child command subscription failed");
+		osal_log_warning("[nodered] command subscription of %s failed",
+				 child->id);
 		return false;
 	}
-	s_integration.child_command_subscribed = true;
+	set_child_subscribed(child, true);
 	return true;
 }
 
-static void drop_child_command_subscription(void)
+static void drop_child_command_subscription(nodered_child_t *child)
 {
-	if (!s_integration.child_command_subscribed) {
+	char filter[NODERED_TOPIC_MAX_LEN];
+
+	if (!child->command_subscribed ||
+	    !build_child_topic(child->id, "cmd/+", filter, sizeof(filter))) {
 		return;
 	}
-	(void)mqtt_app_unsubscribe_persistent(
-		s_integration.child_command_filter);
-	s_integration.child_command_subscribed = false;
+	(void)mqtt_app_unsubscribe_persistent(filter);
+	set_child_subscribed(child, false);
+}
+
+/** Subscribe the commands of every child. The caller holds the pump lock. */
+static bool ensure_children_command_subscriptions(void)
+{
+	bool complete = true;
+
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		nodered_child_t *child = &s_integration.children[index];
+
+		if (child->used && !child->removing &&
+		    !ensure_child_command_subscription(child)) {
+			complete = false;
+		}
+	}
+	return complete;
+}
+
+static void drop_children_command_subscriptions(void)
+{
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		drop_child_command_subscription(&s_integration.children[index]);
+	}
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3704,13 +3722,13 @@ static void nodered_integration_on_connect(void)
 	 * connect; this retries a registration that failed while the handler was
 	 * already registered. The handler pointers and the child subscription
 	 * belong to the pump-critical state. */
-	if (s_integration.command_handler != NULL &&
+	if ((s_integration.command_handler != NULL ||
+	     s_integration.child_handler != NULL) &&
 	    !s_integration.command_subscribed) {
 		(void)ensure_command_subscription();
 	}
-	if (s_integration.child_handler != NULL &&
-	    !s_integration.child_command_subscribed) {
-		(void)ensure_child_command_subscription();
+	if (s_integration.child_handler != NULL) {
+		(void)ensure_children_command_subscriptions();
 	}
 	pump_unlock();
 
@@ -4024,7 +4042,7 @@ void hq_integration_deinit(void)
 		 * filter or the room heartbeat topic. */
 		pump_lock();
 		drop_command_subscription();
-		drop_child_command_subscription();
+		drop_children_command_subscriptions();
 		pump_unlock();
 		drop_heartbeat_subscription();
 		/* The will is consumer-owned state that survives mqtt_app_deinit(),
@@ -4121,7 +4139,11 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 		s_integration.command_handler = NULL;
 		s_integration.command_user_data = NULL;
 		state_unlock();
-		drop_command_subscription();
+		/* The child handler keeps it: a command of the gateway is then
+		 * still answered (`unknown_command`). */
+		if (s_integration.child_handler == NULL) {
+			drop_command_subscription();
+		}
 		pump_unlock();
 		set_last_error(0);
 		return HQ_INTEGRATION_OK;
@@ -4345,10 +4367,6 @@ hq_integration_add_child(const hq_integration_child_t *child)
 		pump_unlock();
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
-	if (s_integration.child_handler != NULL &&
-	    !s_integration.child_command_subscribed) {
-		(void)ensure_child_command_subscription();
-	}
 	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
 		if (!s_integration.children[index].used) {
 			slot = &s_integration.children[index];
@@ -4377,6 +4395,11 @@ hq_integration_add_child(const hq_integration_child_t *child)
 	slot->online = false;
 
 	set_last_error(0);
+	/* Subscribed before the announcement, so a consumer that has seen the
+	 * child can already command it.  A failure is retried on connect. */
+	if (s_integration.child_handler != NULL) {
+		(void)ensure_child_command_subscription(slot);
+	}
 	/* The announcement may not fit the bounded transport queue; it stays
 	 * pending and is retried by the periodic retry timer (and the next API
 	 * call or reconnect). */
@@ -4415,6 +4438,7 @@ hq_integration_result_t hq_integration_remove_child(const char *device_id)
 	 * cleanup and nothing else. */
 	child->removing = true;
 	child->online = false;
+	drop_child_command_subscription(child);
 	discard_child_pending_events(child);
 	child->pending = NODERED_CHILD_PENDING_REMOVE_OFFLINE |
 			 NODERED_CHILD_PENDING_CLEAR_META |
@@ -4628,7 +4652,10 @@ hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
 		s_integration.child_handler = NULL;
 		s_integration.child_user_data = NULL;
 		state_unlock();
-		drop_child_command_subscription();
+		drop_children_command_subscriptions();
+		if (s_integration.command_handler == NULL) {
+			drop_command_subscription();
+		}
 		pump_unlock();
 		set_last_error(0);
 		return HQ_INTEGRATION_OK;
@@ -4638,7 +4665,11 @@ hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
 	s_integration.child_handler = handler;
 	s_integration.child_user_data = user_data;
 	state_unlock();
-	if (!ensure_child_command_subscription()) {
+	/* The device's own filter comes along: without a command handler its
+	 * commands are still answered. */
+	bool subscribed = ensure_command_subscription();
+
+	if (!ensure_children_command_subscriptions() || !subscribed) {
 		pump_unlock();
 		return HQ_INTEGRATION_ERR_TRANSPORT;
 	}
@@ -4646,6 +4677,46 @@ hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
 
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
+}
+
+static uint32_t refused(const char *filter)
+{
+	return mqtt_app_subscription_state(filter) ==
+			       MQTT_SUBSCRIPTION_REFUSED ?
+		       1u :
+		       0u;
+}
+
+/**
+ * Subscriptions of this integration the broker refuses. Takes no pump lock, so
+ * the status stays readable from any callback.
+ */
+static uint32_t count_refused_subscriptions(void)
+{
+	char filter[NODERED_TOPIC_MAX_LEN];
+	uint32_t count = 0u;
+
+	if (s_integration.command_subscribed) {
+		count += refused(s_integration.command_filter);
+	}
+	if (s_integration.heartbeat_subscribed) {
+		count += refused(s_integration.heartbeat_topic);
+	}
+	for (size_t index = 0; index < HQ_INTEGRATION_CHILDREN_MAX; index++) {
+		const nodered_child_t *child = &s_integration.children[index];
+		bool subscribed;
+
+		/* The id does not change while the flag is set. */
+		state_lock();
+		subscribed = child->command_subscribed &&
+			     build_child_topic(child->id, "cmd/+", filter,
+					       sizeof(filter));
+		state_unlock();
+		if (subscribed) {
+			count += refused(filter);
+		}
+	}
+	return count;
 }
 
 hq_integration_result_t
@@ -4661,6 +4732,7 @@ hq_integration_status(hq_integration_status_t *out_status)
 	out_status->last_error = 0;
 	out_status->published_states = 0u;
 	out_status->received_commands = 0u;
+	out_status->refused_subscriptions = 0u;
 
 	if (!s_integration.initialized) {
 		return HQ_INTEGRATION_OK;
@@ -4680,6 +4752,7 @@ hq_integration_status(hq_integration_status_t *out_status)
 	out_status->published_states = s_integration.published_states;
 	out_status->received_commands = s_integration.received_commands;
 	state_unlock();
+	out_status->refused_subscriptions = count_refused_subscriptions();
 
 	return HQ_INTEGRATION_OK;
 }

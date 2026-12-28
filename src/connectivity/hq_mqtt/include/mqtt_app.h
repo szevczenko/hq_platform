@@ -83,6 +83,22 @@ typedef struct {
 typedef bool (*mqtt_config_validation_callback_t)(
 	const mqtt_config_snapshot_t *candidate);
 
+/** What the broker said about a registered subscription. */
+typedef enum {
+	/** No subscription is registered for the topic. */
+	MQTT_SUBSCRIPTION_NONE = 0,
+	/** Registered; no SUBACK was received on the current connection. */
+	MQTT_SUBSCRIPTION_PENDING,
+	/** The broker granted the subscription. */
+	MQTT_SUBSCRIPTION_ACTIVE,
+	/**
+	 * The broker refused the subscription (SUBACK failure code, for example
+	 * an ACL). It is sent again on the next reconnect and stays refused
+	 * until the broker grants it.
+	 */
+	MQTT_SUBSCRIPTION_REFUSED
+} mqtt_subscription_state_t;
+
 typedef struct {
 	uint16_t keepalive_sec;
 	uint32_t reconnect_initial_delay_ms;
@@ -175,6 +191,14 @@ bool mqtt_app_subscribe_persistent(const char *topic, int qos,
  * false when the topic is not registered as a persistent subscription.
  */
 bool mqtt_app_unsubscribe_persistent(const char *topic);
+
+/**
+ * @brief State of the subscription registered for exactly @p topic (the filter
+ * as it was passed to the subscribe call).
+ *
+ * Non-blocking and callable from any thread.
+ */
+mqtt_subscription_state_t mqtt_app_subscription_state(const char *topic);
 
 /**
  * @brief Register the product/client MQTT lifecycle callbacks.

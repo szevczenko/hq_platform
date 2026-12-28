@@ -130,6 +130,10 @@ void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t statu
  * started. */
 void mqtt_app_mock_set_will_failure(bool fail);
 
+/* Make the broker refuse the subscription of exactly @p topic (NULL: refuse
+ * nothing), as mqtt_app_subscription_state() then reports. */
+void mqtt_app_mock_set_refused_topic(const char *topic);
+
 /* Bound how many publications the mock accepts from now on: a negative budget
  * is unlimited, 0 refuses every publication and a positive value accepts that
  * many and then refuses the rest. It models the bounded command queue of the

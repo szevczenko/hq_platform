@@ -54,6 +54,11 @@
 #                                   (broker last will on an unclean kill,
 #                                   `offline` published by
 #                                   hq_integration_deinit() on a clean shutdown)
+#   * hq_nodered_broker_tests --acl plaintext Mosquitto on 127.0.0.1:1892 with
+#                                   the ACL tests/hq_nodered/nodered_acl.json
+#                                   (gateway and child prefixes only): child
+#                                   commands arrive, a child outside the ACL
+#                                   is reported as a refused subscription
 #   * escape_room_broker_test        plaintext Mosquitto on 127.0.0.1:1891 and
 #                                   a preconfigured SocketCAN interface; runs the
 #                                   Node-RED gateway and two POSIX CAN nodes and
@@ -646,6 +651,54 @@ EOF
             fi
         fi
         docker rm -f "$NR_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# The same binary against a broker that grants the prefixes of the gateway and
+# its children only.  Mosquitto's acl_file never refuses a SUBSCRIBE, so the ACL
+# is a dynamic-security one, which answers with the SUBACK failure code.
+note "hq_nodered_broker_tests --acl — prefix ACL on 127.0.0.1:1892"
+NR_ACL_BROKER="hq_nodered_acl_broker"
+if [ ! -x "$NR_BROKER_BIN" ]; then
+    skip "executable missing: $NR_BROKER_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; ACL broker on 1892 not started"
+else
+    NRA_WORKDIR="$BUILD_DIR/nodered_acl_broker"
+    mkdir -p "$NRA_WORKDIR"
+    cp "$PROJECT_DIR/tests/hq_nodered/nodered_acl.json" "$NRA_WORKDIR/acl.json"
+    chmod 644 "$NRA_WORKDIR/acl.json"
+    cat > "$NRA_WORKDIR/mosquitto.conf" <<EOF
+listener 1892 0.0.0.0
+allow_anonymous true
+plugin /usr/lib/mosquitto_dynamic_security.so
+plugin_opt_config_file /mosquitto/config/acl.json
+EOF
+    docker rm -f "$NR_ACL_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$NR_ACL_BROKER" \
+        -p 1892:1892 \
+        -v "$NRA_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        -v "$NRA_WORKDIR/acl.json:/mosquitto/config/acl.json:ro" \
+        "$BROKER_IMAGE" > "$NRA_WORKDIR/run.log" 2>&1; then
+        skip "ACL broker container failed to start, port 1892 taken? see $NRA_WORKDIR/run.log"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$NR_ACL_BROKER"; then
+            skip "ACL broker did not stay up; hq_nodered_broker_tests --acl not run"
+        else
+            nralog="$BUILD_DIR/nodered.acl.broker.log"
+            (cd "$PROJECT_DIR" && \
+                HQ_NODERED_BROKER_URL="mqtt://127.0.0.1:1892" \
+                timeout 120 "$NR_BROKER_BIN" --acl) > "$nralog" 2>&1
+            nra_rc=$?
+            if [ "$nra_rc" -eq 77 ]; then
+                skip "hq_nodered_broker_tests --acl found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_nodered_broker_tests --acl" \
+                    "$NR_BROKER_BIN" "$nra_rc" "$nralog" 1
+            fi
+        fi
+        docker rm -f "$NR_ACL_BROKER" >/dev/null 2>&1
     fi
 fi
 

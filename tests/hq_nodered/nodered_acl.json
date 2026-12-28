@@ -1,0 +1,63 @@
+{
+  "defaultACLAccess": {
+    "publishClientSend": false,
+    "publishClientReceive": true,
+    "subscribe": false,
+    "unsubscribe": true
+  },
+  "clients": [],
+  "groups": [
+    {
+      "groupname": "devices",
+      "roles": [
+        {
+          "rolename": "prefixes"
+        }
+      ],
+      "clients": []
+    }
+  ],
+  "roles": [
+    {
+      "rolename": "prefixes",
+      "acls": [
+        {
+          "acltype": "publishClientSend",
+          "topic": "hq/v1/default/gw_acl/#",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "hq/v1/default/gw_acl/#",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "hq/v1/default/node_a/#",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "hq/v1/default/node_a/#",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "hq/v1/default/node_b/#",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "hq/v1/default/node_b/#",
+          "allow": true
+        },
+        {
+          "acltype": "subscribeLiteral",
+          "topic": "hq/v1/default/#",
+          "allow": true
+        }
+      ]
+    }
+  ],
+  "anonymousGroup": "devices"
+}

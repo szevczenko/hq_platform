@@ -814,6 +814,29 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building MQTT safety gate test application (mqtt_safety_tests)")
 
+  # ---- MQTT SUBACK result tests (in-process broker) ----
+  add_executable(mqtt_suback_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_suback_test.c
+  )
+
+  target_include_directories(mqtt_suback_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_link_libraries(mqtt_suback_tests
+    hq_mqtt
+    hq_mongoose
+    unity
+    pthread
+  )
+
+  add_test(NAME mqtt_suback_tests COMMAND mqtt_suback_tests)
+  set_tests_properties(mqtt_suback_tests PROPERTIES LABELS "unit;mqtt")
+
   add_executable(mqtt_functional_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_functional_test.c
   )

@@ -37,7 +37,7 @@ periodic health document, child devices, and the readiness reported by
 | `hq_integration_add_child()` / `remove_child()` | announces a child under `hq/v1/<site>/<child id>/...` and, when removed, publishes `offline` and clears its retained topics with empty retained payloads |
 | `hq_integration_set_child_online()` | retained `online` / `offline` on the availability topic of the child |
 | `hq_integration_publish_child_state()` / `publish_child_event()` | retained `state_payload` envelope and event document of the child |
-| `hq_integration_on_child_command()` | one persistent wildcard subscription `hq/v1/<site>/+/cmd/+`; validates and answers the command on the result topic of the addressed child |
+| `hq_integration_on_child_command()` | one persistent subscription `hq/v1/<site>/<child>/cmd/+` per child; validates and answers the command on the result topic of the addressed child |
 
 ### The session
 
@@ -148,7 +148,8 @@ returned, not only an object. A command whose handler answers `UNHANDLED`, a
 command that reaches the bridge with no handler registered for it and a command
 name longer than the handler can be given are answered with `ok: false` and
 `code: "unknown_command"`. Without any command subscription (neither handler
-registered) the bridge receives nothing and so answers nothing. The default
+registered) the bridge receives nothing and so answers nothing; the child
+handler alone also keeps the gateway's own command subscription. The default
 codes are `ok` for an accepted command, `rejected` for a rejected one and
 `malformed` for an invalid envelope; a string `code` in the handler's response
 takes precedence, as does a string `error`. A non-empty handler response that
@@ -248,8 +249,15 @@ callback runs on its poll thread: announcements that did not fit stay pending
 and a periodic OSAL timer of the integration retries them (as does the next
 API call), so no child document waits for another reconnect to arrive.
 
-One persistent wildcard subscription (`hq/v1/<site_id>/+/cmd/+`) carries the
-commands of every child: the device id of the topic selects the child, the
+Every child has one persistent subscription
+(`hq/v1/<site_id>/<child id>/cmd/+`), registered with the child (while the
+child command handler is set) and dropped with it, so a broker ACL limited to
+the prefixes of the gateway and its children (`docs/ESCAPE_ROOM_POC.md` §5.5)
+grants them all. A subscription the broker refuses is logged, retried on every
+reconnect and counted in `refused_subscriptions` of `hq_integration_status()`.
+The client therefore needs `CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS` of at least
+`HQ_INTEGRATION_CHILDREN_MAX` + 2 (the gateway's commands and the heartbeat).
+The device id of the topic selects the child, the
 `command_payload` envelope is validated exactly like a gateway command, and the
 result is published on `hq/v1/<site_id>/<child id>/cmd/<name>/res`. The
 idempotency window is keyed by device and `command_id`, so a child is its own
