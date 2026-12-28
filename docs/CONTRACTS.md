@@ -280,7 +280,7 @@ parameters share one definition:
 | `unit` | no | Unit of a numeric value (`ms`, `percent`, ...) |
 | `values` | enum only | Allowed values, in declaration order; required for `enum`, forbidden otherwise |
 | `default` | no | Default value; its type must match `type` and it must lie inside `min`/`max` |
-| `min`, `max` | no | Inclusive range of a numeric value; forbidden for `bool`, `string` and `enum` |
+| `min`, `max` | no | Inclusive range of a numeric value, within the C type of `type` (`uint32_t`, `int32_t`, finite float); forbidden for `bool`, `string` and `enum` |
 | `required` | command parameters only | The parameter must be present in the command payload |
 
 ### 3.5 Profiles and the catalogue
@@ -360,6 +360,9 @@ loading and hot reload are planned separately (TASK-653).
      that type and the commands of the device;
    * a `default` matches the declared type and lies inside `min`/`max`;
    * `min` is not greater than `max`;
+   * `default`, `min` and `max` of a `uint` are integers in 0..4294967295, of
+     an `int` integers in the int32 range; `min` and `max` of a `float` are
+     finite;
    * `values` holds no duplicates;
    * `required` is only used on command parameters.
 

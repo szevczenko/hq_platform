@@ -1540,6 +1540,62 @@ def test_invalid_entity_type_documents_are_rejected(tmp_path, mutate, expected):
     assert expected in invalid_entity_type(document, tmp_path)
 
 
+_RANGE_CASES = [
+    pytest.param("uint", {"default": 4294967296}, "default 4294967296 is outside", id="uint-default-overflow"),
+    pytest.param("uint", {"min": -5}, "min -5 is outside", id="uint-negative-min"),
+    pytest.param("uint", {"max": 1.5}, "max 1.5 is not an integer", id="uint-fractional-max"),
+    pytest.param("uint", {"max": 4294967296}, "max 4294967296 is outside", id="uint-max-overflow"),
+    pytest.param("int", {"default": 2147483648}, "default 2147483648 is outside", id="int-default-overflow"),
+    pytest.param("int", {"min": -2147483649}, "min -2147483649 is outside", id="int-min-overflow"),
+    pytest.param("int", {"max": 2147483648}, "max 2147483648 is outside", id="int-max-overflow"),
+    pytest.param("int", {"min": 0.5}, "min 0.5 is not an integer", id="int-fractional-min"),
+    pytest.param("float", {"min": float("-inf")}, "min -inf is not a finite number", id="float-infinite-min"),
+    pytest.param("float", {"max": float("nan")}, "max nan is not a finite number", id="float-nan-max"),
+]
+
+
+def _set_value(item: dict, value_type: str, values: dict) -> None:
+    """Retype ``item`` and give it only the range keys of ``values``."""
+
+    for key in ("default", "min", "max"):
+        item.pop(key, None)
+    item.update({"type": value_type, **values})
+
+
+@pytest.mark.parametrize("value_type, values, expected", _RANGE_CASES)
+def test_device_value_outside_the_c_type_is_rejected(tmp_path, value_type, values, expected):
+    """The generated C types hold every default and range limit of a parameter."""
+
+    document = base_device()
+    _set_value(document["parameters"][0], value_type, values)
+    message = invalid(document, tmp_path)
+
+    assert f"parameter 'timeout_ms': {expected}" in message
+
+
+@pytest.mark.parametrize("value_type, values, expected", _RANGE_CASES)
+def test_entity_type_value_outside_the_c_type_is_rejected(tmp_path, value_type, values, expected):
+    """Entity types follow the same value ranges as device contracts."""
+
+    document = base_entity_type()
+    _set_value(document["parameters"][0], value_type, values)
+
+    assert f"parameter 'timeout_ms': {expected}" in invalid_entity_type(document, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "value_type, low, high",
+    [("uint", 0, 4294967295), ("int", -2147483648, 2147483647)],
+)
+def test_limits_of_the_c_types_are_accepted(tmp_path, value_type, low, high):
+    """The bounds themselves are valid values."""
+
+    document = base_entity_type()
+    _set_value(document["parameters"][0], value_type, {"default": high, "min": low, "max": high})
+
+    entity_type.load_entity_type(write_entity_type(tmp_path, document))
+
+
 def _duplicate_enum_value_in_entity_type(document: dict) -> None:
     """Turn the first parameter into an enum with a repeated value."""
 

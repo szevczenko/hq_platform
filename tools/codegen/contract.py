@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -44,6 +45,8 @@ DEVICE_SCHEMA_VERSION = 2
 COMMAND_NAME_MAX_LEN = 48
 #: Device-level command every device has; a contract may not declare it.
 CONFIGURE_COMMAND_ID = "configure"
+#: Value range of the C type generated for each integer field type.
+INTEGER_RANGES = {"uint": (0, 2**32 - 1), "int": (-(2**31), 2**31 - 1)}
 
 
 class ContractError(Exception):
@@ -583,6 +586,38 @@ def _field_errors(raw: Mapping[str, Any], where: str, allow_required: bool) -> l
         errors.append(f"{where}: 'min' ({raw['min']}) is greater than 'max' ({raw['max']})")
     field = _build_field(raw)
     errors.extend(_default_errors(field, where))
+    errors.extend(_range_errors(field, where))
+    return errors
+
+
+def _range_errors(field: ValueField, where: str) -> list[str]:
+    """Check that the default and the limits fit the generated C type."""
+
+    limits = [("min", field.minimum), ("max", field.maximum)]
+    if field.type == "float":
+        return [
+            f"{where}: {key} {value!r} is not a finite number"
+            for key, value in limits
+            if isinstance(value, float) and not math.isfinite(value)
+        ]
+    if field.type not in INTEGER_RANGES:
+        return []
+
+    # A default of the wrong Python type is reported by _default_errors().
+    if type(field.default) is int:
+        limits.append(("default", field.default))
+
+    low, high = INTEGER_RANGES[field.type]
+    errors: list[str] = []
+    for key, value in limits:
+        if value is None:
+            continue
+        if isinstance(value, float) and not value.is_integer():
+            errors.append(f"{where}: {key} {value!r} is not an integer")
+        elif not low <= value <= high:
+            errors.append(
+                f"{where}: {key} {value!r} is outside the {field.type} range {low}..{high}"
+            )
     return errors
 
 
