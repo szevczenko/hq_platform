@@ -14,6 +14,8 @@
 #define ER_GATEWAY_DEFAULT_NODE_TIMEOUT_MS 3000u
 #define ER_GATEWAY_DEFAULT_SDO_TIMEOUT_MS 100u
 #define ER_GATEWAY_SDO_MAX_RETRIES 2u
+#define ER_GATEWAY_IDENT_BACKOFF_MIN_MS 1000u
+#define ER_GATEWAY_IDENT_BACKOFF_MAX_MS 30000u
 #define ER_GATEWAY_TX_TIMEOUT_MS 20u
 
 static uint32_t osal_now_ms(void *context)
@@ -48,11 +50,13 @@ static void on_node_heartbeat(hq_can_t *can, const hal_can_frame_t *frame,
 	if (er_proto_decode_node_heartbeat(frame, &node_id, &state)) {
 		er_gateway_bus_node_t *bus = &gw->bus[node_id];
 
-		atomic_store(&bus->last_heartbeat_ms, gw_now(gw));
-		atomic_store(&bus->heartbeat_seen, true);
+		/* The request is set first: a step that sees the node online
+		 * also sees its boot-up. */
 		if (state == ER_NMT_BOOTUP) {
 			atomic_store(&bus->ident_requested, true);
 		}
+		atomic_store(&bus->last_heartbeat_ms, gw_now(gw));
+		atomic_store(&bus->heartbeat_seen, true);
 		atomic_store(&bus->nmt_event, 0x100u | state);
 	}
 }
@@ -279,6 +283,7 @@ static void release_node(er_gateway_t *gw, er_gateway_node_t *node)
 	node->node_id = 0u;
 	node->device_id[0] = '\0';
 	node->ident_state = ER_GATEWAY_IDENT_IDLE;
+	node->ident_backoff_ms = 0u;
 }
 
 void er_gateway_node_refused(er_gateway_t *gw, er_gateway_node_t *node)
@@ -318,6 +323,15 @@ static void identification_fail(er_gateway_t *gw, er_gateway_node_t *node)
 {
 	CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	node->ident_state = ER_GATEWAY_IDENT_FAILED;
+	node->ident_failed_ms = gw_now(gw);
+	if (node->ident_backoff_ms == 0u) {
+		node->ident_backoff_ms = ER_GATEWAY_IDENT_BACKOFF_MIN_MS;
+	} else if (node->ident_backoff_ms <
+		   ER_GATEWAY_IDENT_BACKOFF_MAX_MS / 2u) {
+		node->ident_backoff_ms *= 2u;
+	} else {
+		node->ident_backoff_ms = ER_GATEWAY_IDENT_BACKOFF_MAX_MS;
+	}
 	/* It holds a slot, so it is not rejected for the lack of one. */
 	gw->rejected_nodes &= ~node_bit(node->node_id);
 }
@@ -418,24 +432,55 @@ static void admit_rejected_nodes(er_gateway_t *gw, uint32_t now)
 	}
 }
 
+/*
+ * A boot-up starts the identification of a node, and so does any heartbeat of
+ * a node that has no slot yet. A rejected node is left to
+ * admit_rejected_nodes().
+ */
+static void start_identification(er_gateway_t *gw, uint32_t now)
+{
+	uint8_t id;
+
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		/* Read before the request: see on_node_heartbeat(). */
+		bool online = node_online(gw, id, now);
+		bool bootup =
+			atomic_exchange(&gw->bus[id].ident_requested, false);
+		er_gateway_node_t *node;
+
+		if (!bootup &&
+		    (!online || er_gateway_find_node(gw, id) != NULL ||
+		     (gw->rejected_nodes & node_bit(id)) != 0u)) {
+			continue;
+		}
+		node = take_node(gw, id);
+		if (node == NULL) {
+			reject_node(gw, id);
+			continue;
+		}
+		gw->refused_nodes &= ~node_bit(id);
+		node->ident_backoff_ms = 0u;
+		identification_reset(gw, node);
+	}
+}
+
+/* A failed identification of a node that is still heard is tried again. */
+static bool identification_retry_due(const er_gateway_t *gw,
+				     const er_gateway_node_t *node,
+				     uint32_t now)
+{
+	return node->ident_state == ER_GATEWAY_IDENT_FAILED &&
+	       elapsed_ms(now, node->ident_failed_ms) >=
+		       node->ident_backoff_ms &&
+	       node_online(gw, node->node_id, now);
+}
+
 static void identification_step(er_gateway_t *gw, uint32_t now,
 				uint32_t elapsed_us)
 {
 	unsigned slot;
-	unsigned id;
 
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
-		if (atomic_exchange(&gw->bus[id].ident_requested, false)) {
-			er_gateway_node_t *node = take_node(gw, (uint8_t)id);
-
-			if (node != NULL) {
-				gw->refused_nodes &= ~node_bit((uint8_t)id);
-				identification_reset(gw, node);
-			} else {
-				reject_node(gw, (uint8_t)id);
-			}
-		}
-	}
+	start_identification(gw, now);
 	admit_rejected_nodes(gw, now);
 	for (slot = 0u; slot < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; slot++) {
 		er_gateway_node_t *node = &gw->nodes[slot];
@@ -446,6 +491,9 @@ static void identification_step(er_gateway_t *gw, uint32_t now,
 		uint32_t value;
 		bool started = false;
 
+		if (identification_retry_due(gw, node, now)) {
+			identification_reset(gw, node);
+		}
 		if (node->ident_state == ER_GATEWAY_IDENT_READY) {
 			er_gateway_child_identified(gw, node);
 		}
@@ -488,6 +536,7 @@ static void identification_step(er_gateway_t *gw, uint32_t now,
 				continue;
 			}
 			node->ident_state = ER_GATEWAY_IDENT_READY;
+			node->ident_backoff_ms = 0u;
 			continue;
 		}
 

@@ -135,6 +135,7 @@ static uint32_t s_identity[5];
 static uint32_t s_identity2[5];
 static atomic_uint s_now_ms;
 static atomic_uint s_nmt_starts;
+static atomic_bool s_block_identity_sdo;
 static atomic_bool s_early_tpdos;
 static atomic_bool s_block_event_sdo;
 static atomic_bool s_block_initial_sdo;
@@ -261,6 +262,10 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		uint8_t subindex = frame->data[3];
 		uint32_t value = identity[subindex];
 		hal_can_frame_t response = { 0 };
+
+		if (atomic_load(&s_block_identity_sdo)) {
+			return;
+		}
 
 		response.id = 0x580u + node_id;
 		response.len = 8u;
@@ -419,6 +424,7 @@ void setUp(void)
 			       sizeof(s_entity_storage) / sizeof(s_entity_storage[0])));
 	atomic_init(&s_now_ms, 1000u);
 	atomic_init(&s_nmt_starts, 0u);
+	atomic_init(&s_block_identity_sdo, false);
 	atomic_init(&s_early_tpdos, false);
 	atomic_init(&s_block_event_sdo, false);
 	atomic_init(&s_block_initial_sdo, false);
@@ -1351,6 +1357,94 @@ static void test_oversize_child_state_is_counted_once_per_node(void)
 	assert_gateway_state("{\"rejected_nodes\":[],\"oversize_state_nodes\":1}");
 }
 
+static bool both_children_ready(void)
+{
+	return child_ready() && child2_ready();
+}
+
+static bool identification_failed(void)
+{
+	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE_ID);
+
+	return node != NULL && node->ident_state == ER_GATEWAY_IDENT_FAILED;
+}
+
+static void test_gateway_identifies_nodes_that_already_run(void)
+{
+	send_node_heartbeat(NODE_ID, ER_NMT_OPERATIONAL);
+	send_node_heartbeat(NODE2_ID, ER_NMT_OPERATIONAL);
+
+	TEST_ASSERT_TRUE(wait_for(both_children_ready, 1000u));
+	TEST_ASSERT_NOT_NULL(integration_stub_find_child(CHILD_ID));
+	TEST_ASSERT_NOT_NULL(integration_stub_find_child(CHILD2_ID));
+	TEST_ASSERT_EQUAL_UINT(0u, atomic_load(&s_nmt_starts));
+}
+
+static void test_identification_timeout_is_retried_and_succeeds(void)
+{
+	atomic_store(&s_block_identity_sdo, true);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(identification_failed, 500u));
+	atomic_store(&s_block_identity_sdo, false);
+
+	/* A heartbeat does not cut the back-off short. */
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	pump(500u);
+	TEST_ASSERT_TRUE(identification_failed());
+	TEST_ASSERT_FALSE(child_present());
+
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_present, 800u));
+}
+
+/* Advance the clock until the identification of NODE_ID fails or restarts,
+ * with a heartbeat every 500 ms; the time it took. */
+static uint32_t time_until_failed(bool failed)
+{
+	uint32_t start = atomic_load(&s_now_ms);
+	unsigned int step;
+
+	for (step = 0u; step < 400u; step++) {
+		if (identification_failed() == failed) {
+			break;
+		}
+		if (step % 5u == 0u) {
+			send_heartbeat(ER_NMT_OPERATIONAL);
+			(void)osal_task_delay_ms(5u);
+		}
+		atomic_fetch_add(&s_now_ms, 100u);
+		er_gateway_step(&s_gateway);
+		(void)osal_task_delay_ms(1u);
+	}
+	TEST_ASSERT_TRUE(identification_failed() == failed);
+	return atomic_load(&s_now_ms) - start;
+}
+
+static void test_silent_sdo_server_is_retried_at_the_capped_rate(void)
+{
+	static const uint32_t backoff_ms[] = { 1000u, 2000u, 4000u, 8000u,
+					       16000u, 30000u, 30000u };
+	size_t index;
+
+	s_gateway.config.node_timeout_ms = 100000u;
+	atomic_store(&s_block_identity_sdo, true);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(identification_failed, 500u));
+	for (index = 0u; index < ARRAY_SIZE(backoff_ms); index++) {
+		TEST_ASSERT_UINT32_WITHIN(100u, backoff_ms[index],
+					  time_until_failed(false));
+		(void)time_until_failed(true);
+	}
+
+	/* A reboot is identified at once and starts the back-off over. */
+	send_heartbeat(ER_NMT_BOOTUP);
+	(void)osal_task_delay_ms(20u);
+	pump(5u);
+	TEST_ASSERT_FALSE(identification_failed());
+	TEST_ASSERT_TRUE(wait_for(identification_failed, 500u));
+	TEST_ASSERT_UINT32_WITHIN(100u, 1000u, time_until_failed(false));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1376,5 +1470,8 @@ int main(void)
 	RUN_TEST(test_ninth_node_is_rejected_until_a_slot_frees_up);
 	RUN_TEST(test_refused_child_frees_its_slot_and_is_retried_later);
 	RUN_TEST(test_oversize_child_state_is_counted_once_per_node);
+	RUN_TEST(test_gateway_identifies_nodes_that_already_run);
+	RUN_TEST(test_identification_timeout_is_retried_and_succeeds);
+	RUN_TEST(test_silent_sdo_server_is_retried_at_the_capped_rate);
 	return UNITY_END();
 }

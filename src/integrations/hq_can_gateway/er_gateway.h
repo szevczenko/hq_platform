@@ -140,6 +140,8 @@ typedef struct er_gateway_node {
 	er_gateway_ident_state_t ident_state;
 	uint8_t ident_subindex;
 	uint8_t ident_retries;
+	uint32_t ident_backoff_ms; /**< Pause after a failure; 0: none yet */
+	uint32_t ident_failed_ms;  /**< Time of the last failure */
 	atomic_uintptr_t child_device;
 	atomic_bool child_ready;
 	atomic_bool child_command_ready;
@@ -177,7 +179,7 @@ typedef struct er_gateway_node {
 typedef struct er_gateway {
 	er_gateway_config_t config;
 	er_gateway_bus_node_t bus[ER_NODE_ID_MAX + 1u]; /* indexed by node id */
-	/** Node table; a slot is taken at the boot-up of a node. */
+	/** Node table; a slot is taken at the first heartbeat of a node. */
 	er_gateway_node_t nodes[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
 	uint8_t node_slot[ER_NODE_ID_MAX + 1u]; /* slot + 1; 0: none */
 	/* Sets of node ids, bit n for node n; er_gateway_step() only. */

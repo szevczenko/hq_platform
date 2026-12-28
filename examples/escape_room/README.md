@@ -36,8 +36,12 @@ Application objects are organized by purpose: liveness timeout `0x2000`, game
 active `0x2001`, fail-safe `0x2002`, entity state from `0x2100`, commands from
 `0x2200`, parameters from `0x2300`, and event records from `0x2400`. Identity is
 read from `0x1018`, subindices 1–4. A node starts pre-operational; the gateway
-reads its identity and sends NMT start when it announces boot-up or waits in
-pre-operational. A second test node has a separately generated identity and
+sends NMT start when it announces boot-up or waits in pre-operational. It reads
+the identity at the first heartbeat of a node in any NMT state, so nodes that
+already run when the gateway starts are found, and again at every boot-up. A
+failed identification is repeated while the node is heard, after 1 s, 2 s, 4 s
+and so on up to 30 s; the node keeps its slot meanwhile, until it falls silent
+and another node needs the slot. A second test node has a separately generated identity and
 COB-ID set because CANopenNode and its object dictionary are process-wide.
 
 ## MQTT entity and child-device path
