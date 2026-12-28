@@ -843,7 +843,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes.
 
-## [ ] TASK-690 — `hq_nodered`: a result for every command
+## [x] TASK-690 — `hq_nodered`: a result for every command
 
 Decision R7.
 
