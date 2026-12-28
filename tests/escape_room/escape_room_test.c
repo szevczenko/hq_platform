@@ -505,7 +505,8 @@ static void test_default_gateway_ends_the_game_when_the_controller_is_lost(void)
 	s_auto_heartbeat = false;
 	pump(ER_GATEWAY_DEFAULT_GM_TIMEOUT_MS + HEARTBEAT_TIMEOUT_MS + 100u);
 	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_node.dev));
-	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_node.dev));
+	/* The game stays active so a returning heartbeat can clear the latch. */
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_node.dev));
 	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
 	last = s_gateway.last_heartbeat_ms;
 	pump(CAN_HEARTBEAT_PERIOD_MS * 100u);
