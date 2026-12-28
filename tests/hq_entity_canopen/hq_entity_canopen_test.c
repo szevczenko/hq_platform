@@ -32,9 +32,9 @@
 #define LABEL_PARAMETER_INDEX \
 	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_PARAMETER_LABEL_INDEX
 #define READER_TPDO_ID \
-	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_TPDO_COB_ID
+	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_TPDO_COB_ID_BASE + NODE_ID)
 #define OUT_TPDO_ID \
-	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_OUT_TPDO_COB_ID
+	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_OUT_TPDO_COB_ID_BASE + NODE_ID)
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 #define LOG_CAPACITY 128u
 #define MAX_HANDLER_PARAMS 4u
@@ -665,13 +665,37 @@ static void test_stop_detaches_strings_and_restart_is_safe(void)
 	TEST_ASSERT_EQUAL_STRING(after, s_changed_label);
 }
 
-static void test_node_id_mismatch_is_rejected_at_start(void)
+static void test_node_id_is_applied_at_start(void)
 {
-	TEST_ASSERT_EQUAL_UINT(NODE_ID,
-			       HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_NODE_ID);
+	const uint8_t other = NODE_ID + 1u;
+	uint32_t cob_id = 0u;
+	uint8_t server = 0u;
+
+	TEST_ASSERT_EQUAL_UINT(
+		HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_DEFAULT_NODE_ID, NODE_ID);
 	hq_entity_canopen_stop(&s_dev);
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT,
-			      start_adapter(NODE_ID + 1u));
+			      start_adapter(0u));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK, start_adapter(other));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_u32(OD_ENTRY_H1800, 1u, &cob_id, true));
+	TEST_ASSERT_EQUAL_UINT32(
+		(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_TPDO_COB_ID_BASE +
+		 other),
+		cob_id);
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_u8(OD_ENTRY_H1280, 3u, &server, true));
+	TEST_ASSERT_EQUAL_UINT8(other, server);
+
+	/* A later start with another node ID re-derives from the base. */
+	hq_entity_canopen_stop(&s_dev);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK, start_adapter(NODE_ID));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_u32(OD_ENTRY_H1800, 1u, &cob_id, true));
+	TEST_ASSERT_EQUAL_UINT32(
+		(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_TPDO_COB_ID_BASE +
+		 NODE_ID),
+		cob_id);
 }
 
 static void test_string_command_arrives_over_segmented_sdo(void)
@@ -791,7 +815,7 @@ int main(void)
 	RUN_TEST(test_parameter_sdo_success_readback_and_rejection_abort);
 	RUN_TEST(test_string_parameter_unchanged_write_preserves_decode_buffers);
 	RUN_TEST(test_stop_detaches_strings_and_restart_is_safe);
-	RUN_TEST(test_node_id_mismatch_is_rejected_at_start);
+	RUN_TEST(test_node_id_is_applied_at_start);
 	RUN_TEST(test_string_command_arrives_over_segmented_sdo);
 	RUN_TEST(test_event_records_have_typed_data_and_incremented_sequence);
 	RUN_TEST(test_rejected_event_leaves_record_untouched);

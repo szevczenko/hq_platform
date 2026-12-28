@@ -21,7 +21,8 @@
 #include "unity.h"
 
 #define BUS "loop:escape_room_entity"
-#define NODE_ID HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID
+#define NODE_ID HQ_CONTRACT_ER_MULTI_IO_CANOPEN_DEFAULT_NODE_ID
+#define SECOND_NODE_ID 2u
 #define SERIAL_NUMBER 0x1234abcdu
 #define CHILD_ID "node-1234abcd"
 #define GM_HEARTBEAT_ID (ER_ID_HEARTBEAT_BASE + ER_GM_NODE_ID)
@@ -58,6 +59,7 @@ static bool s_node_running;
 static bool s_gateway_running;
 static bool s_auto_heartbeat;
 static uint32_t s_heartbeat_seq;
+static unsigned int s_node_id = NODE_ID;
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out1", .pin = OUTPUT_PIN },
@@ -133,9 +135,33 @@ static void on_heartbeat_frame(hq_can_t *can, const hal_can_frame_t *frame,
 	}
 }
 
-void setUp(void)
+static void init_node(void)
 {
 	er_device_config_t device_config;
+
+	s_canopen.adapter.can = &s_node_can;
+	s_canopen.adapter.node_id = (uint8_t)s_node_id;
+	s_canopen.adapter.vendor_id = HQ_CONTRACT_ER_MULTI_IO_CANOPEN_VENDOR_ID;
+	s_canopen.adapter.product_code =
+		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PRODUCT_CODE;
+	s_canopen.adapter.contract_rev = HQ_CONTRACT_ER_MULTI_IO_REV_U32;
+	s_canopen.adapter.serial_number = SERIAL_NUMBER;
+	memset(&device_config, 0, sizeof(device_config));
+	device_config.contract = &hq_contract_er_multi_io_entity_table;
+	device_config.storage = s_node_storage;
+	device_config.storage_capacity = ARRAY_SIZE(s_node_storage);
+	device_config.channels = s_channels;
+	device_config.channel_count = ARRAY_SIZE(s_channels);
+	device_config.heartbeat_timeout_ms = HEARTBEAT_TIMEOUT_MS;
+	device_config.now_ms = fake_now_ms;
+	device_config.integration = &s_integration;
+	TEST_ASSERT_TRUE(er_device_init(&s_node, &device_config));
+	TEST_ASSERT_EQUAL_INT(HAL_OK,
+			      hal_posix_gpio_set_input_raw_level(INPUT_PIN, 0));
+}
+
+void setUp(void)
+{
 	er_gateway_config_t gateway_config;
 	hal_can_filter_t heartbeat_filter = {
 		.id = GM_HEARTBEAT_ID,
@@ -143,6 +169,7 @@ void setUp(void)
 		.extended = false,
 	};
 
+	s_node_id = NODE_ID;
 	integration_stub_reset();
 	memset(&s_node_can, 0, sizeof(s_node_can));
 	memset(&s_gateway_can, 0, sizeof(s_gateway_can));
@@ -184,25 +211,7 @@ void setUp(void)
 	gateway_config.now_ms = fake_now_ms;
 	TEST_ASSERT_TRUE(er_gateway_init(&s_gateway, &gateway_config));
 
-	s_canopen.adapter.can = &s_node_can;
-	s_canopen.adapter.node_id = NODE_ID;
-	s_canopen.adapter.vendor_id = HQ_CONTRACT_ER_MULTI_IO_CANOPEN_VENDOR_ID;
-	s_canopen.adapter.product_code =
-		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PRODUCT_CODE;
-	s_canopen.adapter.contract_rev = HQ_CONTRACT_ER_MULTI_IO_REV_U32;
-	s_canopen.adapter.serial_number = SERIAL_NUMBER;
-	memset(&device_config, 0, sizeof(device_config));
-	device_config.contract = &hq_contract_er_multi_io_entity_table;
-	device_config.storage = s_node_storage;
-	device_config.storage_capacity = ARRAY_SIZE(s_node_storage);
-	device_config.channels = s_channels;
-	device_config.channel_count = ARRAY_SIZE(s_channels);
-	device_config.heartbeat_timeout_ms = HEARTBEAT_TIMEOUT_MS;
-	device_config.now_ms = fake_now_ms;
-	device_config.integration = &s_integration;
-	TEST_ASSERT_TRUE(er_device_init(&s_node, &device_config));
-	TEST_ASSERT_EQUAL_INT(HAL_OK,
-			      hal_posix_gpio_set_input_raw_level(INPUT_PIN, 0));
+	init_node();
 }
 
 void tearDown(void)
@@ -264,8 +273,8 @@ static bool child_present(void)
 
 static bool child_ready(void)
 {
-	return atomic_load(&s_gateway.nodes[NODE_ID].child_ready) &&
-	       s_gateway.nodes[NODE_ID].child_initial_sdo_done;
+	return atomic_load(&s_gateway.nodes[s_node_id].child_ready) &&
+	       s_gateway.nodes[s_node_id].child_initial_sdo_done;
 }
 
 static bool child_online(void)
@@ -461,6 +470,45 @@ static void test_offline_node_is_reported(void)
 	TEST_ASSERT_TRUE(child()->online_updates > updates);
 }
 
+static void restart_node_with_id(unsigned int node_id)
+{
+	er_device_deinit(&s_node);
+	memset(&s_node, 0, sizeof(s_node));
+	memset(&s_canopen, 0, sizeof(s_canopen));
+	memset(s_node_storage, 0, sizeof(s_node_storage));
+	atomic_init(&s_canopen.heartbeat_pending, false);
+	s_node_id = node_id;
+	init_node();
+}
+
+static void test_two_node_ids_from_one_dictionary_reach_the_right_child(void)
+{
+	unsigned int id;
+
+	for (id = NODE_ID; id <= SECOND_NODE_ID; id++) {
+		if (id != NODE_ID) {
+			tearDown();
+			setUp();
+			restart_node_with_id(id);
+		}
+		discover_node();
+		TEST_ASSERT_TRUE(s_gateway.nodes[id].child_ready);
+		if (id != NODE_ID) {
+			TEST_ASSERT_FALSE(s_gateway.nodes[NODE_ID].child_ready);
+		}
+		TEST_ASSERT_EQUAL_UINT(id, s_gateway.nodes[id].node_id);
+		TEST_ASSERT_EQUAL_UINT(
+			HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PRODUCT_CODE,
+			s_gateway.nodes[id].product_code);
+		TEST_ASSERT_EQUAL_INT(HAL_OK,
+				      hal_posix_gpio_set_input_raw_level(INPUT_PIN, 1));
+		TEST_ASSERT_TRUE(wait_for(input_state_published, WAIT_TIMEOUT_MS));
+		turn_output_on();
+		TEST_ASSERT_TRUE(wait_for(output_state_published, WAIT_TIMEOUT_MS));
+		TEST_ASSERT_EQUAL_STRING(CHILD_ID, child()->id);
+	}
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -470,5 +518,6 @@ int main(void)
 	RUN_TEST(test_inactive_node_never_times_out);
 	RUN_TEST(test_gateway_forwards_heartbeat_only_with_game_master);
 	RUN_TEST(test_offline_node_is_reported);
+	RUN_TEST(test_two_node_ids_from_one_dictionary_reach_the_right_child);
 	return UNITY_END();
 }

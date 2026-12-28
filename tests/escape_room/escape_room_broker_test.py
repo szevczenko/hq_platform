@@ -173,7 +173,6 @@ def main() -> int:
     binaries = [
         binary_dir / "escape_room_gateway",
         binary_dir / "escape_room_node",
-        binary_dir / "escape_room_node_2",
     ]
     if not (Path("/sys/class/net") / args.interface).exists():
         print(f"NOT RUN: SocketCAN interface {args.interface} does not exist")
@@ -204,9 +203,9 @@ def main() -> int:
         processes.append(gateway)
         logs.append(log)
         time.sleep(0.3)
-        for index, node_id in ((1, 1), (2, 2)):
+        for node_id in (1, 2):
             node, log = start_device(
-                binaries[index],
+                binaries[1],
                 log_dir / f"node{node_id}.log",
                 args.broker_url,
                 args.interface,

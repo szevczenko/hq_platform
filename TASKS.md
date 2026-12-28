@@ -620,7 +620,7 @@ Requirements:
 Definition of Done:
 - tools gate passes.
 
-## [ ] TASK-673 — CAN node id at run time
+## [x] TASK-673 — CAN node id at run time
 
 Decision R5. The generator writes `cob_id + node_id` into the OD, which turns off
 the run-time node id of CANopenNode, and the ESP node always uses node id 1.

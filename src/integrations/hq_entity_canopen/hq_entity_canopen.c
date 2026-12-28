@@ -1195,18 +1195,44 @@ static hq_entity_canopen_result_t synchronize_od(
 	return result == ODR_OK ? HQ_ENTITY_CANOPEN_OK : HQ_ENTITY_CANOPEN_ERR_OD;
 }
 
-static hq_entity_canopen_result_t validate_node_id(uint8_t node_id)
+/*
+ * The generated dictionary holds TPDO COB-ID bases and the default SDO server
+ * node ID. Apply the run-time node ID: write base + node ID into every TPDO
+ * communication object and the node ID into the SDO client entry. CANopenNode
+ * adds the node ID by itself only to the predefined TPDO1..4 identifiers, so
+ * the extra TPDOs need this too. The base is recovered from the stored value,
+ * which keeps the operation repeatable across restarts with other node IDs.
+ */
+static hq_entity_canopen_result_t apply_node_id(uint8_t node_id)
 {
 	OD_entry_t *client = OD_find(OD, HQ_ENTITY_CANOPEN_SDO_CLIENT_INDEX);
-	uint8_t generated_node_id = 0u;
+	uint16_t index;
 
 	if (client == NULL ||
-	    OD_get_u8(client, HQ_ENTITY_CANOPEN_SDO_CLIENT_NODE_ID_SUBINDEX,
-		      &generated_node_id, true) != ODR_OK) {
+	    OD_set_u8(client, HQ_ENTITY_CANOPEN_SDO_CLIENT_NODE_ID_SUBINDEX,
+		      node_id, true) != ODR_OK) {
 		return HQ_ENTITY_CANOPEN_ERR_OD;
 	}
-	return generated_node_id == node_id ? HQ_ENTITY_CANOPEN_OK :
-					      HQ_ENTITY_CANOPEN_ERR_INVALID_ARGUMENT;
+	for (index = HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE;
+	     index < HQ_ENTITY_CANOPEN_TPDO_MAPPING_BASE; index++) {
+		OD_entry_t *entry = OD_find(OD, index);
+		uint32_t cob_id = 0u;
+
+		if (entry == NULL) {
+			break;
+		}
+		if (OD_get_u32(entry, 1u, &cob_id, true) != ODR_OK) {
+			return HQ_ENTITY_CANOPEN_ERR_OD;
+		}
+		if ((cob_id & 0x7FFu) == 0u) {
+			continue; /* unused identifier: nothing to offset */
+		}
+		cob_id = (cob_id & ~0x7Fu) + node_id;
+		if (OD_set_u32(entry, 1u, cob_id, true) != ODR_OK) {
+			return HQ_ENTITY_CANOPEN_ERR_OD;
+		}
+	}
+	return HQ_ENTITY_CANOPEN_OK;
 }
 
 hq_entity_canopen_result_t hq_entity_canopen_start(
@@ -1231,7 +1257,7 @@ hq_entity_canopen_result_t hq_entity_canopen_start(
 	if (adapter->started) {
 		return HQ_ENTITY_CANOPEN_ERR_ALREADY_INITIALIZED;
 	}
-	result = validate_node_id(config->node_id);
+	result = apply_node_id(config->node_id);
 	if (result != HQ_ENTITY_CANOPEN_OK) {
 		return result;
 	}

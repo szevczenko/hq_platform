@@ -108,8 +108,8 @@ ER_CAN_IFACE=vcan0 ER_MQTT_URL=mqtt://127.0.0.1:1883 \
   build_profiles/escape_room_gateway/examples/bin/escape_room_gateway
 ```
 
-Use separate terminals for the node and gateway. `ER_NODE_ID` must match the
-node id used to generate its object dictionary. The direct MQTT application uses
+Use separate terminals for the node and gateway. `ER_NODE_ID` (1..127) selects the
+CANopen node id at run time; every node runs the same binary. The direct MQTT application uses
 `ER_DEVICE_ID` (default `multi_io1`), `ER_SITE`, `ER_ROOM`, `ER_MQTT_URL`, and
 `ER_HB_TIMEOUT_MS`; it does not need SocketCAN.
 

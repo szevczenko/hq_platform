@@ -2559,7 +2559,7 @@ def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsy
     assert "#define OD_CNT_TPDO 8" in header
     assert ".applicationObject1 = 0x21000108u" in source
     assert ".applicationObject2 = 0x21000220u" in source
-    assert ".COB_IDUsedByTPDO = 0x00000781u" in source
+    assert ".COB_IDUsedByTPDO = 0x00000780u" in source
     assert (
         "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_STATE_INDEX 0x2100u"
         in constants
@@ -2581,14 +2581,50 @@ def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsy
         in constants
     )
     assert (
-        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_IN4_TPDO_COB_ID 0x781u"
+        "#define HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_IN4_TPDO_COB_ID_BASE 0x780u"
         in constants
     )
+    assert "_TPDO_COB_ID 0x" not in constants
+    assert "_CANOPEN_NODE_ID" not in constants.replace("_DEFAULT_NODE_ID", "")
 
     device = contract.load_device(DEVICES_DIR / "er_multi_io.yaml")
     assert canopen_od.render_object_dictionary(
         device, MULTI_IO_EXTRA_COB_IDS
     ) == canopen_od.render_object_dictionary(device, MULTI_IO_EXTRA_COB_IDS)
+
+
+def test_canopen_od_writes_every_tpdo_cob_id_as_a_base(tmp_path):
+    out_dir = tmp_path / "od"
+    _generate_multi_io_od(out_dir)
+    source = (out_dir / "OD.c").read_text(encoding="utf-8")
+    values = [
+        int(value, 16)
+        for value in re.findall(r"\.COB_IDUsedByTPDO = (0x[0-9A-Fa-f]+)u", source)
+    ]
+    assert values
+    assert all(value & 0x7F == 0 for value in values)
+    assert set(MULTI_IO_EXTRA_COB_IDS) <= set(values)
+    assert {0x180, 0x280, 0x380, 0x480} <= set(values)
+    assert ".COB_IDUsedByTPDO = 0x00000181u" not in source
+
+
+def test_canopen_node_id_cannot_be_fixed_at_generation_time(tmp_path, capsys):
+    arguments = [
+        str(DEVICES_DIR / "er_multi_io.yaml"),
+        "--canopen-od",
+        str(tmp_path / "od"),
+        "--canopen-node-id",
+        "2",
+    ]
+    with pytest.raises(SystemExit):
+        generate.main(arguments)
+    assert "--canopen-node-id" in capsys.readouterr().err
+    with pytest.raises(TypeError):
+        canopen_od.render_object_dictionary(
+            contract.load_device(DEVICES_DIR / "er_multi_io.yaml"),
+            MULTI_IO_EXTRA_COB_IDS,
+            node_id=2,
+        )
 
 
 def test_canopen_od_cmake_helper_generates_all_outputs(tmp_path):
@@ -2686,7 +2722,7 @@ def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path
         "\tif (OD_get_u32(OD_ENTRY_H2100, 2, &value, true) != ODR_OK ||\n"
         "\t\tvalue != 0u) return 9;\n"
         "\tif (OD_PERSIST_COMM.x1807_TPDOCommunicationParameter.COB_IDUsedByTPDO !=\n"
-        "\t\t0x781u) return 10;\n"
+        "\t\t0x780u) return 10;\n"
         "\tif (HQ_CONTRACT_ER_MULTI_IO_CANOPEN_ENTITY_OUT1_TPDO_SIZE != 5u) return 11;\n"
         "\tCO_delete(co);\n"
         "\treturn 0;\n"
@@ -3004,7 +3040,9 @@ def _agreement_errors(od_source: str, index_header: str, table: str) -> list[str
         )
     }
     prefix = next(
-        name[: -len("_NODE_ID")] for name in constants if name.endswith("_CANOPEN_NODE_ID")
+        name[: -len("_DEFAULT_NODE_ID")]
+        for name in constants
+        if name.endswith("_CANOPEN_DEFAULT_NODE_ID")
     )
 
     od_tpdos = _od_tpdos(od_source)

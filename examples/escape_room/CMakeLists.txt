@@ -160,54 +160,6 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
       hq_can hq_hal hq_osal pthread)
     set_target_properties(escape_room_node PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
-    if(HQ_BUILD_TESTS)
-      # CANopenNode has one process-wide OD, so the second POSIX node gets its
-      # own generated identity and COB-ID set rather than a runtime ID override.
-      set(ER_NODE2_OD_DIR ${HQ_CODEGEN_OUT_DIR}/canopen_er_multi_io_node2)
-      set(ER_NODE2_OD_SOURCES
-        ${ER_NODE2_OD_DIR}/OD.c
-        ${ER_NODE2_OD_DIR}/OD.h
-        ${ER_NODE2_OD_DIR}/hq_contract_er_multi_io_canopen.h)
-      file(GLOB ER_NODE2_ENTITY_CONTRACTS CONFIGURE_DEPENDS
-        ${HQ_ENTITY_CONTRACTS_DIR}/*.yaml)
-      add_custom_command(
-        OUTPUT ${ER_NODE2_OD_SOURCES}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${ER_NODE2_OD_DIR}
-        COMMAND ${HQ_PYTHON_EXECUTABLE} ${HQ_CODEGEN_TOOL_DIR}/generate.py
-          ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
-          --canopen-od ${ER_NODE2_OD_DIR}
-          --canopen-node-id 2
-          --entities-dir ${HQ_ENTITY_CONTRACTS_DIR}
-          --canopen-extra-cob-id 0x500
-          --canopen-extra-cob-id 0x300
-          --canopen-extra-cob-id 0x680
-          --canopen-extra-cob-id 0x780
-        DEPENDS
-          ${HQ_DEVICE_CONTRACTS_DIR}/er_multi_io.yaml
-          ${HQ_DEVICE_SCHEMA} ${HQ_ENTITY_SCHEMA}
-          ${ER_NODE2_ENTITY_CONTRACTS} ${HQ_CODEGEN_SOURCES}
-        COMMENT "Generating node 2 CANopen object dictionary"
-        VERBATIM
-      )
-      list(GET ER_NODE2_OD_SOURCES 2 ER_NODE2_INDEX_HEADER)
-      add_library(escape_room_multi_io_canopen_node2 STATIC
-        ${HQ_CANOPEN_NODE_SOURCE} ${ER_NODE2_OD_SOURCES})
-      target_include_directories(escape_room_multi_io_canopen_node2 PUBLIC
-        ${ER_NODE2_OD_DIR})
-      target_link_libraries(escape_room_multi_io_canopen_node2 PUBLIC hq_canopen)
-      add_executable(escape_room_node_2
-        ${ER_DEVICE_DIR}/escape_room_node.c
-        ${ER_MULTI_IO_CONTRACT_HEADER} ${ER_NODE2_INDEX_HEADER})
-      target_include_directories(escape_room_node_2 PRIVATE
-        ${ER_NODE2_OD_DIR} ${HQ_CODEGEN_OUT_DIR} ${ER_DEVICE_HAL_POSIX_DIR})
-      target_compile_options(escape_room_node_2 PRIVATE
-        -Wall -Wextra -Werror -Wpedantic)
-      target_link_libraries(escape_room_node_2
-        escape_room_device_lib hq_entity_canopen escape_room_multi_io_canopen_node2
-        hq_can hq_hal hq_osal pthread)
-      set_target_properties(escape_room_node_2 PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
-    endif()
   endif()
 
   if(CONFIG_HQ_ENTITY_MQTT AND CONFIG_HQ_INTEGRATION_NODERED AND

@@ -120,6 +120,15 @@ config ER_NODE_IN4_GPIO
         defaults for those targets and check the board schematic; numeric
         range checks cannot detect pin mux conflicts.
 
+config ER_NODE_ID
+    int "Default CANopen node ID"
+    default 1
+    range 1 31
+    help
+        Used when no node ID is stored. The stored value is set with the
+        "node-id <1..31>" console command and applies after a restart. Every
+        node on one bus needs its own node ID.
+
 config ER_NODE_HEARTBEAT_TIMEOUT_MS
     int "Game-controller heartbeat timeout (ms)"
     default 3000

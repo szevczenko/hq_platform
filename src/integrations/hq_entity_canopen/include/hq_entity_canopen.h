@@ -27,7 +27,7 @@ typedef enum hq_entity_canopen_result {
 
 typedef struct hq_entity_canopen_config {
 	hq_can_t *can;
-	uint8_t node_id; /**< Must match the node ID used to generate the OD. */
+	uint8_t node_id; /**< Run-time CANopen node ID, 1..127. */
 	uint32_t vendor_id;
 	uint32_t product_code;
 	uint32_t contract_rev;
@@ -46,12 +46,10 @@ typedef struct hq_entity_canopen_config {
  * in particular, subindex 3 is contract_rev and subindex 4 is serial_number.
  *
  * Only one device can be attached because the generated OD and CANopenNode
- * instance are process-wide. config->node_id must equal the
- * HQ_CONTRACT_<ID>_CANOPEN_NODE_ID value used to generate the linked OD
- * (default 1), including its TPDO COB-IDs; start rejects a mismatch. Runtime
- * node-ID selection for several nodes sharing one generated OD is not supported.
- * All descriptors and config->can must remain valid until
- * hq_entity_canopen_stop().
+ * instance are process-wide. The OD holds TPDO COB-ID bases; start adds
+ * config->node_id to them and stores it as the SDO server node ID, so one
+ * generated OD serves any node ID (one per process). All descriptors and
+ * config->can must remain valid until hq_entity_canopen_stop().
  */
 hq_entity_canopen_result_t hq_entity_canopen_start(
 	hq_entity_t *dev, const hq_entity_canopen_config_t *config);

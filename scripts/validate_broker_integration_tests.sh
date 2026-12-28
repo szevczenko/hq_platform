@@ -672,7 +672,7 @@ else
         > "$ER_BUILD_DIR/configure.log" 2>&1; then
         bad "escape-room gateway profile configuration failed; see $ER_BUILD_DIR/configure.log"
     elif ! cmake --build "$ER_BUILD_DIR" --parallel 2 \
-        --target escape_room_gateway escape_room_node escape_room_node_2 \
+        --target escape_room_gateway escape_room_node \
         > "$ER_BUILD_DIR/build.log" 2>&1; then
         bad "escape-room broker executables failed to build; see $ER_BUILD_DIR/build.log"
     else

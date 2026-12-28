@@ -2,7 +2,7 @@
  *
  * Environment:
  *   ER_CAN_IFACE      CAN interface, default "vcan0"
- *   ER_NODE_ID        must match the generated OD node ID (default 1)
+ *   ER_NODE_ID        CANopen node ID, 1..127 (default 1)
  *   ER_SERIAL_NUMBER  identity serial number, default the node ID
  *   ER_HB_TIMEOUT_MS  game-master heartbeat timeout while active, default 3000
  *   ER_RUN_SECONDS    exit after this many seconds, 0: run until a signal
@@ -115,7 +115,7 @@ int main(void)
 {
 	const char *iface = getenv("ER_CAN_IFACE");
 	unsigned node_id = env_uint("ER_NODE_ID",
-				    HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID);
+				    HQ_CONTRACT_ER_MULTI_IO_CANOPEN_DEFAULT_NODE_ID);
 	unsigned run_seconds = env_uint("ER_RUN_SECONDS", 0u);
 	er_device_config_t device_config = { 0 };
 	hq_can_config_t can_config;
@@ -132,9 +132,8 @@ int main(void)
 	if (iface == NULL || iface[0] == '\0') {
 		iface = "vcan0";
 	}
-	if (node_id != HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID) {
-		fprintf(stderr, "[er-node] ER_NODE_ID must match generated OD node %u\n",
-			(unsigned)HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID);
+	if (node_id < 1u || node_id > 127u) {
+		fprintf(stderr, "[er-node] ER_NODE_ID must be 1..127\n");
 		return 1;
 	}
 	if (hal_posix_can_bind(0u, iface) != HAL_OK) {

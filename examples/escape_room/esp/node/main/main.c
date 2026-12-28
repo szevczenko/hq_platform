@@ -2,8 +2,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "esp_mac.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "hq_config.h"
 #include "sdkconfig.h"
 
@@ -12,11 +15,16 @@
 #include "hq_contract_er_multi_io_canopen.h"
 
 #include "er_device.h"
+#include "hq_cmd.h"
 #include "hq_entity_canopen.h"
 #include "osal_task.h"
 
 #define LOOP_PERIOD_MS 10u
 #define GM_HEARTBEAT_ID (0x700u + 100u)
+#define NODE_ID_MIN 1u
+#define NODE_ID_MAX 31u
+#define NVS_NAMESPACE "er_node"
+#define NVS_KEY_NODE_ID "node_id"
 
 typedef struct {
 	hq_entity_canopen_config_t adapter;
@@ -25,6 +33,7 @@ typedef struct {
 
 static hq_can_t s_can;
 static er_device_t s_device;
+static uint8_t s_node_id = CONFIG_ER_NODE_ID;
 static canopen_context_t s_canopen;
 static hq_can_consumer_t s_heartbeat_consumer = HQ_CAN_CONSUMER_INVALID;
 static hq_entity_value_t
@@ -92,6 +101,83 @@ static void on_heartbeat_frame(hq_can_t *can, const hal_can_frame_t *frame,
 	}
 }
 
+static bool node_id_valid(unsigned int id)
+{
+	return id >= NODE_ID_MIN && id <= NODE_ID_MAX;
+}
+
+static bool nvs_ready(void)
+{
+	esp_err_t err = nvs_flash_init();
+
+	if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+	    err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+		err = nvs_flash_erase();
+		if (err == ESP_OK) {
+			err = nvs_flash_init();
+		}
+	}
+	return err == ESP_OK;
+}
+
+/* Stored node ID, or the Kconfig default when none (or an invalid one) is stored. */
+static uint8_t load_node_id(void)
+{
+	uint8_t id = 0u;
+	nvs_handle_t handle;
+
+	if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+		if (nvs_get_u8(handle, NVS_KEY_NODE_ID, &id) != ESP_OK) {
+			id = 0u;
+		}
+		nvs_close(handle);
+	}
+	return node_id_valid(id) ? id : (uint8_t)CONFIG_ER_NODE_ID;
+}
+
+static bool store_node_id(uint8_t id)
+{
+	nvs_handle_t handle;
+	bool stored;
+
+	if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) {
+		return false;
+	}
+	stored = nvs_set_u8(handle, NVS_KEY_NODE_ID, id) == ESP_OK &&
+		 nvs_commit(handle) == ESP_OK;
+	nvs_close(handle);
+	return stored;
+}
+
+static void node_id_command(hq_cmd_cli_t *cli, char *args, void *context)
+{
+	const char *text;
+	char *end = NULL;
+	unsigned long id;
+
+	(void)cli;
+	(void)context;
+	if (args != NULL) {
+		hq_cmd_tokenize_args(args);
+	}
+	text = args != NULL ? hq_cmd_get_token(args, 1u) : NULL;
+	if (text == NULL) {
+		printf("node-id: stored/default %u (applies after restart)\n",
+		       (unsigned)load_node_id());
+		return;
+	}
+	id = strtoul(text, &end, 10);
+	if (*end != '\0' || !node_id_valid((unsigned int)id)) {
+		printf("node-id: usage node-id [%u..%u]\n", NODE_ID_MIN, NODE_ID_MAX);
+		return;
+	}
+	if (!store_node_id((uint8_t)id)) {
+		printf("node-id: cannot store the value\n");
+		return;
+	}
+	printf("node-id: stored %lu, restart the node to apply\n", id);
+}
+
 static uint32_t base_mac_serial(const uint8_t mac[6])
 {
 	/* CANopen identity has a 32-bit serial; use the base MAC's low four octets. */
@@ -117,6 +203,10 @@ void app_main(void)
 		return;
 	}
 	serial = base_mac_serial(mac);
+	if (!nvs_ready()) {
+		printf("er-node: NVS not available, using default node ID\n");
+	}
+	s_node_id = load_node_id();
 	atomic_init(&s_canopen.heartbeat_pending, false);
 
 	hq_can_config_default(&can_config, 0u);
@@ -135,7 +225,7 @@ void app_main(void)
 	}
 
 	s_canopen.adapter.can = &s_can;
-	s_canopen.adapter.node_id = HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID;
+	s_canopen.adapter.node_id = s_node_id;
 	s_canopen.adapter.vendor_id = HQ_CONTRACT_ER_MULTI_IO_CANOPEN_VENDOR_ID;
 	s_canopen.adapter.product_code =
 		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PRODUCT_CODE;
@@ -158,8 +248,20 @@ void app_main(void)
 	}
 
 	printf("er-node: node %u, serial %08X, TWAI TX=GPIO%d RX=GPIO%d\n",
-	       (unsigned)HQ_CONTRACT_ER_MULTI_IO_CANOPEN_NODE_ID, (unsigned)serial,
+	       (unsigned)s_node_id, (unsigned)serial,
 	       CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO, CONFIG_HQ_HAL_CAN_TWAI_RX_GPIO);
+	if (hq_cmd_init() == 0) {
+		const hq_cmd_binding_t binding = {
+			.name = "node-id",
+			.help = "Show or store the CANopen node ID: node-id [1..31]",
+			.tokenize_args = false,
+			.context = NULL,
+			.handler = node_id_command,
+		};
+
+		(void)hq_cmd_register(&binding);
+		hq_cmd_process();
+	}
 	for (;;) {
 		(void)er_device_step(&s_device);
 		(void)osal_task_delay_ms(LOOP_PERIOD_MS);

@@ -19,7 +19,11 @@ from contract import (
     ValueField,
 )
 
+#: Node ID used for the SDO client entry and as the documented default of a node.
+#: The node ID of a running node is chosen at run time; TPDO COB-IDs in the
+#: generated dictionary are bases to which the stack adds that node ID.
 DEFAULT_NODE_ID = 1
+_MAX_NODE_ID = 127
 DEFAULT_SDO_STRING_SIZE = 256
 _RPDO_COUNT = 4
 _MAX_PDO_MAPPED_OBJECTS = 8
@@ -179,7 +183,6 @@ def _pdo_mapping_object(index: int, suffix: str, values: Sequence[int]) -> _Obje
 
 def _communication_objects(
     mapping: canopen_map.CanopenMapping,
-    node_id: int,
 ) -> list[_Object]:
     persist = "OD_PERSIST_COMM"
     ram = "OD_RAM"
@@ -270,7 +273,7 @@ def _communication_objects(
                 _Field("highestSub_indexSupported", "uint8_t", 1, "ODA_SDO_R", initial="3u"),
                 _Field("COB_IDClientToServerTx", "uint32_t", 4, "ODA_SDO_RW | ODA_TRPDO | ODA_MB", 1, _hex(0x80000000)),
                 _Field("COB_IDServerToClientRx", "uint32_t", 4, "ODA_SDO_RW | ODA_TRPDO | ODA_MB", 2, _hex(0x80000000)),
-                _Field("node_IDOfTheSDOServer", "uint8_t", 1, "ODA_SDO_RW", 3, f"{node_id}u"),
+                _Field("node_IDOfTheSDOServer", "uint8_t", 1, "ODA_SDO_RW", 3, f"{DEFAULT_NODE_ID}u"),
             ],
         ),
     ]
@@ -312,7 +315,7 @@ def _communication_objects(
                         4,
                         "ODA_SDO_RW | ODA_MB",
                         1,
-                        _hex(tpdo.cob_id + node_id),
+                        _hex(tpdo.cob_id),
                     ),
                     _Field("transmissionType", "uint8_t", 1, "ODA_SDO_RW", 2, "0xFEu"),
                     _Field("inhibitTime", "uint16_t", 2, "ODA_SDO_RW | ODA_MB", 3, "0u"),
@@ -500,10 +503,9 @@ def _application_objects(
 def _build_objects(
     device: DeviceContract,
     mapping: canopen_map.CanopenMapping,
-    node_id: int,
     sdo_string_size: int,
 ) -> list[_Object]:
-    objects = _communication_objects(mapping, node_id)
+    objects = _communication_objects(mapping)
     objects.extend(_application_objects(device, mapping, sdo_string_size))
     objects.sort(key=lambda item: item.index)
     indices = [item.index for item in objects]
@@ -522,11 +524,8 @@ def _build_objects(
 def _validate_options(
     device: DeviceContract,
     mapping: canopen_map.CanopenMapping,
-    node_id: int,
     sdo_string_size: int,
 ) -> None:
-    if isinstance(node_id, bool) or not isinstance(node_id, int) or not 1 <= node_id <= 127:
-        raise _error(device, f"node ID {node_id!r} is outside 1..127")
     if (
         isinstance(sdo_string_size, bool)
         or not isinstance(sdo_string_size, int)
@@ -539,11 +538,11 @@ def _validate_options(
                 device,
                 f"TPDO{tpdo.number} COB-ID base {_hex(tpdo.cob_id, 3)} is not node-ID aligned",
             )
-        if tpdo.cob_id + node_id > 0x7FF:
+        if tpdo.cob_id + _MAX_NODE_ID > 0x7FF:
             raise _error(
                 device,
-                f"TPDO{tpdo.number} COB-ID base {_hex(tpdo.cob_id, 3)} plus node ID {node_id} "
-                "exceeds the 11-bit CAN identifier range",
+                f"TPDO{tpdo.number} COB-ID base {_hex(tpdo.cob_id, 3)} plus node ID "
+                f"{_MAX_NODE_ID} exceeds the 11-bit CAN identifier range",
             )
 
 
@@ -845,7 +844,6 @@ def _group_prefix(prefix: str, entries: Sequence[canopen_map.ObjectEntry]) -> st
 def _render_index_header(
     device: DeviceContract,
     mapping: canopen_map.CanopenMapping,
-    node_id: int,
     sdo_string_size: int,
 ) -> str:
     prefix = f"HQ_CONTRACT_{_macro(device.id)}_CANOPEN"
@@ -856,7 +854,7 @@ def _render_index_header(
         f"#ifndef {guard}",
         f"#define {guard}",
         "",
-        f"#define {prefix}_NODE_ID {node_id}u",
+        f"#define {prefix}_DEFAULT_NODE_ID {DEFAULT_NODE_ID}u",
         f"#define {prefix}_CONTRACT_REV 0x{mapping.contract_rev}u",
         f"#define {prefix}_VENDOR_ID {_hex(mapping.vendor_id)}",
         f"#define {prefix}_PRODUCT_CODE {_hex(mapping.product_code)}",
@@ -895,7 +893,6 @@ def _render_index_header(
                 f"#define {tpdo_prefix}_COMMUNICATION_INDEX 0x{tpdo.communication_index:04X}u",
                 f"#define {tpdo_prefix}_MAPPING_INDEX 0x{tpdo.mapping_index:04X}u",
                 f"#define {tpdo_prefix}_COB_ID_BASE {_hex(tpdo.cob_id, 3)}",
-                f"#define {tpdo_prefix}_COB_ID {_hex(tpdo.cob_id + node_id, 3)}",
                 f"#define {tpdo_prefix}_SIZE {tpdo.size}u",
             ]
         )
@@ -913,20 +910,17 @@ def render_object_dictionary(
     device: DeviceContract,
     extra_cob_ids: Sequence[int] = (),
     *,
-    node_id: int = DEFAULT_NODE_ID,
     sdo_string_size: int = DEFAULT_SDO_STRING_SIZE,
 ) -> dict[str, str]:
     """Return ``OD.c``, ``OD.h`` and the contract index header contents."""
 
     mapping = canopen_map.map_device(device, extra_cob_ids)
-    _validate_options(device, mapping, node_id, sdo_string_size)
-    objects = _build_objects(device, mapping, node_id, sdo_string_size)
+    _validate_options(device, mapping, sdo_string_size)
+    objects = _build_objects(device, mapping, sdo_string_size)
     return {
         "OD.c": _render_od_source(device, mapping, objects),
         "OD.h": _render_od_header(device, mapping, objects),
-        canopen_header_name(device): _render_index_header(
-            device, mapping, node_id, sdo_string_size
-        ),
+        canopen_header_name(device): _render_index_header(device, mapping, sdo_string_size),
     }
 
 
@@ -948,7 +942,6 @@ def write_object_dictionary(
     out_dir: Path,
     extra_cob_ids: Sequence[int] = (),
     *,
-    node_id: int = DEFAULT_NODE_ID,
     sdo_string_size: int = DEFAULT_SDO_STRING_SIZE,
 ) -> list[Path]:
     """Generate and write one device's complete CANopenNode dictionary."""
@@ -958,7 +951,6 @@ def write_object_dictionary(
         render_object_dictionary(
             device,
             extra_cob_ids,
-            node_id=node_id,
             sdo_string_size=sdo_string_size,
         ),
     )

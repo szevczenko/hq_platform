@@ -16,8 +16,8 @@ status.
 ``hq_contract_<id>_canopen.h`` for exactly one device. ``--gateway-table``
 writes one C header containing the decode tables of all supplied devices.
 Repeat ``--canopen-extra-cob-id`` to supply COB-ID bases for TPDO5 onwards;
-``--canopen-node-id`` selects the node ID added to every generated node TPDO
-base (gateway tables retain the bases and add the node ID at decode time).
+TPDO COB-IDs in the dictionary and in gateway tables are bases; the node ID is
+chosen at run time and added by the node and the gateway.
 
 Output directories are build directories; generated files are never committed
 to the repository. The contract format is documented in ``docs/CONTRACTS.md``
@@ -80,13 +80,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="write one gateway decode table header for all DEVICE.yaml files",
-    )
-    parser.add_argument(
-        "--canopen-node-id",
-        metavar="ID",
-        type=_integer,
-        default=canopen_od.DEFAULT_NODE_ID,
-        help="node ID added to generated TPDO COB-IDs (default: 1)",
     )
     parser.add_argument(
         "--canopen-extra-cob-id",
@@ -196,7 +189,6 @@ def main(argv: list[str] | None = None) -> int:
             canopen_od.render_object_dictionary(
                 devices[0][1],
                 args.canopen_extra_cob_ids,
-                node_id=args.canopen_node_id,
             )
             if args.canopen_od is not None
             else None

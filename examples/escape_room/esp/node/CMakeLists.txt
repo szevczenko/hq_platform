@@ -7,7 +7,7 @@ set(HQ_DEFCONFIG "${HQ_REPO_ROOT}/defconfig/escape_room_node_esp.defconfig")
 set(HQ_COMPONENTS
   hq_osal hq_hal hq_input hq_output
   hq_liveness hq_entity hq_entity_blocks
-  hq_can hq_canopen hq_entity_canopen)
+  hq_can hq_canopen hq_entity_canopen hq_cmd)
 
 include("${HQ_REPO_ROOT}/cmake/hq_product_esp.cmake")
 include("${HQ_REPO_ROOT}/cmake/codegen.cmake")
