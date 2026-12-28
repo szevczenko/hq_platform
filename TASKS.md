@@ -982,7 +982,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-701 — ESP pin defaults per target
+## [x] TASK-701 — ESP pin defaults per target
 
 The default pins exist only on esp32; on esp32s3 and esp32c6 some do not exist
 or are flash/USB pins.
