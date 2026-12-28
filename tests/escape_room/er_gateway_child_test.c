@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include "hq_contract_er_gateway.h"
 
 #include "er_gateway.h"
+#include "er_gateway_child.h"
 #include "hal_posix_can.h"
 #include "hq_can_gateway_table.h"
 #include "integration_stub.h"
@@ -605,6 +607,15 @@ static bool child_ready(void)
 	return node != NULL && atomic_load(&node->child_ready);
 }
 
+/* The second board's identity, found under the first node id. */
+static bool child2_ready_on_node1(void)
+{
+	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE_ID);
+
+	return node != NULL && atomic_load(&node->child_ready) &&
+	       strcmp(node->device_id, CHILD2_ID) == 0;
+}
+
 static bool child2_ready(void)
 {
 	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE2_ID);
@@ -1161,6 +1172,124 @@ static void test_child_command_queue_overflow_is_busy(void)
 	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
 }
 
+typedef struct {
+	const char *name;
+	const char *payload;
+	atomic_bool done;
+	hq_integration_command_result_t result;
+} delivery_t;
+
+static void *deliver_from_integration_task(void *argument)
+{
+	delivery_t *delivery = argument;
+
+	delivery->result = integration_stub_deliver_child_command(
+		CHILD_ID, delivery->name, delivery->payload);
+	atomic_store(&delivery->done, true);
+	return NULL;
+}
+
+static void test_command_waits_for_the_lock_and_is_queued(void)
+{
+	delivery_t delivery = { .name = "out1.pulse", .payload = "{\"ms\":25}" };
+	pthread_t thread;
+
+	identify_command_node();
+	atomic_init(&delivery.done, false);
+	/* This task plays the step task in the middle of a locked section. */
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS,
+			      osal_mutex_take(s_gateway.command_mutex));
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&thread, NULL,
+						deliver_from_integration_task,
+						&delivery));
+	osal_task_delay_ms(10u);
+	TEST_ASSERT_FALSE(atomic_load(&delivery.done));
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS,
+			      osal_mutex_give(s_gateway.command_mutex));
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(thread, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_DEFERRED, delivery.result);
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+}
+
+typedef struct {
+	atomic_bool done;
+	hq_entity_status_t status;
+} game_t;
+
+static void *start_game_from_integration_task(void *argument)
+{
+	game_t *game = argument;
+	hq_entity_value_t active = { .id = "active",
+				     .type = HQ_ENTITY_VALUE_BOOL,
+				     .as.boolean = true };
+	hq_entity_command_result_t result = { 0 };
+
+	game->status = hq_entity_dispatch(&s_entity, "game", &active, 1u,
+					  &result);
+	atomic_store(&game->done, true);
+	return NULL;
+}
+
+static void test_game_command_waits_for_the_lock(void)
+{
+	game_t game = { 0 };
+	pthread_t thread;
+
+	identify_command_node();
+	atomic_init(&game.done, false);
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS,
+			      osal_mutex_take(s_gateway.command_mutex));
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&thread, NULL,
+						start_game_from_integration_task,
+						&game));
+	osal_task_delay_ms(10u);
+	TEST_ASSERT_FALSE(atomic_load(&game.done));
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS,
+			      osal_mutex_give(s_gateway.command_mutex));
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(thread, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, game.status);
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+}
+
+static void test_frame_accepted_before_a_reset_is_dropped(void)
+{
+	static const uint8_t stale[] = { 1u, 0x2cu, 0x01u, 0u, 0u };
+	hal_can_frame_t frame = { .id = 0x180u + NODE_ID,
+				  .len = sizeof(stale) };
+	er_gateway_node_t *node;
+	unsigned int generation;
+	unsigned int states;
+
+	memcpy(frame.data, stale, sizeof(stale));
+	identify_command_node();
+	node = er_gateway_find_node(&s_gateway, NODE_ID);
+	TEST_ASSERT_NOT_NULL(node);
+	/* The CAN task has accepted the frame but not queued it yet. */
+	TEST_ASSERT_TRUE(er_gateway_child_frame_claim(node, &generation));
+
+	/* Another board takes over the node id. */
+	s_identity[4] = SERIAL2;
+	send_heartbeat(ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(child2_ready_on_node1, 1000u));
+	pump(20u);
+	states = hq_integration_stub.child_state_count;
+
+	er_gateway_child_frame_push(node, &frame, generation);
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(states, hq_integration_stub.child_state_count);
+
+	/* A frame of the new identity still gets through. */
+	TEST_ASSERT_TRUE(er_gateway_child_frame_claim(node, &generation));
+	er_gateway_child_frame_push(node, &frame, generation);
+	pump(20u);
+	TEST_ASSERT_EQUAL_UINT(states + 1u,
+			       hq_integration_stub.child_state_count);
+}
+
 static void test_table_holds_max_nodes_spread_over_the_id_range(void)
 {
 	hal_can_filter_t filter = { .id = 0u, .mask = 0u, .extended = false };
@@ -1619,6 +1748,9 @@ int main(void)
 	RUN_TEST(test_child_command_returns_sdo_abort);
 	RUN_TEST(test_child_command_returns_sdo_timeout);
 	RUN_TEST(test_child_command_queue_overflow_is_busy);
+	RUN_TEST(test_command_waits_for_the_lock_and_is_queued);
+	RUN_TEST(test_game_command_waits_for_the_lock);
+	RUN_TEST(test_frame_accepted_before_a_reset_is_dropped);
 	RUN_TEST(test_table_holds_max_nodes_spread_over_the_id_range);
 	RUN_TEST(test_ninth_node_is_rejected_until_a_slot_frees_up);
 	RUN_TEST(test_refused_child_frees_its_slot_and_is_retried_later);

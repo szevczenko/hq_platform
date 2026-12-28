@@ -24,22 +24,15 @@ static const hq_can_gateway_device_t *node_device(const er_gateway_node_t *node)
 		&node->child_device, memory_order_acquire);
 }
 
+/* Held for short sections only: no I/O, no calls into other components. */
 static void lock_commands(er_gateway_t *gw)
 {
-	while (atomic_flag_test_and_set_explicit(&gw->child_command_lock,
-						 memory_order_acquire)) {
-	}
-}
-
-static bool try_lock_commands(er_gateway_t *gw)
-{
-	return !atomic_flag_test_and_set_explicit(&gw->child_command_lock,
-						  memory_order_acquire);
+	(void)osal_mutex_take(gw->command_mutex);
 }
 
 static void unlock_commands(er_gateway_t *gw)
 {
-	atomic_flag_clear_explicit(&gw->child_command_lock, memory_order_release);
+	(void)osal_mutex_give(gw->command_mutex);
 }
 
 static const hq_can_gateway_field_t s_game_params[] = {
@@ -53,7 +46,9 @@ static const hq_can_gateway_command_t s_game_command = {
 
 static bool game_node(const er_gateway_node_t *node)
 {
-	return node->ident_state == ER_GATEWAY_IDENT_READY;
+	return atomic_load_explicit(&node->child_command_ready,
+				    memory_order_acquire) &&
+	       node->ident_state == ER_GATEWAY_IDENT_READY;
 }
 
 static bool game_queue_has_space(const er_gateway_node_t *node)
@@ -124,6 +119,8 @@ static hq_entity_status_t on_device_command(
 {
 	er_gateway_t *gw = user;
 	char *payloads[CONFIG_HQ_CAN_GATEWAY_MAX_NODES] = { NULL };
+	bool ready[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
+	hq_entity_status_t status = HQ_ENTITY_ERR_REJECTED;
 	bool active;
 	unsigned int id;
 
@@ -136,22 +133,22 @@ static hq_entity_status_t on_device_command(
 		return HQ_ENTITY_ERR_INVALID_PARAM;
 	}
 	active = params[0].as.boolean;
-	if (!try_lock_commands(gw)) {
-		return HQ_ENTITY_ERR_REJECTED;
+	/* Allocated before the lock is taken; the unused ones are freed. */
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
+		payloads[id] = game_payload(active);
+		if (payloads[id] == NULL) {
+			goto out;
+		}
 	}
+	lock_commands(gw);
 	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *node = &gw->nodes[id];
 
-		if (game_node(node) && !game_queue_has_space(node)) {
-			goto fail;
-		}
-	}
-	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
-		if (game_node(&gw->nodes[id])) {
-			payloads[id] = game_payload(active);
-			if (payloads[id] == NULL) {
-				goto fail;
-			}
+		/* Sampled once: a node may become ready meanwhile. */
+		ready[id] = game_node(node);
+		if (ready[id] && !game_queue_has_space(node)) {
+			unlock_commands(gw);
+			goto out;
 		}
 	}
 	gw->game_active = active;
@@ -159,21 +156,20 @@ static hq_entity_status_t on_device_command(
 	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *node = &gw->nodes[id];
 
-		node->game_command_pending = payloads[id] == NULL;
-		if (payloads[id] != NULL) {
+		node->game_command_pending = !ready[id];
+		if (ready[id]) {
 			enqueue_game_payload(node, payloads[id]);
 			payloads[id] = NULL;
 		}
 	}
 	unlock_commands(gw);
-	return hq_entity_set_game_active(dev, active);
+	status = hq_entity_set_game_active(dev, active);
 
-fail:
+out:
 	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		free(payloads[id]);
 	}
-	unlock_commands(gw);
-	return HQ_ENTITY_ERR_REJECTED;
+	return status;
 }
 
 hq_entity_status_t er_gateway_command_attach_entity(er_gateway_t *gw)
@@ -886,9 +882,12 @@ er_gateway_on_child_command(const char *device_id,
 						"invalid_param");
 		}
 	}
-	if (!try_lock_commands(gw)) {
-		return immediate_result(response_json, response_size, "busy");
+	payload = malloc(payload_size);
+	if (payload == NULL) {
+		return immediate_result(response_json, response_size, "no_memory");
 	}
+	memcpy(payload, command->payload_json, payload_size);
+	lock_commands(gw);
 	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *candidate = &gw->nodes[id];
 
@@ -901,17 +900,20 @@ er_gateway_on_child_command(const char *device_id,
 	}
 	if (node == NULL) {
 		unlock_commands(gw);
+		free(payload);
 		return HQ_INTEGRATION_COMMAND_UNHANDLED;
 	}
 	device = node_device(node);
 	if (device == NULL) {
 		unlock_commands(gw);
+		free(payload);
 		return immediate_result(response_json, response_size, "unknown_command");
 	}
 	if (strcmp(command->name, "configure") == 0) {
 		parameter_desc = find_parameter(device, configure_wire_name);
 		if (parameter_desc == NULL) {
 			unlock_commands(gw);
+			free(payload);
 			return immediate_result(response_json, response_size,
 						"invalid_param");
 		}
@@ -919,6 +921,7 @@ er_gateway_on_child_command(const char *device_id,
 		command_desc = find_command(device, command->name);
 		if (command_desc == NULL) {
 			unlock_commands(gw);
+			free(payload);
 			return immediate_result(response_json, response_size,
 						"unknown_command");
 		}
@@ -929,14 +932,9 @@ er_gateway_on_child_command(const char *device_id,
 				    memory_order_acquire);
 	if (head - tail >= CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE) {
 		unlock_commands(gw);
+		free(payload);
 		return immediate_result(response_json, response_size, "busy");
 	}
-	payload = malloc(payload_size);
-	if (payload == NULL) {
-		unlock_commands(gw);
-		return immediate_result(response_json, response_size, "busy");
-	}
-	memcpy(payload, command->payload_json, payload_size);
 	slot = &node->child_commands[head % CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
 	memset(slot, 0, sizeof(*slot));
 	slot->command = command_desc;

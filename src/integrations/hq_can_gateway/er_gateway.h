@@ -8,8 +8,9 @@
  *
  * Threading: CAN callbacks only queue frames and update atomic heartbeat and
  * discovery state. er_gateway_step() belongs to one task. Integration command
- * and heartbeat callbacks may run on the integration task and use atomics plus
- * the bounded command queues.
+ * and heartbeat callbacks may run on the integration task. Heartbeats use
+ * atomics; commands go into the bounded per-node queues under command_mutex,
+ * which both tasks hold only for short sections without I/O or callbacks.
  */
 
 #ifndef ER_GATEWAY_H
@@ -27,6 +28,7 @@
 #include "hq_config.h"
 #include "hq_entity.h"
 #include "hq_integration.h"
+#include "osal_mutex.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -137,7 +139,7 @@ typedef struct er_gateway_node {
 	uint32_t revision;
 	uint32_t serial;
 	char device_id[ER_GATEWAY_DEVICE_ID_MAX];
-	er_gateway_ident_state_t ident_state;
+	atomic_int ident_state; /**< er_gateway_ident_state_t */
 	uint8_t ident_subindex;
 	uint8_t ident_retries;
 	uint32_t ident_backoff_ms; /**< Pause after a failure; 0: none yet */
@@ -148,6 +150,10 @@ typedef struct er_gateway_node {
 	atomic_uint child_frame_head;
 	atomic_uint child_frame_tail;
 	hal_can_frame_t child_frames[ER_GATEWAY_CHILD_QUEUE_SIZE];
+	/** Counts the resets of the slot; a queued frame carries the value it
+	 *  was accepted under and is dropped once that is outdated. */
+	atomic_uint child_frame_generation;
+	uint8_t child_frame_generations[ER_GATEWAY_CHILD_QUEUE_SIZE];
 	er_gateway_child_tpdo_state_t child_tpdos[ER_GATEWAY_CHILD_TPDOS_MAX];
 	hq_integration_child_t child;
 	char contract_rev[9];
@@ -192,7 +198,7 @@ typedef struct er_gateway {
 	hq_can_consumer_t nmt_consumer;
 	hq_can_consumer_t child_consumer;
 	bool child_consumer_active;
-	atomic_flag child_command_lock;
+	osal_mutex_id_t command_mutex; /**< Guards the command queues */
 	bool child_command_registered;
 	bool controller_heartbeat_registered;
 	bool entity_handler_registered;
