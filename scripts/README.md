@@ -38,6 +38,11 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
   image of the M2 exit criterion, and the profile's test tree is its complete
   test set (platform core, domain logic, `core_cli` smoke test, the pure-logic
   Home Assistant discovery test and the `hq_cmd` self-test).
+- Runs the tests (`ctest -L "unit|escape_room|nodered|domain"`) of the profiles
+  listed in the `TEST_PROFILES` variable at the top of the script
+  (`posix_nodered`, `escape_room_gateway`, `escape_room_node`,
+  `escape_room_node_mqtt`); a failing test fails the profile. To test another
+  profile, add its defconfig name to that variable.
 - Runs every defconfig in `tests/config_negative/` through the CMake configure
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).

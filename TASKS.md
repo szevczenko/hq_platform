@@ -597,7 +597,7 @@ may change them before the task that implements them starts:
 Common rule for this package: a fixed bug gets a test that fails before the
 fix and passes after it.
 
-## [ ] TASK-671 — Run the escape-room and Node-RED test suites in their own profiles
+## [x] TASK-671 — Run the escape-room and Node-RED test suites in their own profiles
 
 The profile gate builds `posix_nodered` and the escape-room profiles but runs no
 test in them, so `hq_nodered_tests` fails in its own profile unnoticed.

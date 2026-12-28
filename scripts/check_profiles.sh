@@ -77,6 +77,12 @@ NEGATIVE_DIR="${PROJECT_DIR}/tests/config_negative"
 BUILD_ROOT="${HQ_PROFILE_BUILD_DIR:-${PROJECT_DIR}/build_profiles}"
 ESP_TARGET="${IDF_TARGET:-esp32}"
 
+# Profiles whose tests run in the gate besides the *_core_only ones (basename of
+# the defconfig). Each is configured with HQ_BUILD_TESTS=ON like every POSIX
+# profile and runs the labels below that exist in its build tree.
+TEST_PROFILES="posix_nodered.defconfig escape_room_gateway.defconfig escape_room_node.defconfig escape_room_node_mqtt.defconfig"
+TEST_PROFILE_LABELS="unit|escape_room|nodered|domain"
+
 PASSED=0
 FAILED=0
 SKIPPED=0
@@ -243,19 +249,31 @@ build_posix_profile() {
   run_escape_room_tests "$defconfig" "$build_dir"
 }
 
-# The full host image (`posix`) is the only profile that links the escape-room
-# reference (CAN + CANopen + puzzle + liveness) together with the examples, so
-# its end-to-end test runs here, in the gate.
+# The profiles listed in TEST_PROFILES run their tests here, in the gate: a
+# profile that only builds can still ship a test that fails in that
+# configuration (message sizes, optional components).
 run_escape_room_tests() {
   local defconfig=$1 build_dir=$2
   local log="${build_dir}.log"
+  local name
+  name="$(basename "$defconfig")"
 
-  [ "$(basename "$defconfig")" = "posix.defconfig" ] || return 0
+  local labels="$TEST_PROFILE_LABELS"
 
-  if ctest --test-dir "$build_dir" -L escape_room --output-on-failure >>"$log" 2>&1; then
-    ok "escape-room tests $(basename "$defconfig")"
+  case " $TEST_PROFILES " in
+    *" $name "*) ;;
+    *)
+      # The full host image keeps its end-to-end escape-room test only.
+      [ "$name" = "posix.defconfig" ] || return 0
+      labels="escape_room"
+      ;;
+  esac
+
+  if ctest --test-dir "$build_dir" -L "$labels" \
+      --output-on-failure >>"$log" 2>&1; then
+    ok "profile tests $name ($(grep -E 'tests passed' "$log" | tail -n 1))"
   else
-    failed "escape-room tests $(basename "$defconfig")"
+    failed "profile tests $name"
     show_log "$log"
   fi
 }

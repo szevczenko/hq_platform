@@ -1047,7 +1047,7 @@ record_command(const hq_integration_command_t *command, char *response_json,
 static const char *command_envelope(const char *command_id, const char *corr_id,
 				    const char *params)
 {
-	static char buffer[1024];
+	static char buffer[CONFIG_MQTT_APP_MESSAGE_MAX_LEN + 256];
 
 	(void)snprintf(buffer, sizeof(buffer),
 		       "{\"v\":1,\"ts\":123,\"command_id\":\"%s\","
@@ -1472,12 +1472,14 @@ static void test_a_command_larger_than_512_bytes_is_accepted(void)
 }
 
 /* No local limit below the transport bound rejects a command: a corr_id
- * longer than half of one message (768 bytes by default) is still a valid
+ * longer than half of one message  is still a valid
  * identity when the complete envelope fits one message. The handler runs and
  * the complete identifier is echoed. */
 static void test_command_corr_id_longer_than_half_a_message_is_accepted(void)
 {
-	char corr_id[800];
+	/* Longer than half of one message, short enough that the envelope
+	 * (about 110 bytes of framing) still fits one message. */
+	char corr_id[CONFIG_MQTT_APP_MESSAGE_MAX_LEN / 2u + 64u];
 	const char *envelope;
 	int base;
 
