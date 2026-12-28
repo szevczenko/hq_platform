@@ -390,6 +390,36 @@ static void test_input_edge_is_carried_by_generated_tpdo(void)
 	TEST_ASSERT_EQUAL_UINT8(1u, frame.data[IN1_ACTIVE_OFFSET]);
 }
 
+static size_t rx_count(uint32_t id, const hal_can_frame_t *expected)
+{
+	size_t matches = 0u;
+	size_t index;
+
+	pthread_mutex_lock(&s_log.lock);
+	for (index = 0u; index < s_log.count; index++) {
+		const hal_can_frame_t *frame = &s_log.frames[index];
+
+		if (frame->id == id && frame->len == expected->len &&
+		    memcmp(frame->data, expected->data, expected->len) == 0) {
+			matches++;
+		}
+	}
+	pthread_mutex_unlock(&s_log.lock);
+	return matches;
+}
+
+static void test_unchanged_node_repeats_its_tpdo_on_the_event_timer(void)
+{
+	hal_can_frame_t unchanged = { .len = IN1_TPDO_SIZE };
+
+	pump(20u);
+	rx_clear();
+	/* Two periods of the default 1000 ms event timer, nothing changes. */
+	pump(2200u);
+	TEST_ASSERT_GREATER_OR_EQUAL_size_t(2u,
+					    rx_count(IN1_TPDO_ID, &unchanged));
+}
+
 static void test_game_master_heartbeat_supervises_failsafe(void)
 {
 	uint8_t active = 1u;
@@ -422,6 +452,7 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_sdo_command_drives_output_pin);
 	RUN_TEST(test_input_edge_is_carried_by_generated_tpdo);
+	RUN_TEST(test_unchanged_node_repeats_its_tpdo_on_the_event_timer);
 	RUN_TEST(test_game_master_heartbeat_supervises_failsafe);
 	return UNITY_END();
 }

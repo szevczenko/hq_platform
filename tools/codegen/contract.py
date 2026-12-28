@@ -45,6 +45,10 @@ DEVICE_SCHEMA_VERSION = 2
 COMMAND_NAME_MAX_LEN = 48
 #: Device-level command every device has; a contract may not declare it.
 CONFIGURE_COMMAND_ID = "configure"
+
+#: Default of ``canopen.tpdo_event_timer_ms``: the period after which a TPDO is
+#: repeated without a change.
+DEFAULT_TPDO_EVENT_TIMER_MS = 1000
 #: Value range of the C type generated for each integer field type.
 INTEGER_RANGES = {"uint": (0, 2**32 - 1), "int": (-(2**31), 2**31 - 1)}
 
@@ -85,6 +89,7 @@ class CanopenConfig:
     vendor_id: int = 0
     product_code: int | None = None
     extra_tpdo_cob_ids: tuple[int, ...] = ()
+    tpdo_event_timer_ms: int = DEFAULT_TPDO_EVENT_TIMER_MS
 
 
 @dataclass(frozen=True)
@@ -696,6 +701,9 @@ def _build_canopen(
         vendor_id=raw.get("vendor_id", 0),
         product_code=raw.get("product_code", int(revision, 16)),
         extra_tpdo_cob_ids=tuple(raw.get("extra_tpdo_cob_ids", ())),
+        tpdo_event_timer_ms=int(
+            raw.get("tpdo_event_timer_ms", DEFAULT_TPDO_EVENT_TIMER_MS)
+        ),
     )
 
 
