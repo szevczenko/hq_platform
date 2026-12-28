@@ -1,7 +1,7 @@
 # Escape-room gateway (examples/escape_room): CANopen children on one side and
 # the gateway's own entity contract on the other. POSIX host build; the broker
 # is reached at ER_MQTT_URL through hq_nodered. er_device owns heartbeat
-# supervision through hq_liveness, so the adapter's separate timeout is disabled.
+# supervision through hq_liveness.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n
@@ -22,7 +22,6 @@ CONFIG_HQ_ENTITY_BLOCKS=y
 CONFIG_HQ_INPUT=y
 CONFIG_HQ_OUTPUT=y
 CONFIG_HQ_ENTITY_MQTT=y
-CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS=0
 CONFIG_HQ_ENTITY_CANOPEN=y
 
 # --- network and MQTT ------------------------------------------------------

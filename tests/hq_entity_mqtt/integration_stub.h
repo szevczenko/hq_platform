@@ -74,6 +74,8 @@ typedef struct {
 	hq_integration_command_result_t result_outcomes[STUB_MAX_PUBLICATIONS];
 	char result_responses[STUB_MAX_PUBLICATIONS][HQ_INTEGRATION_RESPONSE_MAX_BYTES];
 	size_t result_count;
+	/** Deferred results refused as a lost session; the token stays valid. */
+	int result_failures_left;
 } hq_integration_stub_t;
 
 extern hq_integration_stub_t hq_integration_stub;

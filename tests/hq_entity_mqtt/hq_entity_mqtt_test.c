@@ -413,40 +413,116 @@ static void test_failed_event_publication_is_retried(void)
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.event_count);
 }
 
-static void test_heartbeat_is_deferred_and_timeout_enters_failsafe(void)
+static unsigned int observed_heartbeats;
+
+static void count_heartbeat(uint32_t seq, void *user)
 {
-	cJSON *root;
+	(void)seq;
+	(void)user;
+	observed_heartbeats++;
+}
 
-	if (CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS == 0) {
-		TEST_IGNORE_MESSAGE("heartbeat timeout is disabled in this profile");
-	}
+static void test_heartbeat_only_reaches_the_observer(void)
+{
 	drain_initial_state();
+	observed_heartbeats = 0u;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_entity_mqtt_set_heartbeat_observer(
+				      &dev, count_heartbeat, NULL));
 	integration_stub_deliver_heartbeat(7u);
-	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
+	TEST_ASSERT_EQUAL_UINT(0u, observed_heartbeats);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 100u));
-	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
-	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
-
-	integration_stub_deliver_heartbeat(7u);
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 200u));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
-			      hq_entity_mqtt_step(&dev, 100u +
-							 CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS - 1u));
-	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
-			      hq_entity_mqtt_step(&dev, 100u +
-							 CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS));
+	TEST_ASSERT_EQUAL_UINT(1u, observed_heartbeats);
 	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
-	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&dev));
-	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.state_count);
-	root = parse_document(hq_integration_stub.states[0]);
-	TEST_ASSERT_TRUE(cJSON_IsTrue(object_member(root, "failsafe")));
-	cJSON_Delete(root);
 
-	integration_stub_deliver_heartbeat(8u);
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 5000u));
+	/* The adapter has no timeout of its own. */
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_game_active(&dev, true));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_entity_mqtt_step(&dev, 3600000u));
 	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
-	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
+}
+
+static void assert_refused(const char *name, const char *payload,
+			   const char *code)
+{
+	cJSON *response;
+
+	hq_integration_stub.result_count = 0u;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_REJECTED,
+			      integration_stub_deliver_command(name, payload));
+	response = parse_document(hq_integration_stub.callback_response);
+	TEST_ASSERT_EQUAL_STRING(code, object_member(response, "code")->valuestring);
+	cJSON_Delete(response);
+}
+
+static void test_oversized_command_is_answered_malformed(void)
+{
+	static char payload[HQ_ENTITY_MQTT_COMMAND_PAYLOAD_MAX_BYTES + 1u];
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 2u];
+
+	drain_initial_state();
+	memset(name, 'n', sizeof(name) - 1u);
+	name[sizeof(name) - 1u] = '\0';
+	assert_refused(name, "{}", "malformed");
+
+	memset(payload, ' ', sizeof(payload) - 1u);
+	payload[0] = '{';
+	payload[sizeof(payload) - 2u] = '}';
+	payload[sizeof(payload) - 1u] = '\0';
+	assert_refused("out.set", payload, "malformed");
+}
+
+static void test_every_overflow_is_reported_in_the_same_step(void)
+{
+	size_t index;
+
+	drain_initial_state();
+	for (index = 0; index <= HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE; index++) {
+		(void)integration_stub_deliver_command("out.set", "{\"on\":true}");
+	}
+	for (index = 0; index <= HQ_ENTITY_MQTT_EVENT_QUEUE_SIZE; index++) {
+		TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+				      hq_entity_emit(&dev, "out", "changed", NULL,
+						     0u));
+	}
+	for (index = 0; index <= HQ_ENTITY_MQTT_HEARTBEAT_QUEUE_SIZE; index++) {
+		integration_stub_deliver_heartbeat((uint32_t)index);
+	}
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
+			      hq_entity_mqtt_step(&dev, 1u));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 2u));
+}
+
+static void test_unpublished_result_is_published_by_a_later_step(void)
+{
+	cJSON *response;
+
+	drain_initial_state();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_command("out.set", "{\"on\":true}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_command("out.reject", "{}"));
+	hq_integration_stub.result_failures_left = 2;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT,
+			      hq_entity_mqtt_step(&dev, 1u));
+	TEST_ASSERT_EQUAL_UINT(2u, handler_calls);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT,
+			      hq_entity_mqtt_step(&dev, 2u));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 3u));
+	TEST_ASSERT_EQUAL_UINT(2u, handler_calls);
+	TEST_ASSERT_EQUAL_UINT(2u, hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	response = parse_document(hq_integration_stub.result_responses[0]);
+	TEST_ASSERT_EQUAL_STRING("ok", object_member(response, "code")->valuestring);
+	cJSON_Delete(response);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_REJECTED,
+			      hq_integration_stub.result_outcomes[1]);
 }
 
 static void test_command_ring_accepts_its_bound_and_rejects_overflow(void)
@@ -466,6 +542,8 @@ static void test_command_ring_accepts_its_bound_and_rejects_overflow(void)
 		integration_stub_deliver_command("out.set", "{\"on\":true}"));
 	TEST_ASSERT_EQUAL_UINT(0u, handler_calls);
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.result_count);
+	TEST_ASSERT_NOT_NULL(strstr(hq_integration_stub.result_responses[0],
+				    "\"code\":\"busy\""));
 
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
 			      hq_entity_mqtt_step(&dev, 1u));
@@ -495,7 +573,10 @@ int main(void)
 	RUN_TEST(test_configure_command_uses_entity_runtime);
 	RUN_TEST(test_events_are_serialized_and_forwarded_from_step);
 	RUN_TEST(test_failed_event_publication_is_retried);
-	RUN_TEST(test_heartbeat_is_deferred_and_timeout_enters_failsafe);
+	RUN_TEST(test_heartbeat_only_reaches_the_observer);
+	RUN_TEST(test_oversized_command_is_answered_malformed);
+	RUN_TEST(test_every_overflow_is_reported_in_the_same_step);
+	RUN_TEST(test_unpublished_result_is_published_by_a_later_step);
 	RUN_TEST(test_command_ring_accepts_its_bound_and_rejects_overflow);
 	RUN_TEST(test_stop_unregisters_callbacks);
 	return UNITY_END();

@@ -137,66 +137,91 @@ static void test_command_drives_output_pin(void)
 	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
 }
 
-static void test_heartbeat_loss_while_active_enters_failsafe(void)
+static void command(const char *name, const char *payload)
 {
-	integration_stub_deliver_heartbeat(1u);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_DEFERRED,
+			      integration_stub_deliver_command(name, payload));
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
-	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
-
-	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_COMMAND_DEFERRED,
-		integration_stub_deliver_command("out1.set", "{\"on\":true}"));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
-
-	s_now_ms = HEARTBEAT_TIMEOUT_MS + 1u;
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
-	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_device.dev));
-	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
 }
 
-static void test_heartbeat_recovery_rearms_failsafe(void)
+static void heartbeat(uint32_t seq)
 {
-	integration_stub_deliver_heartbeat(1u);
+	integration_stub_deliver_heartbeat(seq);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_COMMAND_DEFERRED,
-		integration_stub_deliver_command("out1.set", "{\"on\":true}"));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+}
 
-	s_now_ms = HEARTBEAT_TIMEOUT_MS + 1u;
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
-	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
-
-	integration_stub_deliver_heartbeat(2u);
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
-	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
-	TEST_ASSERT_EQUAL_INT(
-		HQ_INTEGRATION_COMMAND_DEFERRED,
-		integration_stub_deliver_command("out1.set", "{\"on\":true}"));
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
-	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
-
+static void lose_heartbeat(void)
+{
 	s_now_ms += HEARTBEAT_TIMEOUT_MS + 1u;
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
+}
+
+static void start_game_and_drive_output(void)
+{
+	command("game", "{\"active\":true}");
+	heartbeat(1u);
+	command("out1.set", "{\"on\":true}");
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+}
+
+static void test_heartbeat_loss_while_active_enters_failsafe(void)
+{
+	start_game_and_drive_output();
+	lose_heartbeat();
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_returning_heartbeat_clears_the_latch_and_moves_no_output(void)
+{
+	start_game_and_drive_output();
+	lose_heartbeat();
+
+	heartbeat(2u);
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+
+	/* The watchdog supervises the recovered heartbeat again. */
+	command("out1.set", "{\"on\":true}");
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+	lose_heartbeat();
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_heartbeat_while_not_active_changes_nothing(void)
+{
+	start_game_and_drive_output();
+	lose_heartbeat();
+	command("game", "{\"active\":false}");
+
+	heartbeat(2u);
 	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
 	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_device.dev));
 	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
 }
 
-static void test_heartbeat_loss_while_inactive_does_not_enter_failsafe(void)
+static void test_reset_clears_the_latch_and_supervision_restarts(void)
 {
-	integration_stub_deliver_heartbeat(1u);
-	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
+	start_game_and_drive_output();
+	lose_heartbeat();
+
+	command("reset", "{}");
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
 	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
 
-	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      hq_entity_set_game_active(&s_device.dev, false));
+	/* Still no heartbeat: the latch is set again after the timeout. */
+	lose_heartbeat();
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
+}
+
+static void test_heartbeat_never_makes_the_game_active(void)
+{
+	heartbeat(1u);
+	heartbeat(2u);
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_device.dev));
 	s_now_ms = HEARTBEAT_TIMEOUT_MS * 4u;
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
 	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
@@ -325,8 +350,10 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_command_drives_output_pin);
 	RUN_TEST(test_heartbeat_loss_while_active_enters_failsafe);
-	RUN_TEST(test_heartbeat_recovery_rearms_failsafe);
-	RUN_TEST(test_heartbeat_loss_while_inactive_does_not_enter_failsafe);
+	RUN_TEST(test_returning_heartbeat_clears_the_latch_and_moves_no_output);
+	RUN_TEST(test_heartbeat_while_not_active_changes_nothing);
+	RUN_TEST(test_reset_clears_the_latch_and_supervision_restarts);
+	RUN_TEST(test_heartbeat_never_makes_the_game_active);
 	RUN_TEST(test_first_boot_uses_contract_defaults);
 	RUN_TEST(test_configured_parameters_survive_a_restart);
 	RUN_TEST(test_invalid_stored_value_keeps_the_other_parameters);

@@ -3591,6 +3591,55 @@ static void test_a_completion_after_the_deadline_is_ignored(void)
 	assert_command_result(&record, "corr-slow", false, "timeout");
 }
 
+/* A completion the session cannot carry keeps its token and can be repeated. */
+static void test_a_completion_without_a_session_can_be_repeated(void)
+{
+	mock_publish_record_t record;
+	int base = defer_one_command();
+	int sent;
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_CONNECTED,
+		hq_integration_publish_deferred_result(
+			s_command.defer_token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+			"{\"code\":\"ok\"}"));
+	TEST_ASSERT_EQUAL_INT(base, mqtt_app_mock_publish_count());
+	mqtt_app_mock_simulate_connect();
+	sent = mqtt_app_mock_publish_count();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_deferred_result(
+			s_command.defer_token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+			"{\"code\":\"ok\"}"));
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(sent, &record));
+	assert_command_result(&record, "corr-slow", true, "ok");
+}
+
+/* Without a repeat the deadline publishes the completion, not `timeout`. */
+static void test_a_held_completion_is_published_at_the_deadline(void)
+{
+	mock_publish_record_t record;
+	int sent;
+
+	(void)defer_one_command();
+	mqtt_app_mock_simulate_remote_disconnect();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_NOT_CONNECTED,
+		hq_integration_publish_deferred_result(
+			s_command.defer_token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+			"{\"code\":\"ok\"}"));
+	mqtt_app_mock_simulate_connect();
+	use_uptime(1000u + CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS);
+	(void)osal_task_delay_ms(200u);
+	sent = mqtt_app_mock_publish_count();
+	deliver_command("out1.set",
+			command_envelope("cmd-slow", "corr-again", "{}"));
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(sent, &record));
+	assert_command_result(&record, "corr-again", true, "ok");
+	TEST_ASSERT_EQUAL_UINT(1u, s_command.calls);
+}
+
 static void test_child_calls_require_initialization(void)
 {
 	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
@@ -5634,6 +5683,8 @@ int main(int argc, char **argv)
 	RUN_TEST(test_a_command_without_a_handler_is_answered_unknown_command);
 	RUN_TEST(test_a_deferred_command_not_completed_in_time_is_answered_timeout);
 	RUN_TEST(test_a_completion_after_the_deadline_is_ignored);
+	RUN_TEST(test_a_completion_without_a_session_can_be_repeated);
+	RUN_TEST(test_a_held_completion_is_published_at_the_deadline);
 	RUN_TEST(test_malformed_command_envelopes_are_rejected);
 	RUN_TEST(test_command_with_an_embedded_nul_is_rejected);
 	RUN_TEST(test_command_echoes_a_long_corr_id_completely);

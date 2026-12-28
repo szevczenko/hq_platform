@@ -732,7 +732,10 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
  *
  * Called from the application stepping context, never from the command
  * callback. @p defer_token is the opaque value copied from
- * hq_integration_command_t::defer_token and is consumed by this call.
+ * hq_integration_command_t::defer_token and is consumed by this call, except
+ * when it returns #HQ_INTEGRATION_ERR_NOT_CONNECTED,
+ * #HQ_INTEGRATION_ERR_TRANSPORT or #HQ_INTEGRATION_ERR_NO_RESOURCE: the result
+ * was not sent, the token stays valid and the call can be repeated.
  * @p result must be ACCEPTED or REJECTED. @p response_json has the same JSON
  * and #HQ_INTEGRATION_RESPONSE_MAX_BYTES bounds as the synchronous response
  * buffer; NULL or "" selects the integration default.

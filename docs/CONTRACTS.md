@@ -245,7 +245,7 @@ is rejected. An entity type may declare `reset` or `game`: its wire name is
 listed under `device_commands` of the catalogue.
 
 Fail-safe is a latch. `reset` clears it, and so may the application (its
-heartbeat watchdog) while the game is still active. Clearing the latch moves no
+heartbeat watchdog, when the heartbeat returns) while the game is still active. Clearing the latch moves no
 output and does not change whether the game is active. While it is latched,
 `set` and `pulse` of an `output` entity are rejected with code `failsafe`;
 `configure` stays allowed and a changed parameter of an entity is applied to

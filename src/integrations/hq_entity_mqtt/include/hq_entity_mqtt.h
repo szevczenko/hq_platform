@@ -22,9 +22,10 @@ typedef void (*hq_entity_mqtt_heartbeat_observer_fn_t)(uint32_t seq, void *user)
 
 /**
  * Set or clear the stepping-context heartbeat observer.  The adapter owns the
- * transport registration; the observer runs after a new sequence has marked
- * the device game-active, never in the transport callback.  Call after
- * hq_entity_mqtt_start().
+ * transport registration; the observer runs in hq_entity_mqtt_step(), never
+ * in the transport callback.  Supervising the heartbeat is the application's
+ * job: the adapter has no timeout and a heartbeat changes nothing in the
+ * entity device.  Call after hq_entity_mqtt_start().
  */
 hq_integration_result_t hq_entity_mqtt_set_heartbeat_observer(
 	hq_entity_t *dev, hq_entity_mqtt_heartbeat_observer_fn_t observer, void *user);
@@ -64,16 +65,17 @@ hq_integration_result_t hq_entity_mqtt_start(hq_entity_t *dev);
  * an optional "params" object keyed by <entity>.<parameter> (or by the plain
  * identifier for device parameters).
  *
- * A new heartbeat sequence marks the game active and refreshes the timeout.
- * While active, CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS expires into the
- * entity fail-safe state; zero disables that timeout. now_ms is the monotonic
- * millisecond clock used for this timeout and is wrap-safe.
+ * The game becomes active only through the "game" command. now_ms is not
+ * used by the adapter.
  *
  * The first error is returned after all pending work has been attempted.
- * Accepted command callbacks only enqueue work. A command that cannot fit the
- * bounded queue or its public payload bound is rejected as backpressure;
- * every accepted command is dispatched and answered here, never in its
- * transport callback.
+ * Accepted command callbacks only enqueue work. A command is rejected with
+ * code "busy" when the bounded queue is full and "malformed" when its name or
+ * payload exceeds the public bound; every accepted command is dispatched and
+ * answered here, never in its transport callback. A result the integration
+ * cannot send is kept and published by a later step; the command is not
+ * executed again. While HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE results wait,
+ * further commands are not executed.
  */
 hq_integration_result_t hq_entity_mqtt_step(hq_entity_t *dev, uint32_t now_ms);
 

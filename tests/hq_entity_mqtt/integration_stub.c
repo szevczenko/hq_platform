@@ -316,6 +316,10 @@ hq_integration_result_t hq_integration_publish_deferred_result(
 {
 	size_t index;
 
+	if (hq_integration_stub.result_failures_left > 0) {
+		hq_integration_stub.result_failures_left--;
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
 	for (index = 0; index < STUB_MAX_TOKENS; index++) {
 		if (hq_integration_stub.token_active[index] &&
 		    hq_integration_stub.tokens[index] == defer_token) {
