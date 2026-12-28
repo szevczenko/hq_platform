@@ -43,6 +43,28 @@ static size_t tpdo_index(const hq_can_gateway_device_t *device, uint8_t node_id,
 	return ER_GATEWAY_CHILD_TPDOS_MAX;
 }
 
+static bool is_fifo_frame(const hq_can_gateway_device_t *device,
+			  uint8_t node_id, uint32_t can_id)
+{
+	return device->event_fifo_cob_id_base != 0u &&
+	       can_id == (uint32_t)device->event_fifo_cob_id_base + node_id;
+}
+
+static void process_fifo_frame(er_gateway_node_t *node,
+			       const hal_can_frame_t *frame)
+{
+	uint16_t lost;
+
+	if (frame->len < HQ_CAN_GATEWAY_FIFO_TPDO_SIZE) {
+		return;
+	}
+	lost = (uint16_t)(frame->data[4] | ((uint16_t)frame->data[5] << 8));
+	if (lost != node->child_events_lost) {
+		node->child_events_lost = lost;
+		node->child_state_dirty = true;
+	}
+}
+
 void er_gateway_child_init_node(er_gateway_node_t *node)
 {
 	er_gateway_command_init_node(node);
@@ -67,6 +89,7 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	node->child_online_valid = false;
 	node->child_state_dirty = false;
 	node->child_state_published = false;
+	node->child_events_lost = 0u;
 	node->child_initial_tpdo_index = 0u;
 	node->child_initial_field_index = 0u;
 	node->child_initial_sdo_active = false;
@@ -110,6 +133,7 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	node->child_online_valid = false;
 	node->child_state_dirty = false;
 	node->child_state_published = false;
+	node->child_events_lost = 0u;
 	node->child_initial_tpdo_index = 0u;
 	node->child_initial_field_index = 0u;
 	node->child_initial_sdo_active = false;
@@ -225,8 +249,10 @@ void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		}
 		device = node_device(node);
 		if (device == NULL ||
-		    tpdo_index(device, atomic_load(&node->node_id), frame->id) >=
-			    ER_GATEWAY_CHILD_TPDOS_MAX) {
+		    (tpdo_index(device, atomic_load(&node->node_id), frame->id) >=
+			     ER_GATEWAY_CHILD_TPDOS_MAX &&
+		     !is_fifo_frame(device, atomic_load(&node->node_id),
+				    frame->id))) {
 			continue;
 		}
 		er_gateway_child_frame_push(node, frame, generation);
@@ -371,6 +397,17 @@ build_state_document(const hq_can_gateway_device_t *device,
 			    !json_add_value(entity, &values[value_index])) {
 				goto done;
 			}
+		}
+	}
+	/* An object like the entities beside it, so that the document stays a
+	 * valid set of entity states for every integration. */
+	if (node->child_events_lost > 0u) {
+		cJSON *lost = json_entity(root, "events_lost");
+
+		if (lost == NULL ||
+		    cJSON_AddNumberToObject(lost, "count",
+					    node->child_events_lost) == NULL) {
+			goto done;
 		}
 	}
 	printed = cJSON_PrintUnformatted(root);
@@ -915,6 +952,10 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 					  &node->child_frame_generation,
 					  memory_order_relaxed)) {
 			/* Accepted for an earlier user of the slot. */
+			continue;
+		}
+		if (is_fifo_frame(device, node->node_id, frame.id)) {
+			process_fifo_frame(node, &frame);
 			continue;
 		}
 		index = tpdo_index(device, node->node_id, frame.id);

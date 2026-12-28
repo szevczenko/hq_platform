@@ -1019,6 +1019,130 @@ static void test_rejected_event_leaves_record_untouched(void)
 	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
 }
 
+/* ---- event FIFO --------------------------------------------------------- */
+
+#define FIFO_INDEX HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_EVENT_FIFO_INDEX
+#define FIFO_TPDO_ID \
+	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_EVENT_FIFO_TPDO_COB_ID_BASE + NODE_ID)
+#define FIFO_DEPTH 8u
+
+static void emit_tag(unsigned int number)
+{
+	char uid[3];
+	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
+				   .as.string = uid };
+
+	(void)snprintf(uid, sizeof(uid), "%02x", number);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_emit(&s_dev, "reader", "tag_detected",
+					     &data, 1u));
+}
+
+static uint32_t fifo_u32(uint8_t subindex)
+{
+	uint32_t value = 0u;
+
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(OD_find(OD, FIFO_INDEX),
+						 subindex, &value, true));
+	return value;
+}
+
+static void fifo_acknowledge(uint32_t seq)
+{
+	uint8_t data[4];
+
+	put_u32(data, seq);
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_expedited(FIFO_INDEX, 6u, data, 4u));
+}
+
+/* The oldest record holds the tag_detected number @p number. */
+static void expect_oldest_tag(uint32_t seq, unsigned int number)
+{
+	uint8_t data[8] = { 0 };
+	const uint8_t expected[8] = { 1u, (uint8_t)number };
+	uint8_t entity = 0xFFu;
+	uint8_t code = 0u;
+	uint8_t length = 0u;
+	OD_entry_t *fifo = OD_find(OD, FIFO_INDEX);
+
+	TEST_ASSERT_EQUAL_UINT32(seq, fifo_u32(1u));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 2u, &entity, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 3u, &code, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 4u, &length, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(fifo, 5u, data, 8u, true));
+	TEST_ASSERT_EQUAL_UINT8(0u, entity);
+	TEST_ASSERT_EQUAL_UINT8(1u, code);
+	TEST_ASSERT_EQUAL_UINT8(8u, length);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, data, 8u);
+}
+
+static void test_events_of_one_step_are_delivered_in_order(void)
+{
+	hal_can_frame_t frame;
+	unsigned int number;
+
+	TEST_ASSERT_EQUAL_UINT32(0u, fifo_u32(1u));
+	rx_clear();
+	for (number = 1u; number <= FIFO_DEPTH; number++) {
+		emit_tag(number);
+	}
+	pump(10u);
+	TEST_ASSERT_TRUE(rx_find_last(FIFO_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT8(6u, frame.len);
+	TEST_ASSERT_EQUAL_UINT32(FIFO_DEPTH, get_u32(frame.data));
+	TEST_ASSERT_EQUAL_UINT8(0u, frame.data[4]);
+	for (number = 1u; number <= FIFO_DEPTH; number++) {
+		expect_oldest_tag(number, number);
+		fifo_acknowledge(number);
+	}
+	TEST_ASSERT_EQUAL_UINT32(0u, fifo_u32(1u));
+	TEST_ASSERT_EQUAL_UINT32(FIFO_DEPTH, fifo_u32(7u));
+	TEST_ASSERT_EQUAL_UINT32(0u, hq_entity_canopen_events_lost(&s_dev));
+}
+
+static void test_full_event_fifo_counts_the_lost_events(void)
+{
+	hal_can_frame_t frame;
+	unsigned int number;
+	uint16_t lost = 0u;
+
+	for (number = 1u; number <= FIFO_DEPTH + 2u; number++) {
+		emit_tag(number);
+	}
+	pump(10u);
+	TEST_ASSERT_EQUAL_UINT32(2u, hq_entity_canopen_events_lost(&s_dev));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u16(OD_find(OD, FIFO_INDEX), 8u,
+						 &lost, true));
+	TEST_ASSERT_EQUAL_UINT16(2u, lost);
+	TEST_ASSERT_TRUE(rx_find_last(FIFO_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT32(FIFO_DEPTH, get_u32(frame.data));
+	TEST_ASSERT_EQUAL_UINT8(2u, frame.data[4]);
+	/* The oldest records stay; a freed place takes the next event. */
+	expect_oldest_tag(1u, 1u);
+	fifo_acknowledge(1u);
+	emit_tag(20u);
+	for (number = 2u; number <= FIFO_DEPTH; number++) {
+		fifo_acknowledge(number);
+	}
+	expect_oldest_tag(FIFO_DEPTH + 1u, 20u);
+}
+
+static void test_acknowledge_of_a_wrong_seq_is_ignored(void)
+{
+	emit_tag(1u);
+	emit_tag(2u);
+	fifo_acknowledge(0u);
+	fifo_acknowledge(2u);
+	fifo_acknowledge(77u);
+	expect_oldest_tag(1u, 1u);
+	fifo_acknowledge(1u);
+	expect_oldest_tag(2u, 2u);
+	fifo_acknowledge(2u);
+	fifo_acknowledge(2u);
+	TEST_ASSERT_EQUAL_UINT32(0u, fifo_u32(1u));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1041,5 +1165,8 @@ int main(void)
 	RUN_TEST(test_rejected_event_leaves_record_untouched);
 	RUN_TEST(test_four_byte_uid_reaches_the_dictionary);
 	RUN_TEST(test_ten_byte_uid_is_refused_and_counted);
+	RUN_TEST(test_events_of_one_step_are_delivered_in_order);
+	RUN_TEST(test_full_event_fifo_counts_the_lost_events);
+	RUN_TEST(test_acknowledge_of_a_wrong_seq_is_ignored);
 	return UNITY_END();
 }

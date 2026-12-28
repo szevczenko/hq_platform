@@ -34,6 +34,9 @@ LIVENESS_TIMEOUT_INDEX = 0x2000
 GAME_ACTIVE_INDEX = 0x2001
 FAILSAFE_INDEX = 0x2002
 RESET_INDEX = 0x2003
+#: The event FIFO of a device with events: the oldest unacknowledged record,
+#: the acknowledge object and the two values of the FIFO TPDO.
+EVENT_FIFO_INDEX = 0x2004
 #: Implicit device commands that are invoked through a device object instead of
 #: a command record. ``configure`` has neither: it writes a parameter object.
 IMPLICIT_COMMAND_INDICES = {
@@ -55,6 +58,11 @@ RESERVED_COB_ID_BASE_RANGES = (
     (0x700, 0x7FF, "heartbeat/LSS"),
 )
 MAX_TPDO_SIZE = 8
+#: Most TPDOs of entities the gateway decodes (``HQ_INTEGRATION_ENTITIES_MAX``);
+#: the TPDO of the event FIFO is handled apart and does not count.
+MAX_ENTITY_TPDOS = 8
+#: State document member of a CAN child that no entity may take as its id.
+EVENTS_LOST_MEMBER = "events_lost"
 #: Data bytes of an event record that travels in a TPDO beside ``seq`` and
 #: ``code`` (an entity without state).
 EVENT_DATA_SIZE = 6
@@ -115,7 +123,10 @@ class TPDOEntry:
 
 @dataclass(frozen=True)
 class TPDO:
-    """One entity's transmit PDO and its packed payload layout."""
+    """One transmit PDO and its packed payload layout.
+
+    ``entity`` is empty for the device TPDO of the event FIFO.
+    """
 
     entity: str
     number: int
@@ -130,6 +141,10 @@ class TPDO:
     @property
     def mapping_index(self) -> int:
         return TPDO_MAPPING_BASE + self.number - 1
+
+    @property
+    def event_fifo(self) -> bool:
+        return not self.entity
 
 
 @dataclass(frozen=True)
@@ -329,6 +344,20 @@ def validate_mapping(device: DeviceContract) -> list[str]:
         elif entity.events:
             tpdo_count += 1
 
+    for entity in device.entities:
+        if entity.id == EVENTS_LOST_MEMBER:
+            error(
+                f"entity id '{EVENTS_LOST_MEMBER}' is taken by the event FIFO "
+                "overflow counter in the state document"
+            )
+    if tpdo_count > MAX_ENTITY_TPDOS:
+        error(
+            f"entities need {tpdo_count} TPDOs; the gateway decodes at most "
+            f"{MAX_ENTITY_TPDOS}"
+        )
+    if any(entity.events for entity in device.entities):
+        tpdo_count += 1  # the event FIFO
+
     for command in commands:
         if len(command.params) + 1 > MAX_SUBINDEX:
             error(
@@ -403,6 +432,34 @@ def _fixed_object(
         wire_name=wire_name,
         member=member,
     )
+
+
+def _event_fifo_objects() -> list[ObjectEntry]:
+    """Objects of the event FIFO; the last two are the ones its TPDO maps."""
+
+    layout = (
+        ("seq", "uint32", 4, "ro"),
+        ("entity", "uint8", 1, "ro"),
+        ("code", "uint8", 1, "ro"),
+        ("length", "uint8", 1, "ro"),
+        ("data", "octet_string", EVENT_RECORD_DATA_SIZE, "ro"),
+        ("ack", "uint32", 4, "wo"),
+        ("newest", "uint32", 4, "ro"),
+        ("lost", "uint16", 2, "ro"),
+    )
+    return [
+        _fixed_object(
+            EVENT_FIFO_INDEX,
+            f"event_fifo.{member}",
+            data_type,
+            size,
+            access,
+            "fifo",
+            subindex=subindex,
+            member=member,
+        )
+        for subindex, (member, data_type, size, access) in enumerate(layout, start=1)
+    ]
 
 
 def default_product_code(device_id: str) -> int:
@@ -550,6 +607,20 @@ def map_device(device: DeviceContract) -> CanopenMapping:
             tpdos.append(
                 TPDO(entity.id, len(tpdos) + 1, cob_ids[len(tpdos)], tuple(entries), 8)
             )
+
+    if events:
+        fifo = _event_fifo_objects()
+        objects.extend(fifo)
+        newest, lost = fifo[-2:]
+        tpdos.append(
+            TPDO(
+                "",
+                len(tpdos) + 1,
+                cob_ids[len(tpdos)],
+                (TPDOEntry(newest, 0), TPDOEntry(lost, newest.size or 0)),
+                (newest.size or 0) + (lost.size or 0),
+            )
+        )
 
     for command_index, command in enumerate(_commands(device)):
         index = COMMAND_BASE + command_index

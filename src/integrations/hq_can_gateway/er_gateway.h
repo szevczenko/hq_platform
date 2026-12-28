@@ -166,6 +166,8 @@ typedef struct er_gateway_node {
 	bool child_online_valid;
 	bool child_state_dirty;
 	bool child_state_published;
+	/** Events the node dropped because its FIFO was full. */
+	uint16_t child_events_lost;
 	char child_last_state[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX + 1u];
 	size_t child_initial_tpdo_index;
 	size_t child_initial_field_index;

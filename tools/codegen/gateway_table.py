@@ -111,7 +111,12 @@ def _render_device(
     command_fields = _command_fields(device)
     tpdo_names: list[str] = []
 
-    for tpdo_index, tpdo in enumerate(mapping.tpdos):
+    entity_tpdos = [tpdo for tpdo in mapping.tpdos if not tpdo.event_fifo]
+    fifo_cob_id = next(
+        (tpdo.cob_id for tpdo in mapping.tpdos if tpdo.event_fifo), 0
+    )
+
+    for tpdo_index, tpdo in enumerate(entity_tpdos):
         prefix = f"hq_can_gateway_d{device_index}_t{tpdo_index}"
         field_name = f"{prefix}_fields"
         rows: list[str] = []
@@ -456,7 +461,8 @@ def _render_device(
         f"\t\t.device_type = {_c_string(device.id)},",
         f"\t\t.meta_entities_json = {_c_string(cheader.meta_entities_json(device))},",
         f"\t\t.tpdos = {tpdo_pointer},",
-        f"\t\t.tpdo_count = {len(mapping.tpdos)}u,",
+        f"\t\t.tpdo_count = {len(entity_tpdos)}u,",
+        f"\t\t.event_fifo_cob_id_base = 0x{fifo_cob_id:X}u,",
         f"\t\t.commands = {command_pointer},",
         f"\t\t.command_count = {command_count}u,",
         f"\t\t.parameters = {parameter_pointer},",

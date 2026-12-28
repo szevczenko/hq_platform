@@ -2637,7 +2637,7 @@ def test_canopen_mapping_derives_all_indices_from_declaration_order(tmp_path):
     assert _canopen_entry(mapping, 0x2400, 3).size == 8
     assert [(event.id, event.code) for event in mapping.events] == [("state_changed", 1)]
 
-    assert len(mapping.tpdos) == 1
+    assert [tpdo.event_fifo for tpdo in mapping.tpdos] == [False, True]
     tpdo = mapping.tpdos[0]
     assert (tpdo.entity, tpdo.number, tpdo.cob_id, tpdo.size) == ("light", 1, 0x180, 2)
     assert (tpdo.communication_index, tpdo.mapping_index) == (0x1800, 0x1A00)
@@ -2654,7 +2654,7 @@ def test_canopen_uid_state_fills_a_tpdo_of_its_own():
     device = contract.load_device(DEVICES_DIR / "er_rfid_node.yaml")
     mapping = canopen_map.map_device(device)
 
-    present, uid = mapping.tpdos
+    present, uid, _fifo = mapping.tpdos
     assert (present.entity, present.size, uid.entity, uid.size) == ("rfid", 1, "rfid", 8)
     assert [entry.object.member for entry in present.entries] == ["present"]
     assert [(e.object.member, e.object.data_type, e.object.size) for e in uid.entries] == [
@@ -2710,6 +2710,45 @@ def test_canopen_event_only_entity_uses_an_eight_byte_event_tpdo(tmp_path):
         "code",
         "data",
     ]
+
+
+def test_canopen_event_fifo_has_an_object_and_a_tpdo_of_its_own():
+    device = contract.load_device(REPO_ROOT / "contracts" / "devices" / "er_rfid_node.yaml")
+    mapping = canopen_map.map_device(device)
+
+    members = [obj.member for obj in mapping.objects if obj.index == 0x2004]
+    assert members == ["seq", "entity", "code", "length", "data", "ack", "newest", "lost"]
+    fifo = mapping.tpdos[-1]
+    assert fifo.event_fifo and (fifo.number, fifo.size) == (3, 6)
+    assert [(entry.object.member, entry.offset) for entry in fifo.entries] == [
+        ("newest", 0),
+        ("lost", 4),
+    ]
+
+
+def test_canopen_device_without_events_has_no_event_fifo(tmp_path):
+    device = _five_tpdo_device(tmp_path, [0x300])
+    mapping = canopen_map.map_device(device)
+    assert not any(tpdo.event_fifo for tpdo in mapping.tpdos)
+    assert not any(obj.index == 0x2004 for obj in mapping.objects)
+
+
+@pytest.mark.parametrize("count", [8, 9])
+def test_canopen_rejects_more_tpdos_than_the_gateway_decodes(tmp_path, count):
+    document = yaml.safe_load(
+        (REPO_ROOT / "contracts" / "devices" / "er_multi_io.yaml").read_text()
+    )
+    document["entities"] = [
+        {"id": f"in{n}", "name": f"Input {n}", "type": "input"} for n in range(count)
+    ]
+    document["device"]["id"] = "demo_device"
+    device = _canopen_device(tmp_path, document)
+    if count == 8:
+        assert len(canopen_map.map_device(device).tpdos) == 9
+        return
+    with pytest.raises(contract.ContractError) as error:
+        canopen_map.map_device(device)
+    assert "at most 8" in str(error.value)
 
 
 def test_canopen_rejects_non_uid_string_state(tmp_path):
@@ -2903,7 +2942,7 @@ def test_canopen_tpdo_event_timer_is_part_of_the_contract_revision(tmp_path):
 # --------------------------------------------------------------------------
 
 CANOPEN_NODE = REPO_ROOT / "third_party" / "CANopenNode"
-MULTI_IO_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x400)
+MULTI_IO_EXTRA_COB_IDS = (0x500, 0x300, 0x680, 0x400, 0x100)
 
 
 def _generate_multi_io_od(out_dir: Path) -> None:
@@ -2926,7 +2965,7 @@ def test_canopen_od_cli_generates_multi_io_objects_and_constants(tmp_path, capsy
     )
 
     assert "#define OD_CNT_RPDO 4" in header
-    assert "#define OD_CNT_TPDO 8" in header
+    assert "#define OD_CNT_TPDO 9" in header
     assert ".applicationObject1 = 0x21000108u" in source
     assert ".applicationObject2 = 0x21000220u" in source
     assert ".COB_IDUsedByTPDO = 0x00000400u" in source
@@ -3082,7 +3121,7 @@ def test_canopen_od_multi_io_compiles_links_and_initializes_canopennode(tmp_path
         "\t\tfprintf(stderr, \"PDO init: %d, info: %lu\\n\", (int)err, (unsigned long)err_info);\n"
         "\t\treturn 4;\n"
         "\t}\n"
-        "\tif (OD_CNT_TPDO != 8) return 5;\n"
+        "\tif (OD_CNT_TPDO != 9) return 5;\n"
         "\tif (OD_get_u32(OD_ENTRY_H1A00, 1, &value, true) != ODR_OK ||\n"
         "\t\tvalue != 0x21000108u) return 6;\n"
         "\tif (OD_get_u32(OD_ENTRY_H1A00, 2, &value, true) != ODR_OK ||\n"
@@ -3430,6 +3469,16 @@ def _agreement_errors(od_source: str, index_header: str, table: str) -> list[str
     )
 
     od_tpdos = _od_tpdos(od_source)
+    fifo_cob = _int(
+        re.search(r"\.event_fifo_cob_id_base = (0x[0-9A-F]+u)", table).group(1)
+    )
+    if fifo_cob:
+        # The TPDO of the event FIFO is the last one and not in the TPDO table.
+        fifo = od_tpdos.pop(max(od_tpdos))
+        if fifo != (fifo_cob, [(0x2004, 7, 32), (0x2004, 8, 16)]):
+            errors.append(f"event FIFO TPDO: OD {fifo} gateway COB-ID 0x{fifo_cob:X}")
+        if constants.get(f"{prefix}_EVENT_FIFO_TPDO_COB_ID_BASE") != fifo_cob:
+            errors.append("event FIFO COB-ID: index header disagrees with the gateway")
     gateway_tpdos = {}
     for match in re.finditer(
         r"hq_can_gateway_d0_t(\d+)_tpdo = \{\s*\.number = (\d+)u,\s*"

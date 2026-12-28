@@ -146,6 +146,7 @@ is tracked and the gateway still writes `game` to it.
 | `0x2001` | game active | read/write boolean, subindex 1 |
 | `0x2002` | fail-safe flag | read-only boolean, subindex 1 |
 | `0x2003` | reset | write-only `uint8`, subindex 1; any value triggers |
+| `0x2004` | event FIFO of a device with events | see below |
 | `0x2100 + k` | state record of zero-based entity `k` | read-only fields at subindices 1..N |
 | `0x2200 + k` | command `k` | write-only trigger at subindex 1, parameters at 2..N |
 | `0x2300 + k` | parameter `k` | read/write value at subindex 1 |
@@ -184,6 +185,34 @@ with state is read by SDO and its data area is 8 bytes. The record of an entity
 without state travels in a TPDO beside `seq` and `code`, so its data area is 6
 bytes. These limits hold irrespective of the number of events sharing the
 record.
+
+#### Event FIFO
+
+Every event of the device is queued until the master acknowledges it, up to
+`CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO` events (default 8). The object shows the
+oldest unacknowledged record:
+
+| Subindex | Content | Access |
+| --- | --- | --- |
+| 1 | `seq` of the oldest record, `uint32`, counted from 1; 0: the FIFO is empty | ro |
+| 2 | zero-based entity, `uint8` | ro |
+| 3 | event code, `uint8` | ro |
+| 4 | data length, `uint8` | ro |
+| 5 | data, 8 bytes, unused bytes zero | ro |
+| 6 | acknowledge: the master writes the `seq` it has read, which removes that record; any other value is ignored | wo |
+| 7 | `seq` of the newest queued event | ro, TPDO |
+| 8 | events lost, `uint16`, saturating | ro, TPDO |
+
+An event that finds the FIFO full is dropped and counted, so the oldest record
+never changes between the reads of its objects. The device TPDO of the FIFO
+follows the TPDOs of the entities and carries subindex 7 at offset 0 and
+subindex 8 at offset 4 (6 bytes). The gateway reports a count above zero in the
+state document of the child as `"events_lost": {"count": <n>}`, beside the
+entity objects; no entity may have that id.
+
+The gateway decodes at most 8 entity TPDOs, so a contract that needs more is
+rejected; the FIFO TPDO does not count. It does count towards the COB-ID bases
+of `canopen.extra_tpdo_cob_ids`.
 
 An entity with state fields uses a TPDO containing those fields, packed without
 padding at consecutive byte offsets. A `uid` state field fills 8 bytes, so it

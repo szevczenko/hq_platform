@@ -116,6 +116,7 @@ static const hq_can_gateway_device_t s_devices[] = {
 				      "{\"id\":\"reader\",\"type\":\"rfid_reader\"}]",
 		.tpdos = s_tpdos,
 		.tpdo_count = ARRAY_SIZE(s_tpdos),
+		.event_fifo_cob_id_base = 0x480u,
 		.commands = s_commands,
 		.command_count = ARRAY_SIZE(s_commands),
 		.parameters = s_parameters,
@@ -837,6 +838,21 @@ static void test_truncated_state_frame_is_ignored(void)
 	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
 	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
 				 hq_integration_stub.child_states[1]);
+}
+
+static void test_lost_events_are_reported_in_the_child_state(void)
+{
+	static const uint8_t fifo[] = { 9u, 0u, 0u, 0u, 3u, 0u };
+
+	identify_node();
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
+	send_frame(0x480u + NODE_ID, fifo, sizeof(fifo));
+	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
+	TEST_ASSERT_EQUAL_STRING(
+		"{\"out1\":{\"on\":false,\"level\":0},\"events_lost\":{\"count\":3}}",
+		hq_integration_stub.child_states[1]);
 }
 
 static void test_sdo_response_frame_is_not_decoded_as_state(void)
@@ -1895,6 +1911,7 @@ int main(void)
 	RUN_TEST(test_unknown_product_is_an_unsupported_empty_child);
 	RUN_TEST(test_other_revision_is_a_child_that_is_not_decoded);
 	RUN_TEST(test_truncated_state_frame_is_ignored);
+	RUN_TEST(test_lost_events_are_reported_in_the_child_state);
 	RUN_TEST(test_sdo_response_frame_is_not_decoded_as_state);
 	RUN_TEST(test_event_record_seq_change_publishes_child_events);
 	RUN_TEST(test_operational_entry_tpdo_is_not_needed_for_initial_state);
