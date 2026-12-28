@@ -694,7 +694,7 @@ Requirements:
 Definition of Done:
 - tools and contracts gates pass.
 
-## [ ] TASK-679 — Implicit device commands `game` and `reset`
+## [x] TASK-679 — Implicit device commands `game` and `reset`
 
 Decision R3. Today only the gateway has a `game` command and there is no way to
 clear a fail-safe on purpose.
