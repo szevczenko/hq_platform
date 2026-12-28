@@ -763,7 +763,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L domain` passes, tools gate passes.
 
-## [ ] TASK-684 — `hq_entity`: game, reset and the fail-safe latch
+## [x] TASK-684 — `hq_entity`: game, reset and the fail-safe latch
 
 Decisions R1, R2, R3.
 
