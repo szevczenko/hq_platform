@@ -787,7 +787,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes.
 
-## [ ] TASK-686 — `hq_output`: invert from the start, no HAL types in the domain
+## [x] TASK-686 — `hq_output`: invert from the start, no HAL types in the domain
 
 An output with `invert` true is energised from boot until the first `configure`,
 because `hq_output_init` always gets `invert = false`.
