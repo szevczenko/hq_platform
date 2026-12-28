@@ -72,10 +72,12 @@ game-active value to every identified CAN node. Entity commands such as
 
 ## Heartbeat, fail-safe, and availability
 
-- The gateway sends the CAN game-master heartbeat every 200 ms by default. With
-  `ER_GM_TIMEOUT_MS=0` it is the game master. With a non-zero value it forwards
-  the CAN heartbeat only while the MQTT heartbeat at
-  `hq/v1/<site>/<room>/gm/heartbeat` is fresh.
+- The gateway sends the CAN game-master heartbeat every 200 ms by default, and
+  only while the MQTT heartbeat at `hq/v1/<site>/<room>/gm/heartbeat` is younger
+  than 3000 ms (`ER_GM_TIMEOUT_MS`, on ESP
+  `CONFIG_ER_GATEWAY_GM_TIMEOUT_MS`). Losing the controller therefore ends the
+  game on the CAN nodes. The explicit value `0` makes the gateway the game
+  master: it always sends the CAN heartbeat and logs a warning at start.
 - A node supervises that heartbeat only while its game is active. An inactive
   node resets the watchdog and never times out. Loss while active enters the
   entity fail-safe state, clears game-active, and drives outputs to their safe

@@ -12,6 +12,7 @@
 
 #include "er_device.h"
 #include "er_gateway.h"
+#include "er_gateway_defaults.h"
 #include "hal_posix_can.h"
 #include "hal_posix_inspect.h"
 #include "hq_can_gateway_table.h"
@@ -159,6 +160,22 @@ static void init_node(void)
 			      hal_posix_gpio_set_input_raw_level(INPUT_PIN, 0));
 }
 
+/* What the application sets besides timing, which keeps the defaults. */
+static er_gateway_config_t gateway_base_config(void)
+{
+	er_gateway_config_t config;
+
+	memset(&config, 0, sizeof(config));
+	config.can = &s_gateway_can;
+	config.node_device_prefix = "node";
+	config.devices = hq_can_gateway_table;
+	config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
+	config.entity_device = &s_gateway_entity;
+	config.fw_version = "test";
+	config.now_ms = fake_now_ms;
+	return config;
+}
+
 void setUp(void)
 {
 	er_gateway_config_t gateway_config;
@@ -196,18 +213,11 @@ void setUp(void)
 		HQ_ENTITY_OK,
 		hq_entity_init(&s_gateway_entity, &hq_contract_er_gateway_entity_table,
 			       s_gateway_storage, ARRAY_SIZE(s_gateway_storage)));
-	memset(&gateway_config, 0, sizeof(gateway_config));
-	gateway_config.can = &s_gateway_can;
-	gateway_config.node_device_prefix = "node";
-	gateway_config.devices = hq_can_gateway_table;
-	gateway_config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
-	gateway_config.entity_device = &s_gateway_entity;
-	gateway_config.fw_version = "test";
+	gateway_config = gateway_base_config();
 	gateway_config.heartbeat_period_ms = CAN_HEARTBEAT_PERIOD_MS;
 	gateway_config.sdo_timeout_ms = 20u;
 	gateway_config.gm_timeout_ms = GM_TIMEOUT_MS;
 	gateway_config.node_timeout_ms = NODE_TIMEOUT_MS;
-	gateway_config.now_ms = fake_now_ms;
 	TEST_ASSERT_TRUE(er_gateway_init(&s_gateway, &gateway_config));
 
 	init_node();
@@ -460,6 +470,36 @@ static void test_gateway_forwards_heartbeat_only_with_game_master(void)
 	TEST_ASSERT_NOT_EQUAL_UINT32(last, s_gateway.last_heartbeat_ms);
 }
 
+static void test_default_gateway_ends_the_game_when_the_controller_is_lost(void)
+{
+	er_gateway_config_t config;
+	uint32_t last;
+
+	er_gateway_deinit(&s_gateway);
+	memset(&s_gateway, 0, sizeof(s_gateway));
+	config = gateway_base_config();
+	config.gm_timeout_ms = ER_GATEWAY_DEFAULT_GM_TIMEOUT_MS;
+	TEST_ASSERT_TRUE(er_gateway_init(&s_gateway, &config));
+
+	discover_node();
+	turn_output_on();
+	s_auto_heartbeat = true;
+	activate_game();
+	pump(HEARTBEAT_TIMEOUT_MS * 2u);
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_node.dev));
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+
+	/* Only the controller stops; the gateway keeps running. */
+	s_auto_heartbeat = false;
+	pump(ER_GATEWAY_DEFAULT_GM_TIMEOUT_MS + HEARTBEAT_TIMEOUT_MS + 100u);
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_node.dev));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_node.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+	last = s_gateway.last_heartbeat_ms;
+	pump(CAN_HEARTBEAT_PERIOD_MS * 100u);
+	TEST_ASSERT_EQUAL_UINT32(last, s_gateway.last_heartbeat_ms);
+}
+
 static void test_offline_node_is_reported(void)
 {
 	unsigned int updates;
@@ -646,6 +686,7 @@ int main(void)
 	RUN_TEST(test_heartbeat_loss_triggers_node_failsafe);
 	RUN_TEST(test_inactive_node_never_times_out);
 	RUN_TEST(test_gateway_forwards_heartbeat_only_with_game_master);
+	RUN_TEST(test_default_gateway_ends_the_game_when_the_controller_is_lost);
 	RUN_TEST(test_offline_node_is_reported);
 	RUN_TEST(test_two_node_ids_from_one_dictionary_reach_the_right_child);
 	RUN_TEST(test_clock_wrap_gives_no_false_offline);
