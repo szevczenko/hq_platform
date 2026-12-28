@@ -921,7 +921,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-696 — Gateway: identify nodes that are already running
+## [x] TASK-696 — Gateway: identify nodes that are already running
 
 A node is identified only from its boot-up frame and a failed identification
 is final, so nodes that run before the gateway starts never appear.
