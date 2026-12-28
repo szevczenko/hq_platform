@@ -657,7 +657,7 @@ Requirements:
 Definition of Done:
 - tools and contracts gates pass.
 
-## [ ] TASK-676 — CANopen identity: product code from the contract id
+## [x] TASK-676 — CANopen identity: product code from the contract id
 
 Decision R4. Today the product code is `contract_rev`, so every contract edit
 makes older gateways report the node as unsupported.
