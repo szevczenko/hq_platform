@@ -894,7 +894,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes; the outcome of both checks is stated in the commit message.
 
-## [ ] TASK-694 — Gateway: bounded node table and memory that fits an ESP32
+## [x] TASK-694 — Gateway: bounded node table and memory that fits an ESP32
 
 The ESP gateway overflows DRAM by about 203 KB: 32 node slots with 4 KB of state
 each, 32 SDO clients, a 4 KB document on the stack of a 3584-byte task, and
