@@ -265,6 +265,35 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
       add_test(NAME escape_room_tests COMMAND escape_room_tests)
       set_tests_properties(escape_room_tests PROPERTIES
         LABELS "unit;escape_room;canopen;gateway" TIMEOUT 60)
+
+      # The reader node has its own object dictionary, one per process.
+      hq_codegen_contract_header(
+        ${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml
+        ER_RFID_NODE_CONTRACT_HEADER)
+      hq_codegen_canopen_od(
+        ${HQ_DEVICE_CONTRACTS_DIR}/er_rfid_node.yaml
+        ER_RFID_NODE_OD_SOURCES)
+      list(GET ER_RFID_NODE_OD_SOURCES 2 ER_RFID_NODE_INDEX_HEADER)
+      add_executable(er_rfid_canopen_tests
+        ${CMAKE_CURRENT_LIST_DIR}/../../tests/escape_room/er_rfid_canopen_test.c
+        ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt/integration_stub.c
+        ${HQ_CANOPEN_NODE_SOURCE} ${ER_RFID_NODE_OD_SOURCES}
+        ${ER_RFID_NODE_CONTRACT_HEADER} ${ER_RFID_NODE_INDEX_HEADER}
+        ${ER_GATEWAY_CONTRACT_HEADER} ${ER_GATEWAY_TABLE})
+      target_include_directories(er_rfid_canopen_tests PRIVATE
+        ${HQ_CODEGEN_OUT_DIR} ${HQ_CODEGEN_OUT_DIR}/canopen_er_rfid_node
+        ${ER_DEVICE_HAL_POSIX_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/../../tests/hq_entity_mqtt)
+      target_compile_options(er_rfid_canopen_tests PRIVATE
+        -Wall -Wextra -Werror -Wpedantic)
+      target_link_libraries(er_rfid_canopen_tests
+        escape_room_device_lib hq_entity_canopen hq_canopen
+        hq_can_gateway hq_cjson hq_osal hq_hal unity pthread)
+      set_target_properties(er_rfid_canopen_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples/bin)
+      add_test(NAME er_rfid_canopen_tests COMMAND er_rfid_canopen_tests)
+      set_tests_properties(er_rfid_canopen_tests PROPERTIES
+        LABELS "unit;escape_room;canopen;gateway" TIMEOUT 60)
     endif()
   endif()
 endif()

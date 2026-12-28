@@ -367,9 +367,10 @@ backend must cover both.
   away.
 - Entity state maps to TPDOs sent on change and on an event timer; commands map
   to SDO or RPDO as in §5.3.
-- `rfid_reader.uid` in the POC: up to 7 bytes in one TPDO. That covers the
-  4-byte and 7-byte identifiers of the cards an RC522 reads; 10-byte
-  identifiers need SDO and are a documented limit.
+- `rfid_reader.uid` in the POC: a length byte and up to 7 raw bytes in one TPDO,
+  lowercase hex on MQTT. That covers the 4-byte and 7-byte identifiers of the
+  cards an RC522 reads; 10-byte identifiers are refused on CAN and are a
+  documented limit.
 - Identity object `0x1018`: vendor, product code = contract identifier hash,
   revision = `contract_rev`, serial = MAC-derived. The gateway reads it by SDO
   when a node boots and knows from its compiled-in table of device contracts

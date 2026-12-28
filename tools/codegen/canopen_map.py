@@ -55,8 +55,15 @@ RESERVED_COB_ID_BASE_RANGES = (
     (0x700, 0x7FF, "heartbeat/LSS"),
 )
 MAX_TPDO_SIZE = 8
+#: Data bytes of an event record that travels in a TPDO beside ``seq`` and
+#: ``code`` (an entity without state).
 EVENT_DATA_SIZE = 6
-UID_STATE_SIZE = 7
+#: Data bytes of an event record that is read by SDO (an entity with state).
+EVENT_RECORD_DATA_SIZE = 8
+#: Longest RFID uid on CAN, in raw bytes.
+UID_MAX_LENGTH = 7
+#: A uid on CAN: one length byte and :data:`UID_MAX_LENGTH` data bytes.
+UID_WIRE_SIZE = 1 + UID_MAX_LENGTH
 MAX_ITEMS_PER_INDEX_RANGE = 0x100
 MAX_SUBINDEX = 0xFF
 
@@ -193,6 +200,35 @@ def _field_spec(field: ValueField, string_size: int | None) -> tuple[str, int | 
     raise ValueError(f"unsupported contract value type {field.type!r}")
 
 
+def is_uid(field: ValueField) -> bool:
+    """Whether a state or event field is the uid, which travels as raw bytes."""
+
+    return field.type == "string" and field.id == "uid"
+
+
+def _wire_spec(field: ValueField, string_size: int | None) -> tuple[str, int | None]:
+    """Type and width of a state or event field in the object dictionary."""
+
+    if is_uid(field):
+        return "octet_string", UID_WIRE_SIZE
+    return _field_spec(field, string_size)
+
+
+def _event_data_size(entity: Entity) -> int:
+    return EVENT_RECORD_DATA_SIZE if entity.state else EVENT_DATA_SIZE
+
+
+def _state_tpdo_groups(entity: Entity) -> list[list[int]]:
+    """Positions of the state fields of each TPDO of one entity.
+
+    The uid fills a whole TPDO, so it gets its own after the other fields.
+    """
+
+    others = [n for n, field in enumerate(entity.state) if not is_uid(field)]
+    uids = [n for n, field in enumerate(entity.state) if is_uid(field)]
+    return [group for group in (others, uids) if group]
+
+
 def _extra_cob_ids(device: DeviceContract) -> tuple[int, ...]:
     config = device.canopen
     return tuple(config.extra_tpdo_cob_ids) if config is not None else ()
@@ -264,27 +300,27 @@ def validate_mapping(device: DeviceContract) -> list[str]:
             if field.type == "string" and field.id != "uid":
                 error(
                     f"{where} state '{field.id}' is a string; only 'uid' string state "
-                    f"(up to {UID_STATE_SIZE} bytes) can be mapped"
+                    f"(up to {UID_MAX_LENGTH} bytes) can be mapped"
                 )
                 continue
-            _data_type, size = _field_spec(
-                field, UID_STATE_SIZE if field.id == "uid" else None
-            )
+            if is_uid(field):
+                continue
+            _data_type, size = _field_spec(field, None)
             state_size += size or 0
         if len(entity.events) > MAX_SUBINDEX:
             error(f"{where} has {len(entity.events)} events; at most 255 codes fit")
         for event in _event_definitions(entity):
             event_size = 0
             for field in event.data:
-                _data_type, size = _field_spec(field, EVENT_DATA_SIZE)
+                _data_type, size = _wire_spec(field, EVENT_DATA_SIZE)
                 event_size += size or 0
-            if event_size > EVENT_DATA_SIZE:
+            if event_size > _event_data_size(entity):
                 error(
                     f"{where} event '{event.id}' needs {event_size} data bytes; "
-                    f"the event record provides at most {EVENT_DATA_SIZE}"
+                    f"the event record provides at most {_event_data_size(entity)}"
                 )
         if entity.state:
-            tpdo_count += 1
+            tpdo_count += len(_state_tpdo_groups(entity))
             if state_size > MAX_TPDO_SIZE:
                 error(
                     f"{where} state needs {state_size} TPDO bytes; "
@@ -326,7 +362,8 @@ def _object(
     wire_name: str = "",
     member: str = "",
 ) -> ObjectEntry:
-    data_type, size = _field_spec(field, string_size)
+    spec = _wire_spec if kind == "state" else _field_spec
+    data_type, size = spec(field, string_size)
     return ObjectEntry(
         index=index,
         subindex=subindex,
@@ -426,7 +463,7 @@ def map_device(device: DeviceContract) -> CanopenMapping:
                 subindex,
                 f"{entity.id}.{field.id}",
                 field,
-                string_size=UID_STATE_SIZE if field.id == "uid" else None,
+                string_size=None,
                 access="ro",
                 kind="state",
                 entity=entity.id,
@@ -468,7 +505,7 @@ def map_device(device: DeviceContract) -> CanopenMapping:
                     event_index,
                     f"{entity.id}.event.data",
                     "octet_string",
-                    EVENT_DATA_SIZE,
+                    _event_data_size(entity),
                     "ro",
                     "event",
                     subindex=3,
@@ -483,20 +520,27 @@ def map_device(device: DeviceContract) -> CanopenMapping:
             fields: list[EventField] = []
             offset = 0
             for field in event.data:
-                data_type, size = _field_spec(field, EVENT_DATA_SIZE)
+                data_type, size = _wire_spec(field, EVENT_DATA_SIZE)
                 fields.append(EventField(field.id, data_type, size or 0, offset))
                 offset += size or 0
             events.append(EventMapping(event_index, entity.id, event.id, code, tuple(fields)))
 
         if state_objects:
-            entries: list[TPDOEntry] = []
-            offset = 0
-            for state_object in state_objects:
-                entries.append(TPDOEntry(state_object, offset))
-                offset += state_object.size or 0
-            tpdos.append(
-                TPDO(entity.id, len(tpdos) + 1, cob_ids[len(tpdos)], tuple(entries), offset)
-            )
+            for group in _state_tpdo_groups(entity):
+                entries: list[TPDOEntry] = []
+                offset = 0
+                for state_object in (state_objects[position] for position in group):
+                    entries.append(TPDOEntry(state_object, offset))
+                    offset += state_object.size or 0
+                tpdos.append(
+                    TPDO(
+                        entity.id,
+                        len(tpdos) + 1,
+                        cob_ids[len(tpdos)],
+                        tuple(entries),
+                        offset,
+                    )
+                )
         elif event_objects:
             entries = [
                 TPDOEntry(event_objects[0], 0),

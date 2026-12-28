@@ -73,6 +73,14 @@ hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
 						  uint32_t now_ms);
 
 /**
+ * The state or event field "uid" is hex text in the entity runtime and a length
+ * byte with up to 7 raw bytes in the dictionary. A longer or non-hex uid is
+ * refused as a whole: the object reads as empty and no record is written for
+ * its event. Returns how many were refused since start.
+ */
+uint32_t hq_entity_canopen_rejected_uids(const hq_entity_t *dev);
+
+/**
  * Unregister entity callbacks, delete the CANopen node and release the adapter.
  *
  * A string parameter that references adapter decode storage is reset to a static

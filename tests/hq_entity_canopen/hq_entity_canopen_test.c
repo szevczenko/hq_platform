@@ -36,6 +36,8 @@
 	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_PARAMETER_LABEL_INDEX
 #define READER_TPDO_ID \
 	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_TPDO_COB_ID_BASE + NODE_ID)
+#define READER_UID_TPDO_ID \
+	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_READER_UID_TPDO_COB_ID_BASE + NODE_ID)
 #define OUT_TPDO_ID \
 	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_ENTITY_OUT_TPDO_COB_ID_BASE + NODE_ID)
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
@@ -469,8 +471,9 @@ static void test_state_changes_update_od_and_request_tpdos(void)
 	OD_entry_t *reader = OD_find(OD, READER_STATE_INDEX);
 	hal_can_frame_t frame;
 	uint8_t present = 0u;
-	char uid[8] = { 0 };
-	static const uint8_t expected_reader[8] = { 1u, '1', '2', '3', '4', '5', '6', '7' };
+	uint8_t uid[8] = { 0 };
+	static const uint8_t expected_uid[8] = { 7u, 0x04u, 0xa1u, 0xb2u,
+						 0xc3u, 0xd4u, 0xe5u, 0xf6u };
 	static const uint8_t expected_out[5] = { 0u, 42u, 0u, 0u, 0u };
 	uint32_t level = 42u;
 
@@ -478,15 +481,20 @@ static void test_state_changes_update_od_and_request_tpdos(void)
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_set_bool(&s_dev, "reader", "present", true));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      hq_entity_set_string(&s_dev, "reader", "uid", "1234567"));
+			      hq_entity_set_string(&s_dev, "reader", "uid",
+						   "04a1b2c3d4e5f6"));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(reader, 1u, &present, true));
 	TEST_ASSERT_EQUAL_UINT8(1u, present);
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(reader, 2u, uid, 7u, true));
-	TEST_ASSERT_EQUAL_STRING("1234567", uid);
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_value(reader, 2u, uid, sizeof(uid), true));
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_uid, uid, sizeof(uid));
 	pump(10u);
 	TEST_ASSERT_TRUE(rx_find_last(READER_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT8(1u, frame.len);
+	TEST_ASSERT_EQUAL_UINT8(1u, frame.data[0]);
+	TEST_ASSERT_TRUE(rx_find_last(READER_UID_TPDO_ID, &frame));
 	TEST_ASSERT_EQUAL_UINT8(8u, frame.len);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_reader, frame.data, 8u);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_uid, frame.data, 8u);
 
 	rx_clear();
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
@@ -879,15 +887,65 @@ static void test_string_command_arrives_over_segmented_sdo(void)
 	TEST_ASSERT_EQUAL_STRING(value, s_last_params[1].as.string);
 }
 
+static void assert_uid_object(uint8_t length, uint8_t first)
+{
+	uint8_t wire[8];
+
+	memset(wire, 0xFF, sizeof(wire));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_value(OD_find(OD, READER_STATE_INDEX), 2u, wire,
+					   sizeof(wire), true));
+	TEST_ASSERT_EQUAL_UINT8(length, wire[0]);
+	TEST_ASSERT_EQUAL_UINT8(first, wire[1]);
+}
+
+static void test_four_byte_uid_reaches_the_dictionary(void)
+{
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(&s_dev, "reader", "uid",
+						   "04a1b2c3"));
+	s_now += 2u;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK,
+			      hq_entity_canopen_step(&s_dev, s_now));
+	assert_uid_object(4u, 0x04u);
+}
+
+static void test_ten_byte_uid_is_refused_and_counted(void)
+{
+	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
+				   .as.string = "0102030405060708090a" };
+	uint8_t sequence = 9u;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(&s_dev, "reader", "uid",
+						   "04a1b2c3"));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(&s_dev, "reader", "uid",
+						   data.as.string));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_emit(&s_dev, "reader", "tag_detected", &data,
+					     1u));
+	s_now += 2u;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK,
+			      hq_entity_canopen_step(&s_dev, s_now));
+	/* Nothing of it is kept, neither as state nor as an event. */
+	assert_uid_object(0u, 0u);
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      OD_get_u8(OD_find(OD, READER_EVENT_INDEX), 1u,
+					&sequence, true));
+	TEST_ASSERT_EQUAL_UINT8(0u, sequence);
+	TEST_ASSERT_EQUAL_UINT32(1u, hq_entity_canopen_rejected_uids(&s_dev));
+}
+
 static void test_event_records_have_typed_data_and_incremented_sequence(void)
 {
 	OD_entry_t *record = OD_find(OD, READER_EVENT_INDEX);
 	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
-				   .as.string = "ABC" };
+				   .as.string = "04a1b2" };
 	uint8_t sequence = 0u;
 	uint8_t code = 0u;
-	uint8_t payload[6] = { 0 };
-	static const uint8_t expected[6] = { 'A', 'B', 'C', 0u, 0u, 0u };
+	uint8_t payload[8] = { 0 };
+	static const uint8_t expected[8] = { 3u, 0x04u, 0xa1u, 0xb2u };
 
 	TEST_ASSERT_NOT_NULL(s_dev.desc->entities[0].event_descriptions);
 	TEST_ASSERT_EQUAL_UINT(1u, s_dev.desc->entities[0].event_descriptions[0].data_count);
@@ -895,42 +953,42 @@ static void test_event_records_have_typed_data_and_incremented_sequence(void)
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", &data, 1u));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
 	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
 	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, payload, 6u);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, payload, 8u);
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_removed", NULL, 0u));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
 	memset(payload, 0xFF, sizeof(payload));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
 	TEST_ASSERT_EQUAL_UINT8(2u, sequence);
 	TEST_ASSERT_EQUAL_UINT8(2u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected + 3, payload, 3u);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected + 4, payload, 4u);
 }
 
 static void test_rejected_event_leaves_record_untouched(void)
 {
 	OD_entry_t *record = OD_find(OD, READER_EVENT_INDEX);
 	hq_entity_value_t valid = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
-				    .as.string = "ABC" };
+				    .as.string = "04a1b2" };
 	hq_entity_value_t invalid = { .id = "uid", .type = HQ_ENTITY_VALUE_UINT,
 				      .as.uint_value = 9u };
-	static const uint8_t expected_payload[6] = { 'A', 'B', 'C', 0u, 0u, 0u };
+	static const uint8_t expected_payload[8] = { 3u, 0x04u, 0xa1u, 0xb2u };
 	uint8_t sequence = 0u;
 	uint8_t code = 0u;
-	uint8_t payload[6] = { 0 };
+	uint8_t payload[8] = { 0 };
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", &valid, 1u));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
 	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
 	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 6u);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", &invalid, 1u));
@@ -941,10 +999,10 @@ static void test_rejected_event_leaves_record_untouched(void)
 	code = 0u;
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
 	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
 	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 6u);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", NULL, 0u));
@@ -955,10 +1013,10 @@ static void test_rejected_event_leaves_record_untouched(void)
 	code = 0u;
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
 	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 6u, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
 	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
 	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 6u);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
 }
 
 int main(void)
@@ -981,5 +1039,7 @@ int main(void)
 	RUN_TEST(test_string_command_arrives_over_segmented_sdo);
 	RUN_TEST(test_event_records_have_typed_data_and_incremented_sequence);
 	RUN_TEST(test_rejected_event_leaves_record_untouched);
+	RUN_TEST(test_four_byte_uid_reaches_the_dictionary);
+	RUN_TEST(test_ten_byte_uid_is_refused_and_counted);
 	return UNITY_END();
 }

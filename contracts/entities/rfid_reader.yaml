@@ -16,7 +16,9 @@ state:
     description: True while a tag is presented to the reader.
   - id: uid
     type: string
-    description: Identifier of the last tag read, empty when none is present.
+    description: >-
+      Identifier of the last tag read in lowercase hex, empty when none is
+      present. On CAN it travels as a length byte and up to 7 raw bytes.
 
 events:
   - id: tag_detected

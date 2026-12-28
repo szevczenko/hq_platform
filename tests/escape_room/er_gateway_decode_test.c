@@ -74,38 +74,43 @@ static void test_multi_io_extended_cob_id_and_input_tpdo(void)
 	TEST_ASSERT_NULL(hq_can_gateway_find_tpdo(device, 0x500u + 8u, 7u));
 }
 
-static void test_rfid_tpdo_decodes_present_and_fixed_width_uid(void)
+static void test_rfid_tpdos_decode_present_and_the_uid_bytes(void)
 {
 	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
 	const hq_can_gateway_tpdo_t *tpdo;
-	hq_can_gateway_value_t values[2];
+	hq_can_gateway_value_t value;
 	size_t count = 0u;
-	static const uint8_t payload[] = { 1u, 'A', 'B', 'C', '1', '2', '3', 0u };
-	static const uint8_t full_uid[] = { 0u, '1', '2', '3', '4', '5', '6', '7' };
+	static const uint8_t present[] = { 1u };
+	static const uint8_t uid[] = { 4u, 0x04u, 0xa1u, 0xb2u, 0xc3u, 0u, 0u, 0u };
+	static const uint8_t too_long[] = { 8u, 1u, 2u, 3u, 4u, 5u, 6u, 7u };
 
 	TEST_ASSERT_EQUAL_STRING("er_rfid_node", device->device_type);
+	TEST_ASSERT_EQUAL_UINT(2u, device->tpdo_count);
 	tpdo = hq_can_gateway_find_tpdo(device, 0x180u + 9u, 9u);
 	TEST_ASSERT_NOT_NULL(tpdo);
+	TEST_ASSERT_EQUAL_UINT(1u, tpdo->size);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_DECODE_OK,
+			      hq_can_gateway_decode_tpdo(tpdo, present,
+							 sizeof(present), &value,
+							 1u, &count));
+	TEST_ASSERT_TRUE(value.as.boolean);
+
+	tpdo = hq_can_gateway_find_tpdo(device, 0x280u + 9u, 9u);
+	TEST_ASSERT_NOT_NULL(tpdo);
 	TEST_ASSERT_EQUAL_UINT(8u, tpdo->size);
-	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_VALUE_STRING, tpdo->fields[1].type);
-	TEST_ASSERT_EQUAL_UINT(1u, tpdo->fields[1].offset);
-	TEST_ASSERT_EQUAL_UINT(7u, tpdo->fields[1].size);
-
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_VALUE_HEX, tpdo->fields[0].type);
+	TEST_ASSERT_EQUAL_UINT(8u, tpdo->fields[0].size);
 	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_DECODE_OK,
-			      hq_can_gateway_decode_tpdo(tpdo, payload, sizeof(payload),
-							 values, ARRAY_SIZE(values), &count));
-	TEST_ASSERT_EQUAL_UINT(2u, count);
-	TEST_ASSERT_TRUE(values[0].as.boolean);
-	TEST_ASSERT_EQUAL_UINT(6u, values[1].as.string.length);
-	TEST_ASSERT_EQUAL_MEMORY("ABC123", values[1].as.string.data, 6u);
+			      hq_can_gateway_decode_tpdo(tpdo, uid, sizeof(uid),
+							 &value, 1u, &count));
+	TEST_ASSERT_EQUAL_UINT(4u, value.as.bytes.length);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(&uid[1], value.as.bytes.data, 4u);
 
-	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_DECODE_OK,
-			      hq_can_gateway_decode_tpdo(tpdo, full_uid,
-							 sizeof(full_uid), values,
-							 ARRAY_SIZE(values), &count));
-	TEST_ASSERT_FALSE(values[0].as.boolean);
-	TEST_ASSERT_EQUAL_UINT(7u, values[1].as.string.length);
-	TEST_ASSERT_EQUAL_MEMORY("1234567", values[1].as.string.data, 7u);
+	/* A length beyond the field is not shortened. */
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_DECODE_INVALID_VALUE,
+			      hq_can_gateway_decode_tpdo(tpdo, too_long,
+							 sizeof(too_long), &value,
+							 1u, &count));
 }
 
 static void test_rfid_event_definitions_include_code_and_data_layout(void)
@@ -119,7 +124,7 @@ static void test_rfid_event_definitions_include_code_and_data_layout(void)
 	TEST_ASSERT_EQUAL_STRING("tag_detected", event->name);
 	TEST_ASSERT_EQUAL_UINT(1u, event->field_count);
 	TEST_ASSERT_EQUAL_STRING("uid", event->fields[0].field);
-	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_VALUE_STRING, event->fields[0].type);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_GATEWAY_VALUE_HEX, event->fields[0].type);
 	TEST_ASSERT_EQUAL_UINT(0u, event->fields[0].offset);
 	TEST_ASSERT_EQUAL_UINT(HQ_CAN_GATEWAY_EVENT_DATA_SIZE,
 			       event->fields[0].size);
@@ -234,7 +239,7 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_multi_io_output_tpdo_decodes_bool_and_uint);
 	RUN_TEST(test_multi_io_extended_cob_id_and_input_tpdo);
-	RUN_TEST(test_rfid_tpdo_decodes_present_and_fixed_width_uid);
+	RUN_TEST(test_rfid_tpdos_decode_present_and_the_uid_bytes);
 	RUN_TEST(test_rfid_event_definitions_include_code_and_data_layout);
 	RUN_TEST(test_decode_rejects_truncation_and_insufficient_output);
 	RUN_TEST(test_int_float_and_enum_values_are_typed);

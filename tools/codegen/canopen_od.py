@@ -434,7 +434,8 @@ def _application_field(
         initial = "60000u"
     else:
         field = fields.get((obj.kind, obj.wire_name, obj.member))
-        if field is not None:
+        # The uid is raw bytes with a length of zero until a tag is read.
+        if field is not None and obj.data_type != "octet_string":
             initial = _default_literal(field, size, device)
     return _Field(
         _ident(name),
@@ -879,8 +880,15 @@ def _render_index_header(
             lines.append(f"#define {event_prefix}_{_macro(field.id)}_SIZE {field.size}u")
         lines.append("")
 
+    seen_entities: set[str] = set()
     for tpdo in mapping.tpdos:
-        tpdo_prefix = f"{prefix}_ENTITY_{_macro(tpdo.entity)}_TPDO"
+        entry_base = f"{prefix}_ENTITY_{_macro(tpdo.entity)}_TPDO"
+        tpdo_prefix = entry_base
+        if tpdo.entity in seen_entities:
+            # A second TPDO of one entity is named after its first field.
+            member = _macro(tpdo.entries[0].object.member)
+            tpdo_prefix = f"{prefix}_ENTITY_{_macro(tpdo.entity)}_{member}_TPDO"
+        seen_entities.add(tpdo.entity)
         lines.extend(
             [
                 f"#define {tpdo_prefix}_NUMBER {tpdo.number}u",
@@ -891,7 +899,7 @@ def _render_index_header(
             ]
         )
         for entry in tpdo.entries:
-            entry_prefix = f"{tpdo_prefix}_{_macro(entry.object.member)}"
+            entry_prefix = f"{entry_base}_{_macro(entry.object.member)}"
             lines.append(f"#define {entry_prefix}_OFFSET {entry.offset}u")
             lines.append(f"#define {entry_prefix}_SIZE {entry.object.size}u")
         lines.append("")

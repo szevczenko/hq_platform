@@ -181,6 +181,7 @@ static const char *s_last_event;
 static bool s_event_state;
 static unsigned int s_rfid_event_count;
 static const char *s_rfid_last_event;
+static const char *s_rfid_events[4];
 static const char *s_rfid_event_uid;
 static const char *s_rfid_event_state_uid;
 static size_t s_rfid_event_data_count;
@@ -324,6 +325,9 @@ static void record_rfid_event(hq_entity_t *dev, const char *entity,
 	const char *uid = NULL;
 
 	(void)user;
+	if (s_rfid_event_count < sizeof(s_rfid_events) / sizeof(s_rfid_events[0])) {
+		s_rfid_events[s_rfid_event_count] = event;
+	}
 	s_rfid_event_count++;
 	s_rfid_last_event = event;
 	s_rfid_event_data_count = count;
@@ -810,6 +814,30 @@ static void test_rfid_emits_once_per_presentation_and_on_removal(void)
 	TEST_ASSERT_EQUAL_STRING("0123456789abcd", s_rfid_event_uid);
 }
 
+static void test_rfid_card_swap_ends_the_old_presentation(void)
+{
+	static const uint8_t first_uid[] = { 0x04u, 0xa1u, 0xb2u, 0xc3u };
+
+	init_rfid();
+	memcpy(s_rfid.uid, first_uid, sizeof(first_uid));
+	s_rfid.len = sizeof(first_uid);
+	s_rfid.present = true;
+	hq_blocks_poll(&s_dev, 0u);
+	TEST_ASSERT_EQUAL_UINT(1u, s_rfid_event_count);
+
+	/* Another card, with no empty poll in between. */
+	s_rfid.uid[0] = 0x05u;
+	hq_blocks_poll(&s_dev, 1u);
+	TEST_ASSERT_EQUAL_UINT(3u, s_rfid_event_count);
+	TEST_ASSERT_EQUAL_STRING("tag_removed", s_rfid_events[1]);
+	TEST_ASSERT_EQUAL_STRING("tag_detected", s_rfid_events[2]);
+	TEST_ASSERT_EQUAL_STRING("05a1b2c3", s_rfid_event_uid);
+	assert_rfid_state(true, "05a1b2c3");
+
+	hq_blocks_poll(&s_dev, 2u);
+	TEST_ASSERT_EQUAL_UINT(3u, s_rfid_event_count);
+}
+
 static void test_rfid_ignores_invalid_uid_lengths(void)
 {
 	init_rfid();
@@ -896,6 +924,7 @@ int main(void)
 	RUN_TEST(test_reset_cancels_a_running_pulse);
 	RUN_TEST(test_input_emits_events_only_after_debounced_edges);
 	RUN_TEST(test_rfid_emits_once_per_presentation_and_on_removal);
+	RUN_TEST(test_rfid_card_swap_ends_the_old_presentation);
 	RUN_TEST(test_rfid_ignores_invalid_uid_lengths);
 	RUN_TEST(test_rfid_attach_validates_driver_and_entity);
 	return UNITY_END();

@@ -149,7 +149,7 @@ is tracked and the gateway still writes `game` to it.
 | `0x2100 + k` | state record of zero-based entity `k` | read-only fields at subindices 1..N |
 | `0x2200 + k` | command `k` | write-only trigger at subindex 1, parameters at 2..N |
 | `0x2300 + k` | parameter `k` | read/write value at subindex 1 |
-| `0x2400 + k` | event record of zero-based entity `k` | `seq` at 1, `code` at 2, 6-byte `data` at 3 |
+| `0x2400 + k` | event record of zero-based entity `k` | `seq` at 1, `code` at 2, `data` at 3: 8 bytes for an entity with state, 6 otherwise |
 
 Commands are numbered in device declaration order followed by each entity's
 commands in entity declaration order. The implicit commands have no command
@@ -177,28 +177,43 @@ written parameters.
 `game` (`0x2001`) and the parameter objects do not depend on the NMT state.
 
 Event codes are 1-based in each entity's event declaration order. The event
-record is 8 bytes: one-byte sequence number, one-byte event code and a 6-byte
-data area. Each event's fields are packed from offset zero of that data area;
-`EventMapping` records their types, sizes and offsets. Event data may therefore
-occupy at most 6 bytes, irrespective of the number of events sharing the
+record holds a one-byte sequence number, a one-byte event code and a data area.
+Each event's fields are packed from offset zero of that data area;
+`EventMapping` records their types, sizes and offsets. The record of an entity
+with state is read by SDO and its data area is 8 bytes. The record of an entity
+without state travels in a TPDO beside `seq` and `code`, so its data area is 6
+bytes. These limits hold irrespective of the number of events sharing the
 record.
 
-There is at most one TPDO per entity. An entity with state fields uses a TPDO
-containing those fields, packed without padding at consecutive byte offsets.
+An entity with state fields uses a TPDO containing those fields, packed without
+padding at consecutive byte offsets. A `uid` state field fills 8 bytes, so it
+gets a TPDO of its own, after the one with the other state fields.
 An entity with no state but with events uses a TPDO containing `seq`, `code`
 and `data` at offsets 0, 1 and 2. If an entity has both, state takes precedence
 and its event record remains available by SDO. An entity with neither has no
-TPDO. This state-first rule lets the RFID `present` boolean and 7-byte `uid`
-share one exactly 8-byte TPDO.
+TPDO. The RFID reader therefore has two TPDOs: `present`, then `uid`.
 
 The scalar widths used for packing are boolean 1 byte, `uint`/`int`/`float` 4
 bytes, and enum 1, 2 or 4 bytes according to its value count. A string state is
-accepted only when its field ID is `uid`, and occupies 7 bytes. String event
-data occupies the 6-byte data area. Command and parameter strings are SDO-only;
+accepted only when its field ID is `uid`. Other string event data occupies 6
+bytes. Command and parameter strings are SDO-only;
 their mapping size is `None` because the contract format declares no string
-length. A state payload over 8 bytes, event payload over 6 bytes, non-`uid`
+length. A state payload over 8 bytes (without `uid`), event payload over its data area, non-`uid`
 string state, or exhausted index/subindex range is rejected with a
 `ContractError` naming the entity, command or event.
+
+#### RFID uid
+
+The `uid` string of a state or event field is lowercase hex text in the entity
+runtime and on MQTT. On CAN it is 8 bytes (an octet string): one length byte and
+up to 7 raw bytes, unused bytes zero. Length 0 means no uid. `hq_entity_canopen`
+converts from text and the gateway converts back. A uid of more than 7 bytes (a
+10-byte card) is not shortened: the node stores length 0, writes no record for
+its `tag_detected` event and counts it
+(`hq_entity_canopen_rejected_uids()`); `present` is still reported.
+
+The RFID block treats a different uid read without an empty poll in between as a
+card swap: `tag_removed`, then `tag_detected`.
 
 TPDO1..4 use COB-ID bases `0x180`, `0x280`, `0x380` and `0x480`; the
 object-dictionary generator adds the node ID. The device contract supplies the

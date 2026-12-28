@@ -91,6 +91,14 @@ def _type_name(field: contract.ValueField) -> str:
     return f"HQ_CAN_GATEWAY_VALUE_{field.type.upper()}"
 
 
+def _wire_type_name(data_type: str, field: contract.ValueField) -> str:
+    """Gateway type of a state or event field; the uid is length and raw bytes."""
+
+    if data_type == "octet_string":
+        return "HQ_CAN_GATEWAY_VALUE_HEX"
+    return _type_name(field)
+
+
 def _render_device(
     device: contract.DeviceContract,
     mapping: canopen_map.CanopenMapping,
@@ -119,7 +127,7 @@ def _render_device(
                         f"{_source(device)}: no contract field for TPDO object "
                         f"'{obj.name}'"
                     ) from exc
-                type_name = _type_name(contract_field)
+                type_name = _wire_type_name(obj.data_type, contract_field)
             elif obj.kind == "event":
                 type_name = (
                     "HQ_CAN_GATEWAY_VALUE_BYTES"
@@ -216,7 +224,7 @@ def _render_device(
                     "\t{",
                     f"\t\t.entity = {_c_string(event.entity)},",
                     f"\t\t.field = {_c_string(field.id)},",
-                    f"\t\t.type = {_type_name(contract_field)},",
+                    f"\t\t.type = {_wire_type_name(field.data_type, contract_field)},",
                     f"\t\t.offset = {field.offset}u,",
                     f"\t\t.size = {field.size}u,",
                     f"\t\t.enum_values = {enum_name},",

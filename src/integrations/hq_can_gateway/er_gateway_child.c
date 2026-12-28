@@ -282,6 +282,24 @@ static bool json_add_value(cJSON *object, const hq_can_gateway_value_t *value)
 	case HQ_CAN_GATEWAY_VALUE_ENUM:
 		return cJSON_AddStringToObject(object, id,
 					       value->as.enum_value.name) != NULL;
+	case HQ_CAN_GATEWAY_VALUE_HEX: {
+		static const char digits[] = "0123456789abcdef";
+		char text[2u * HQ_CAN_GATEWAY_HEX_MAX_LEN + 1u];
+		size_t length = value->as.bytes.length;
+		size_t index;
+
+		if (length > HQ_CAN_GATEWAY_HEX_MAX_LEN) {
+			return false;
+		}
+		for (index = 0u; index < length; index++) {
+			uint8_t byte = value->as.bytes.data[index];
+
+			text[index * 2u] = digits[byte >> 4];
+			text[index * 2u + 1u] = digits[byte & 0x0fu];
+		}
+		text[length * 2u] = '\0';
+		return cJSON_AddStringToObject(object, id, text) != NULL;
+	}
 	case HQ_CAN_GATEWAY_VALUE_BYTES: {
 		cJSON *array = cJSON_CreateArray();
 		size_t index;
@@ -530,6 +548,7 @@ static bool process_event_frame(er_gateway_node_t *node, size_t index,
 	const hq_can_gateway_value_t *seq = NULL;
 	const hq_can_gateway_value_t *code = NULL;
 	const hq_can_gateway_value_t *data = NULL;
+	uint8_t record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE] = { 0 };
 	size_t value_count = 0u;
 	size_t index_value;
 
@@ -550,12 +569,12 @@ static bool process_event_frame(er_gateway_node_t *node, size_t index,
 		}
 	}
 	if (seq == NULL || code == NULL || data == NULL ||
-	    data->as.bytes.length != HQ_CAN_GATEWAY_EVENT_DATA_SIZE) {
+	    data->as.bytes.length != HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE) {
 		return true;
 	}
+	memcpy(record, data->as.bytes.data, data->as.bytes.length);
 	return process_event_record(node, index, (uint8_t)seq->as.uint_value,
-				    (uint8_t)code->as.uint_value,
-				    data->as.bytes.data);
+				    (uint8_t)code->as.uint_value, record);
 }
 
 static void initial_state_next_tpdo(er_gateway_node_t *node)
@@ -774,10 +793,16 @@ static void event_sdo_step(er_gateway_t *gw, er_gateway_node_t *node,
 				client, &node->child_event_record[offset], expected);
 		}
 		CO_SDOclientClose(client);
-		if (result < 0 || read_size != expected) {
+		/* The data object holds 6 or 8 bytes, the rest reads as zero. */
+		if (result < 0 || read_size > expected ||
+		    (node->child_event_subindex == 3u ?
+			     read_size < HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE :
+			     read_size != expected)) {
 			finish_event_record(node, device, now);
 			return;
 		}
+		memset(&node->child_event_record[offset + read_size], 0,
+		       expected - read_size);
 		if (node->child_event_verify) {
 			/* Sequence re-read after the data read: a change means an
 			 * event was committed mid-sample, so discard it. */

@@ -18,8 +18,13 @@ typedef enum hq_can_gateway_value_type {
 	HQ_CAN_GATEWAY_VALUE_FLOAT,
 	HQ_CAN_GATEWAY_VALUE_STRING,
 	HQ_CAN_GATEWAY_VALUE_ENUM,
-	HQ_CAN_GATEWAY_VALUE_BYTES
+	HQ_CAN_GATEWAY_VALUE_BYTES,
+	/** A length byte and that many raw bytes; published as lowercase hex. */
+	HQ_CAN_GATEWAY_VALUE_HEX
 } hq_can_gateway_value_type_t;
+
+/** Most raw bytes a #HQ_CAN_GATEWAY_VALUE_HEX field holds (an RFID uid). */
+#define HQ_CAN_GATEWAY_HEX_MAX_LEN 7u
 
 typedef struct hq_can_gateway_tpdo_field {
 	const char *entity;
@@ -42,7 +47,10 @@ typedef struct hq_can_gateway_tpdo {
 	size_t field_count;
 } hq_can_gateway_tpdo_t;
 
-#define HQ_CAN_GATEWAY_EVENT_DATA_SIZE 6u
+/** Data bytes of an event record read by SDO. */
+#define HQ_CAN_GATEWAY_EVENT_DATA_SIZE 8u
+/** Data bytes of an event record that travels in a TPDO. */
+#define HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE 6u
 
 typedef struct hq_can_gateway_event {
 	uint16_t index;

@@ -60,7 +60,8 @@ hq_entity_status_t hq_block_output_attach(hq_entity_t *dev,
  * Attach an injected RFID driver to an rfid_reader entity.  The driver and its
  * context must remain valid while attached.  Polling synchronizes present and
  * the lowercase hexadecimal uid, emits tag_detected once for each presentation
- * and tag_removed when the card disappears.  No chip-specific driver is
+ * and tag_removed when the card disappears.  A different uid read without an
+ * empty poll in between ends the old presentation and starts a new one.  No chip-specific driver is
  * included.
  */
 hq_entity_status_t hq_block_rfid_attach(hq_entity_t *dev, const char *entity_id,

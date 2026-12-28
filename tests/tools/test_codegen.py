@@ -2634,7 +2634,7 @@ def test_canopen_mapping_derives_all_indices_from_declaration_order(tmp_path):
     assert _canopen_entry(mapping, 0x2400).member == "seq"
     assert _canopen_entry(mapping, 0x2400).name == "light.event.seq"
     assert _canopen_entry(mapping, 0x2400, 2).name == "light.event.code"
-    assert _canopen_entry(mapping, 0x2400, 3).size == 6
+    assert _canopen_entry(mapping, 0x2400, 3).size == 8
     assert [(event.id, event.code) for event in mapping.events] == [("state_changed", 1)]
 
     assert len(mapping.tpdos) == 1
@@ -2650,20 +2650,46 @@ def test_canopen_mapping_derives_all_indices_from_declaration_order(tmp_path):
     )
 
 
-def test_canopen_uid_state_uses_the_full_eight_byte_tpdo():
+def test_canopen_uid_state_fills_a_tpdo_of_its_own():
     device = contract.load_device(DEVICES_DIR / "er_rfid_node.yaml")
     mapping = canopen_map.map_device(device)
 
-    tpdo = mapping.tpdos[0]
-    assert tpdo.size == 8
-    assert [(entry.offset, entry.object.size) for entry in tpdo.entries] == [(0, 1), (1, 7)]
-    assert [entry.object.member for entry in tpdo.entries] == ["present", "uid"]
+    present, uid = mapping.tpdos
+    assert (present.entity, present.size, uid.entity, uid.size) == ("rfid", 1, "rfid", 8)
+    assert [entry.object.member for entry in present.entries] == ["present"]
+    assert [(e.object.member, e.object.data_type, e.object.size) for e in uid.entries] == [
+        ("uid", "octet_string", 8)
+    ]
     detected, removed = mapping.events
     assert (detected.id, detected.code) == ("tag_detected", 1)
-    assert [(field.id, field.offset, field.size) for field in detected.data] == [
-        ("uid", 0, 6)
+    assert [(f.id, f.data_type, f.offset, f.size) for f in detected.data] == [
+        ("uid", "octet_string", 0, 8)
     ]
     assert (removed.id, removed.code, removed.data) == ("tag_removed", 2, ())
+
+
+def test_canopen_uid_tpdos_have_distinct_index_header_names():
+    device = contract.load_device(DEVICES_DIR / "er_rfid_node.yaml")
+    documents = canopen_od.render_object_dictionary(device)
+    header = documents[canopen_od.canopen_header_name(device)]
+
+    names = re.findall(r"#define (\w+) ", header)
+    assert len(names) == len(set(names))
+    assert "HQ_CONTRACT_ER_RFID_NODE_CANOPEN_ENTITY_RFID_UID_TPDO_NUMBER 2u" in header
+    assert "HQ_CONTRACT_ER_RFID_NODE_CANOPEN_ENTITY_RFID_TPDO_UID_SIZE 8u" in header
+
+
+def test_canopen_uid_event_needs_an_entity_with_state(tmp_path):
+    entity = base_entity_type()
+    entity["state"] = []
+    entity["events"] = [{"id": "tag", "data": [{"id": "uid", "type": "string"}]}]
+    entity["commands"] = []
+    entity["parameters"] = []
+    device = _canopen_device(tmp_path, base_device(), entity)
+
+    with pytest.raises(contract.ContractError) as error:
+        canopen_map.map_device(device)
+    assert "needs 8 data bytes" in str(error.value)
 
 
 def test_canopen_event_only_entity_uses_an_eight_byte_event_tpdo(tmp_path):
@@ -3190,8 +3216,8 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert '.name = "failsafe"' in source
     assert ".enum_value_count = 3u" in source
     assert '.field = "uid"' in source
-    assert ".type = HQ_CAN_GATEWAY_VALUE_STRING" in source
-    assert ".size = 7u" in source
+    assert ".type = HQ_CAN_GATEWAY_VALUE_HEX" in source
+    assert ".size = 8u" in source
     assert ".index = 0x2400u" in source
     assert '.entity = "rfid"' in source
     assert '.name = "tag_detected"' in source
@@ -3199,7 +3225,6 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert ".code = 1u" in source
     assert ".code = 2u" in source
     assert ".event_count = 2u" in source
-    assert ".size = 6u" in source
     assert source == gateway_table.render_gateway_table([multi, rfid])
 
 

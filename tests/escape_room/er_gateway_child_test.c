@@ -41,11 +41,11 @@ static const hq_can_gateway_tpdo_field_t s_record_fields[] = {
 	{ .entity = "reader", .field = "code", .type = HQ_CAN_GATEWAY_VALUE_UINT,
 	  .offset = 1u, .size = 1u },
 	{ .entity = "reader", .field = "data", .type = HQ_CAN_GATEWAY_VALUE_BYTES,
-	  .offset = 2u, .size = HQ_CAN_GATEWAY_EVENT_DATA_SIZE },
+	  .offset = 2u, .size = HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE },
 };
 static const hq_can_gateway_tpdo_field_t s_event_data_fields[] = {
 	{ .entity = "reader", .field = "uid", .type = HQ_CAN_GATEWAY_VALUE_STRING,
-	  .offset = 0u, .size = HQ_CAN_GATEWAY_EVENT_DATA_SIZE },
+	  .offset = 0u, .size = HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE },
 };
 static const hq_can_gateway_tpdo_t s_state_tpdo = {
 	.number = 1u, .cob_id_base = 0x180u, .size = 5u,
@@ -144,7 +144,7 @@ static atomic_bool s_block_initial_sdo;
 static atomic_bool s_initial_uid_empty;
 static atomic_uint s_initial_on;
 static atomic_uint s_initial_level;
-static atomic_uint s_event_record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE + 2u];
+static atomic_uint s_event_record[HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE + 2u];
 static atomic_uint s_event_sdo_reads[4];
 static atomic_uint s_state_sdo_reads[3];
 static uint16_t s_fake_sdo_index;
@@ -194,16 +194,19 @@ static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data,
 			return 4u;
 		}
 		if (identity[2] == hq_can_gateway_table[1].product_code) {
+			static const uint8_t uid[8] = { 4u, 0x04u, 0xa1u, 0xb2u,
+							0xc3u };
+
 			if (subindex == 1u) {
 				data[0] = 1u;
 				return 1u;
 			}
-			if (atomic_load(&s_initial_uid_empty)) {
-				data[0] = 0u;
-				return 1u;
+			/* Length and raw bytes; all zero without a tag. */
+			memset(data, 0, sizeof(uid));
+			if (!atomic_load(&s_initial_uid_empty)) {
+				memcpy(data, uid, sizeof(uid));
 			}
-			memcpy(data, "RFID01", 7u);
-			return 6u;
+			return sizeof(uid);
 		}
 	}
 	if (index >= 0x2400u && index < 0x2500u && subindex >= 1u &&
@@ -212,10 +215,11 @@ static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data,
 			data[0] = (uint8_t)atomic_load(&s_event_record[subindex - 1u]);
 			return 1u;
 		}
-		for (offset = 0u; offset < HQ_CAN_GATEWAY_EVENT_DATA_SIZE; offset++) {
+		for (offset = 0u; offset < HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE;
+		     offset++) {
 			data[offset] = (uint8_t)atomic_load(&s_event_record[offset + 2u]);
 		}
-		return HQ_CAN_GATEWAY_EVENT_DATA_SIZE;
+		return HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE;
 	}
 	return 0u;
 }
@@ -285,7 +289,7 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		uint16_t index = (uint16_t)frame->data[1] |
 				 ((uint16_t)frame->data[2] << 8);
 		uint8_t subindex = frame->data[3];
-		uint8_t data[7] = { 0 };
+		uint8_t data[8] = { 0 };
 		size_t size;
 
 		if ((atomic_load(&s_block_initial_sdo) && index == 0x2100u) ||
@@ -363,18 +367,22 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		}
 	} else if (frame->id == 0x600u + node_id && frame->len == 8u &&
 		   (frame->data[0] & 0xe0u) == 0x60u && s_fake_sdo_size > 4u) {
-		uint8_t data[7] = { 0 };
+		uint8_t data[8] = { 0 };
 		size_t size = fake_sdo_value(s_fake_sdo_index, s_fake_sdo_subindex,
 					     data, identity);
 
 		if (size == s_fake_sdo_size) {
 			hal_can_frame_t response = { 0 };
+			uint8_t toggle = frame->data[0] & 0x10u;
+			size_t offset = toggle != 0u ? 7u : 0u;
+			size_t chunk = size - offset > 7u ? 7u : size - offset;
 
 			response.id = 0x580u + node_id;
 			response.len = 8u;
-			response.data[0] = (frame->data[0] & 0x10u) | 0x01u |
-					   (uint8_t)((7u - size) << 1);
-			memcpy(&response.data[1], data, size);
+			response.data[0] = toggle |
+					   (offset + chunk == size ? 0x01u : 0u) |
+					   (uint8_t)((7u - chunk) << 1);
+			memcpy(&response.data[1], &data[offset], chunk);
 			(void)hq_can_send(can, &response, 0u);
 		}
 	}
@@ -526,7 +534,7 @@ static void set_sdo_event_record(uint8_t seq, uint8_t code, const char data[6])
 
 	atomic_store(&s_event_record[0], seq);
 	atomic_store(&s_event_record[1], code);
-	for (index = 0u; index < HQ_CAN_GATEWAY_EVENT_DATA_SIZE; index++) {
+	for (index = 0u; index < HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE; index++) {
 		atomic_store(&s_event_record[index + 2u],
 			     data != NULL ? (uint8_t)data[index] : 0u);
 	}
@@ -923,7 +931,7 @@ static void test_state_frame_is_accepted_before_event_watermark(void)
 				 hq_integration_stub.child_event_data[0]);
 }
 
-static void test_generated_empty_uid_accepts_short_sdo_read(void)
+static void test_generated_empty_uid_is_published_as_empty_text(void)
 {
 	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
 
@@ -946,10 +954,11 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 
 	TEST_ASSERT_EQUAL_STRING("er_rfid_node", device->device_type);
 	TEST_ASSERT_FALSE(device->tpdos[0]->event);
+	TEST_ASSERT_EQUAL_UINT(2u, device->tpdo_count);
 	TEST_ASSERT_EQUAL_STRING("rfid", device->tpdos[0]->fields[0].entity);
 	TEST_ASSERT_EQUAL_UINT(0x2100u, device->tpdos[0]->fields[0].sdo_index);
 	TEST_ASSERT_EQUAL_UINT(1u, device->tpdos[0]->fields[0].sdo_subindex);
-	TEST_ASSERT_EQUAL_UINT(2u, device->tpdos[0]->fields[1].sdo_subindex);
+	TEST_ASSERT_EQUAL_UINT(2u, device->tpdos[1]->fields[0].sdo_subindex);
 	TEST_ASSERT_EQUAL_UINT(0x2400u, device->events[0]->index);
 	s_gateway.config.devices = hq_can_gateway_table;
 	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
@@ -959,7 +968,7 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
-	TEST_ASSERT_EQUAL_STRING("{\"rfid\":{\"present\":true,\"uid\":\"RFID01\"}}",
+	TEST_ASSERT_EQUAL_STRING("{\"rfid\":{\"present\":true,\"uid\":\"04a1b2c3\"}}",
 				 hq_integration_stub.child_states[0]);
 	TEST_ASSERT_TRUE(wait_for(initial_event_record_processed, 1000u));
 	TEST_ASSERT_GREATER_OR_EQUAL_UINT(2u, atomic_load(&s_event_sdo_reads[1]));
@@ -969,17 +978,17 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	TEST_ASSERT_EQUAL_UINT(4u, er_gateway_find_node(&s_gateway, NODE_ID)->child_event_record[0]);
 	TEST_ASSERT_EQUAL_UINT(1u, er_gateway_find_node(&s_gateway, NODE_ID)->child_event_record[1]);
 	TEST_ASSERT_EQUAL_MEMORY("OLD123", &er_gateway_find_node(&s_gateway, NODE_ID)->child_event_record[2],
-				  HQ_CAN_GATEWAY_EVENT_DATA_SIZE);
+				  HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE);
 	TEST_ASSERT_TRUE(er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[0].event_seq_valid);
 	TEST_ASSERT_EQUAL_UINT(4u, er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[0].event_seq);
 
-	set_sdo_event_record(5u, 1u, "ABC123");
+	set_sdo_event_record(5u, 1u, "\x03\x04\xa1\xb2\0");
 	TEST_ASSERT_TRUE(wait_for(one_event, 2000u));
 	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_event_ids[0]);
 	TEST_ASSERT_EQUAL_STRING("rfid", hq_integration_stub.child_event_entities[0]);
 	TEST_ASSERT_EQUAL_STRING("tag_detected",
 				 hq_integration_stub.child_event_names[0]);
-	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"04a1b2\"}",
 				 hq_integration_stub.child_event_data[0]);
 
 	set_sdo_event_record(5u, 2u, "IGNORE");
@@ -1890,7 +1899,7 @@ int main(void)
 	RUN_TEST(test_event_record_seq_change_publishes_child_events);
 	RUN_TEST(test_operational_entry_tpdo_is_not_needed_for_initial_state);
 	RUN_TEST(test_state_frame_is_accepted_before_event_watermark);
-	RUN_TEST(test_generated_empty_uid_accepts_short_sdo_read);
+	RUN_TEST(test_generated_empty_uid_is_published_as_empty_text);
 	RUN_TEST(test_generated_state_entity_reads_event_record_over_sdo);
 	RUN_TEST(test_controller_heartbeat_controls_can_forwarding);
 	RUN_TEST(test_game_command_updates_entity_and_every_node);

@@ -175,50 +175,62 @@ static void rfid_format_uid(char *hex, const uint8_t *uid, size_t len)
 	hex[len * 2u] = '\0';
 }
 
+/* End the current presentation: clear the state, then emit tag_removed. */
+static bool rfid_remove(hq_block_attachment_t *attachment)
+{
+	if (hq_entity_set_bool(attachment->dev, attachment->entity->id,
+			       "present", false) != HQ_ENTITY_OK ||
+	    hq_entity_set_string(attachment->dev, attachment->entity->id, "uid",
+				 "") != HQ_ENTITY_OK) {
+		return false;
+	}
+	attachment->rfid_present = false;
+	attachment->rfid_uid[0] = '\0';
+	(void)hq_entity_emit(attachment->dev, attachment->entity->id,
+			     "tag_removed", NULL, 0u);
+	return true;
+}
+
 static void rfid_poll_attachment(hq_block_attachment_t *attachment)
 {
 	uint8_t uid[HQ_RFID_UID_MAX_LEN];
+	char hex[HQ_RFID_UID_HEX_CAPACITY];
 	size_t len = sizeof(uid);
 	bool present = attachment->io.rfid.driver->poll(attachment->io.rfid.ctx,
 							uid, &len);
+	hq_entity_value_t data = {
+		.id = "uid",
+		.type = HQ_ENTITY_VALUE_STRING,
+		.as.string = attachment->rfid_uid,
+	};
 
-	if (present && (len == 0u || len > sizeof(uid))) {
+	if (!present) {
+		if (attachment->rfid_present) {
+			(void)rfid_remove(attachment);
+		}
 		return;
 	}
-	if (present == attachment->rfid_present) {
+	if (len == 0u || len > sizeof(uid)) {
 		return;
 	}
-	if (present) {
-		hq_entity_value_t data = {
-			.id = "uid",
-			.type = HQ_ENTITY_VALUE_STRING,
-			.as.string = attachment->rfid_uid,
-		};
-
-		rfid_format_uid(attachment->rfid_uid, uid, len);
-		if (hq_entity_set_string(
-			    attachment->dev, attachment->entity->id, "uid",
-			    attachment->rfid_uid) != HQ_ENTITY_OK ||
-		    hq_entity_set_bool(attachment->dev, attachment->entity->id,
-				       "present", true) != HQ_ENTITY_OK) {
+	rfid_format_uid(hex, uid, len);
+	if (attachment->rfid_present) {
+		/* Another card without an empty poll in between. */
+		if (strcmp(hex, attachment->rfid_uid) == 0 ||
+		    !rfid_remove(attachment)) {
 			return;
 		}
-		attachment->rfid_present = true;
-		(void)hq_entity_emit(attachment->dev, attachment->entity->id,
-				     "tag_detected", &data, 1u);
-	} else {
-		if (hq_entity_set_bool(attachment->dev, attachment->entity->id,
-				       "present", false) != HQ_ENTITY_OK ||
-		    hq_entity_set_string(attachment->dev,
-					 attachment->entity->id, "uid",
-					 "") != HQ_ENTITY_OK) {
-			return;
-		}
-		attachment->rfid_present = false;
-		attachment->rfid_uid[0] = '\0';
-		(void)hq_entity_emit(attachment->dev, attachment->entity->id,
-				     "tag_removed", NULL, 0u);
 	}
+	memcpy(attachment->rfid_uid, hex, len * 2u + 1u);
+	if (hq_entity_set_string(attachment->dev, attachment->entity->id, "uid",
+				 attachment->rfid_uid) != HQ_ENTITY_OK ||
+	    hq_entity_set_bool(attachment->dev, attachment->entity->id,
+			       "present", true) != HQ_ENTITY_OK) {
+		return;
+	}
+	attachment->rfid_present = true;
+	(void)hq_entity_emit(attachment->dev, attachment->entity->id,
+			     "tag_detected", &data, 1u);
 }
 
 static hq_entity_status_t

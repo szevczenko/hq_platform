@@ -18,7 +18,12 @@
 #define HQ_ENTITY_CANOPEN_RESET_INDEX 0x2003u
 #define HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE 0x1800u
 #define HQ_ENTITY_CANOPEN_TPDO_MAPPING_BASE 0x1A00u
+/* Data bytes of an event record: in a TPDO (no state), or read by SDO. */
 #define HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE 6u
+#define HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE 8u
+/* A uid in the dictionary: one length byte and the raw bytes. */
+#define HQ_ENTITY_CANOPEN_UID_MAX_LEN 7u
+#define HQ_ENTITY_CANOPEN_UID_SIZE (1u + HQ_ENTITY_CANOPEN_UID_MAX_LEN)
 #define HQ_ENTITY_CANOPEN_MAX_MAPPED_ITEMS 256u
 
 extern OD_t *OD;
@@ -74,6 +79,7 @@ struct hq_entity_canopen_context {
 	bool od_error;
 	bool stepped;
 	bool started;
+	uint32_t rejected_uids;
 	uint32_t last_step_ms;
 };
 
@@ -140,20 +146,46 @@ static size_t count_parameters(const hq_entity_device_desc_t *desc)
 	return count;
 }
 
+/* The string state and event field "uid" travels as raw bytes. */
+static bool is_uid_field(const hq_entity_field_desc_t *field)
+{
+	return field->type == HQ_ENTITY_VALUE_STRING && field->id != NULL &&
+	       strcmp(field->id, "uid") == 0;
+}
+
+static bool has_uid_state(const hq_entity_desc_t *entity)
+{
+	size_t index;
+
+	for (index = 0; index < entity->state_count; index++) {
+		if (is_uid_field(&entity->state[index])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* The uid fills a TPDO of its own, after the one of the other state fields. */
+static size_t entity_tpdo_count(const hq_entity_desc_t *entity)
+{
+	if (entity->state_count == 0u) {
+		return entity->event_count > 0u ? 1u : 0u;
+	}
+	return has_uid_state(entity) && entity->state_count > 1u ? 2u : 1u;
+}
+
+/* One-based number of the first or, with last set, last TPDO of an entity. */
 static size_t tpdo_number(const hq_entity_device_desc_t *desc,
-			  size_t entity_index)
+			  size_t entity_index, bool last)
 {
 	size_t index;
 	size_t number = 0u;
 
-	for (index = 0; index <= entity_index; index++) {
-		const hq_entity_desc_t *entity = &desc->entities[index];
-
-		if (entity->state_count > 0u || entity->event_count > 0u) {
-			number++;
-		}
+	for (index = 0; index < entity_index; index++) {
+		number += entity_tpdo_count(&desc->entities[index]);
 	}
-	return number;
+	return number + (last ? entity_tpdo_count(&desc->entities[entity_index]) :
+				1u);
 }
 
 static size_t enum_width(size_t value_count)
@@ -276,6 +308,48 @@ static ODR_t encode_value(uint8_t *destination, size_t capacity,
 	return ODR_OK;
 }
 
+static int hex_digit(char digit)
+{
+	if (digit >= '0' && digit <= '9') {
+		return digit - '0';
+	}
+	if (digit >= 'a' && digit <= 'f') {
+		return digit - 'a' + 10;
+	}
+	if (digit >= 'A' && digit <= 'F') {
+		return digit - 'A' + 10;
+	}
+	return -1;
+}
+
+/*
+ * Hex text to length and raw bytes. A uid that is too long or not hex leaves
+ * the length zero: it is refused as a whole, never shortened.
+ */
+static bool encode_uid(const char *text,
+		       uint8_t wire[HQ_ENTITY_CANOPEN_UID_SIZE])
+{
+	size_t length = text != NULL ? strlen(text) : 1u;
+	size_t index;
+
+	memset(wire, 0, HQ_ENTITY_CANOPEN_UID_SIZE);
+	if (length % 2u != 0u || length > 2u * HQ_ENTITY_CANOPEN_UID_MAX_LEN) {
+		return false;
+	}
+	for (index = 0; index < length / 2u; index++) {
+		int high = hex_digit(text[index * 2u]);
+		int low = hex_digit(text[index * 2u + 1u]);
+
+		if (high < 0 || low < 0) {
+			memset(wire, 0, HQ_ENTITY_CANOPEN_UID_SIZE);
+			return false;
+		}
+		wire[index + 1u] = (uint8_t)((high << 4) | low);
+	}
+	wire[0] = (uint8_t)(length / 2u);
+	return true;
+}
+
 static ODR_t decode_value(const OD_stream_t *stream,
 			  const hq_entity_field_desc_t *field,
 			  char *string_destination, size_t string_capacity,
@@ -367,6 +441,26 @@ static ODR_t store_original(OD_entry_t *entry, uint8_t subindex,
 	return encode_value(io.stream.dataOrig, io.stream.dataLength +
 					 (field->type == HQ_ENTITY_VALUE_STRING ? 1u : 0u),
 			    field, value, io.stream.dataLength, true);
+}
+
+/* Write one state field; a refused uid is stored empty and counted. */
+static ODR_t store_state(hq_entity_canopen_context_t *adapter,
+			 OD_entry_t *entry, uint8_t subindex,
+			 const hq_entity_field_desc_t *field,
+			 const hq_entity_value_t *value)
+{
+	uint8_t wire[HQ_ENTITY_CANOPEN_UID_SIZE];
+
+	if (!is_uid_field(field)) {
+		return store_original(entry, subindex, field, value);
+	}
+	if (value->type != field->type) {
+		return ODR_TYPE_MISMATCH;
+	}
+	if (!encode_uid(value->as.string, wire)) {
+		adapter->rejected_uids++;
+	}
+	return OD_set_value(entry, subindex, wire, sizeof(wire), true);
 }
 
 static ODR_t load_original(OD_entry_t *entry, uint8_t subindex,
@@ -736,11 +830,11 @@ static ODR_t game_active_write(OD_stream_t *stream, const void *buf,
 }
 
 static void request_tpdo(hq_entity_canopen_context_t *adapter,
-			 size_t entity_index)
+			 size_t entity_index, bool uid)
 {
-	size_t number = tpdo_number(adapter->dev->desc, entity_index);
+	size_t number = tpdo_number(adapter->dev->desc, entity_index, uid);
 
-	if (number > 0u && adapter->co != NULL) {
+	if (adapter->co != NULL) {
 		CO_TPDOsendRequest(&adapter->co->TPDO[number - 1u]);
 	}
 }
@@ -774,12 +868,13 @@ static void state_changed(hq_entity_t *dev, const char *entity_id,
 		return;
 	}
 	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_STATE_BASE + entity_index));
-	result = store_original(entry, (uint8_t)(field_index + 1u), field, value);
+	result = store_state(adapter, entry, (uint8_t)(field_index + 1u), field,
+			     value);
 	if (result != ODR_OK) {
 		adapter->od_error = true;
 		return;
 	}
-	request_tpdo(adapter, entity_index);
+	request_tpdo(adapter, entity_index, is_uid_field(field));
 }
 
 static const hq_entity_event_desc_t *find_event_description(
@@ -795,34 +890,43 @@ static const hq_entity_event_desc_t *find_event_description(
 	return NULL;
 }
 
-static ODR_t encode_event_data(hq_entity_canopen_context_t *adapter,
-			       const hq_entity_desc_t *entity,
-			       const char *event_id,
-			       const hq_entity_value_t *values, size_t count,
-			       uint8_t data[HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE])
+/* capacity is the size of the record's data object; data holds the largest. */
+static ODR_t
+encode_event_data(const hq_entity_desc_t *entity, const char *event_id,
+		  const hq_entity_value_t *values, size_t count,
+		  uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE],
+		  size_t capacity)
 {
 	const hq_entity_event_desc_t *description =
 		find_event_description(entity, event_id);
 	size_t offset = 0u;
 	size_t index;
 
-	memset(data, 0, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+	memset(data, 0, HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE);
 	if (description != NULL) {
 		if (description->data_count != count) {
 			return ODR_INVALID_VALUE;
 		}
 		for (index = 0; index < count; index++) {
 			const hq_entity_field_desc_t *field = &description->data[index];
-			size_t width = field_width(field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+			size_t width = is_uid_field(field) ?
+					       HQ_ENTITY_CANOPEN_UID_SIZE :
+					       field_width(field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
 			ODR_t result;
 
-			if (width == 0u || offset + width > HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE ||
+			if (width == 0u || offset + width > capacity ||
 			    values[index].type != field->type || values[index].id == NULL ||
 			    field->id == NULL || strcmp(values[index].id, field->id) != 0) {
 				return ODR_INVALID_VALUE;
 			}
-			result = encode_value(data + offset,
-					      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE - offset,
+			if (is_uid_field(field)) {
+				if (!encode_uid(values[index].as.string, data + offset)) {
+					return ODR_DATA_LONG;
+				}
+				offset += width;
+				continue;
+			}
+			result = encode_value(data + offset, capacity - offset,
 					      field, &values[index],
 					      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE, false);
 			if (result != ODR_OK) {
@@ -842,11 +946,10 @@ static ODR_t encode_event_data(hq_entity_canopen_context_t *adapter,
 			return ODR_TYPE_MISMATCH;
 		}
 		width = field_width(&field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
-		if (width == 0u || offset + width > HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE) {
+		if (width == 0u || offset + width > capacity) {
 			return ODR_DATA_LONG;
 		}
-		result = encode_value(data + offset,
-				      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE - offset,
+		result = encode_value(data + offset, capacity - offset,
 				      &field, &values[index],
 				      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE, false);
 		if (result != ODR_OK) {
@@ -854,8 +957,30 @@ static ODR_t encode_event_data(hq_entity_canopen_context_t *adapter,
 		}
 		offset += width;
 	}
-	(void)adapter;
 	return ODR_OK;
+}
+
+/* Whether the event carries a uid that the record cannot hold. */
+static bool event_uid_refused(const hq_entity_desc_t *entity,
+			      const char *event_id,
+			      const hq_entity_value_t *values, size_t count)
+{
+	const hq_entity_event_desc_t *description =
+		find_event_description(entity, event_id);
+	uint8_t wire[HQ_ENTITY_CANOPEN_UID_SIZE];
+	size_t index;
+
+	if (description == NULL || description->data_count != count) {
+		return false;
+	}
+	for (index = 0; index < count; index++) {
+		if (is_uid_field(&description->data[index]) &&
+		    values[index].type == HQ_ENTITY_VALUE_STRING &&
+		    !encode_uid(values[index].as.string, wire)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static void entity_event(hq_entity_t *dev, const char *entity_id,
@@ -867,7 +992,8 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 	OD_entry_t *entry;
 	uint8_t sequence = 0u;
 	uint8_t code = 0u;
-	uint8_t data[HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE];
+	uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE];
+	OD_IO_t io;
 	size_t entity_index;
 	size_t index;
 	ODR_t result;
@@ -888,13 +1014,26 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 		adapter->od_error = true;
 		return;
 	}
+	/* The presentation was counted when the state was stored. */
+	if (event_uid_refused(entity, event_id, values, count)) {
+		return;
+	}
 	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
-	result = encode_event_data(adapter, entity, event_id, values, count, data);
+	result = OD_getSub(entry, 3u, &io, true);
+	if (result == ODR_OK &&
+	    io.stream.dataLength > HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE) {
+		result = ODR_DEV_INCOMPAT;
+	}
+	if (result == ODR_OK) {
+		result = encode_event_data(entity, event_id, values, count, data,
+					   io.stream.dataLength);
+	}
 	if (result == ODR_OK) {
 		result = OD_set_u8(entry, 2u, code, true);
 	}
 	if (result == ODR_OK) {
-		result = OD_set_value(entry, 3u, data, sizeof(data), true);
+		result = OD_set_value(entry, 3u, data, io.stream.dataLength,
+				      true);
 	}
 	/* Commit last: a reader observing a new sequence reads matching code/data. */
 	if (result == ODR_OK) {
@@ -907,7 +1046,7 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 	if (result != ODR_OK) {
 		adapter->od_error = true;
 	} else if (entity->state_count == 0u) {
-		request_tpdo(adapter, entity_index);
+		request_tpdo(adapter, entity_index, false);
 	}
 }
 
@@ -1202,8 +1341,9 @@ static hq_entity_canopen_result_t synchronize_od(
 			    HQ_ENTITY_OK) {
 				return HQ_ENTITY_CANOPEN_ERR_OD;
 			}
-			result = store_original(entry, (uint8_t)(field_index + 1u),
-						field, &value);
+			result = store_state(adapter, entry,
+					     (uint8_t)(field_index + 1u), field,
+					     &value);
 			if (result != ODR_OK) {
 				return HQ_ENTITY_CANOPEN_ERR_OD;
 			}
@@ -1211,16 +1351,20 @@ static hq_entity_canopen_result_t synchronize_od(
 		if (entity->event_count > 0u) {
 			OD_entry_t *entry = OD_find(
 				OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
-			uint8_t data[HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE] = { 0 };
+			uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE] = { 0 };
+			OD_IO_t io;
 
 			if (OD_set_u8(entry, 1u, 0u, true) != ODR_OK ||
 			    OD_set_u8(entry, 2u, 0u, true) != ODR_OK ||
-			    OD_set_value(entry, 3u, data, sizeof(data), true) != ODR_OK) {
+			    OD_getSub(entry, 3u, &io, true) != ODR_OK ||
+			    io.stream.dataLength > sizeof(data) ||
+			    OD_set_value(entry, 3u, data, io.stream.dataLength,
+					 true) != ODR_OK) {
 				return HQ_ENTITY_CANOPEN_ERR_OD;
 			}
 		}
-		if (entity->state_count > 0u || entity->event_count > 0u) {
-			size_t number = tpdo_number(desc, entity_index);
+		if (entity_tpdo_count(entity) > 0u) {
+			size_t number = tpdo_number(desc, entity_index, true);
 
 			if (OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE +
 						  number - 1u)) == NULL ||
@@ -1440,6 +1584,12 @@ hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
 		adapter->od_error = false;
 	}
 	return result;
+}
+
+uint32_t hq_entity_canopen_rejected_uids(const hq_entity_t *dev)
+{
+	return s_adapter.started && s_adapter.dev == dev ?
+		       s_adapter.rejected_uids : 0u;
 }
 
 void hq_entity_canopen_stop(hq_entity_t *dev)

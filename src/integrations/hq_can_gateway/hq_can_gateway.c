@@ -29,6 +29,8 @@ static bool valid_width(hq_can_gateway_value_type_t type, uint8_t width)
 	case HQ_CAN_GATEWAY_VALUE_STRING:
 	case HQ_CAN_GATEWAY_VALUE_BYTES:
 		return width > 0u;
+	case HQ_CAN_GATEWAY_VALUE_HEX:
+		return width > 1u && width <= HQ_CAN_GATEWAY_HEX_MAX_LEN + 1u;
 	default:
 		return false;
 	}
@@ -163,6 +165,13 @@ hq_can_gateway_decode_tpdo(const hq_can_gateway_tpdo_t *tpdo,
 		case HQ_CAN_GATEWAY_VALUE_BYTES:
 			value->as.bytes.data = source;
 			value->as.bytes.length = field->size;
+			break;
+		case HQ_CAN_GATEWAY_VALUE_HEX:
+			if (source[0] >= field->size) {
+				return HQ_CAN_GATEWAY_DECODE_INVALID_VALUE;
+			}
+			value->as.bytes.data = source + 1;
+			value->as.bytes.length = source[0];
 			break;
 		default:
 			return HQ_CAN_GATEWAY_DECODE_INVALID_VALUE;
