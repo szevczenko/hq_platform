@@ -855,7 +855,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes in `posix` and `posix_nodered`.
 
-## [ ] TASK-691 — `hq_nodered`: heartbeat handlers, event sequence, boot id
+## [x] TASK-691 — `hq_nodered`: heartbeat handlers, event sequence, boot id
 
 Requirements:
 - `heartbeat_handlers[]` / `heartbeat_user_data[]` are read and written under the existing state lock; `hq_integration_off_controller_heartbeat()` returns only when no callback with that handler is running,
