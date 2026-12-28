@@ -273,8 +273,11 @@ static bool child_present(void)
 
 static bool child_ready(void)
 {
-	return atomic_load(&s_gateway.nodes[s_node_id].child_ready) &&
-	       s_gateway.nodes[s_node_id].child_initial_sdo_done;
+	er_gateway_node_t *node =
+		er_gateway_find_node(&s_gateway, (uint8_t)s_node_id);
+
+	return node != NULL && atomic_load(&node->child_ready) &&
+	       node->child_initial_sdo_done;
 }
 
 static bool child_online(void)
@@ -492,14 +495,14 @@ static void test_two_node_ids_from_one_dictionary_reach_the_right_child(void)
 			restart_node_with_id(id);
 		}
 		discover_node();
-		TEST_ASSERT_TRUE(s_gateway.nodes[id].child_ready);
+		TEST_ASSERT_TRUE(er_gateway_find_node(&s_gateway, (uint8_t)id)->child_ready);
 		if (id != NODE_ID) {
-			TEST_ASSERT_FALSE(s_gateway.nodes[NODE_ID].child_ready);
+			TEST_ASSERT_NULL(er_gateway_find_node(&s_gateway, NODE_ID));
 		}
-		TEST_ASSERT_EQUAL_UINT(id, s_gateway.nodes[id].node_id);
+		TEST_ASSERT_EQUAL_UINT(id, er_gateway_find_node(&s_gateway, (uint8_t)id)->node_id);
 		TEST_ASSERT_EQUAL_UINT(
 			HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PRODUCT_CODE,
-			s_gateway.nodes[id].product_code);
+			er_gateway_find_node(&s_gateway, (uint8_t)id)->product_code);
 		TEST_ASSERT_EQUAL_INT(HAL_OK,
 				      hal_posix_gpio_set_input_raw_level(INPUT_PIN, 1));
 		TEST_ASSERT_TRUE(wait_for(input_state_published, WAIT_TIMEOUT_MS));

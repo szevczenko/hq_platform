@@ -44,12 +44,14 @@ static void on_node_heartbeat(hq_can_t *can, const hal_can_frame_t *frame,
 
 	(void)can;
 	if (er_proto_decode_node_heartbeat(frame, &node_id, &state)) {
-		atomic_store(&gw->nodes[node_id].last_heartbeat_ms, gw_now(gw));
-		atomic_store(&gw->nodes[node_id].heartbeat_seen, true);
+		er_gateway_bus_node_t *bus = &gw->bus[node_id];
+
+		atomic_store(&bus->last_heartbeat_ms, gw_now(gw));
+		atomic_store(&bus->heartbeat_seen, true);
 		if (state == ER_NMT_BOOTUP) {
-			atomic_store(&gw->nodes[node_id].ident_requested, true);
+			atomic_store(&bus->ident_requested, true);
 		}
-		atomic_store(&gw->nodes[node_id].nmt_event, 0x100u | state);
+		atomic_store(&bus->nmt_event, 0x100u | state);
 	}
 }
 
@@ -100,9 +102,12 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 	atomic_init(&gw->last_gm_ms, 0);
 	atomic_init(&gw->gm_seen, false);
 	for (i = 0u; i <= ER_NODE_ID_MAX; i++) {
-		atomic_init(&gw->nodes[i].nmt_event, 0);
-		atomic_init(&gw->nodes[i].ident_requested, false);
-		gw->nodes[i].node_id = (uint8_t)i;
+		atomic_init(&gw->bus[i].nmt_event, 0u);
+		atomic_init(&gw->bus[i].ident_requested, false);
+		atomic_init(&gw->bus[i].last_heartbeat_ms, 0u);
+		atomic_init(&gw->bus[i].heartbeat_seen, false);
+	}
+	for (i = 0u; i < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; i++) {
 		er_gateway_child_init_node(&gw->nodes[i]);
 	}
 
@@ -114,13 +119,14 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		return false;
 	}
 	if (CO_CANmodule_init(&gw->sdo_can_module, config->can, gw->sdo_rx,
-			      ER_NODE_ID_MAX + 1u, gw->sdo_tx,
-			      ER_NODE_ID_MAX + 1u, 0u) != CO_ERROR_NO) {
+			      CONFIG_HQ_CAN_GATEWAY_MAX_NODES, gw->sdo_tx,
+			      CONFIG_HQ_CAN_GATEWAY_MAX_NODES, 0u) != CO_ERROR_NO) {
 		(void)hq_can_unsubscribe(config->can, gw->nmt_consumer);
 		return false;
 	}
-	/* No local object dictionary is needed for remote expedited uploads. */
-	for (i = 1u; i <= ER_NODE_ID_MAX; i++) {
+	/* No local object dictionary is needed for remote expedited uploads.
+	 * The COB-IDs are set when a node takes the slot. */
+	for (i = 0u; i < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; i++) {
 		CO_SDOclient_t *client = &gw->sdo_client[i];
 
 		CO_fifo_init(&client->bufFifo, client->buf, sizeof(client->buf));
@@ -128,13 +134,6 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		client->CANdevRxIdx = (uint16_t)i;
 		client->CANdevTx = &gw->sdo_can_module;
 		client->CANdevTxIdx = (uint16_t)i;
-		if (CO_SDOclient_setup(client, CO_CAN_ID_SDO_CLI + i,
-				       CO_CAN_ID_SDO_SRV + i, (uint8_t)i) !=
-		    CO_SDO_RT_ok_communicationEnd) {
-			CO_CANmodule_disable(&gw->sdo_can_module);
-			(void)hq_can_unsubscribe(config->can, gw->nmt_consumer);
-			return false;
-		}
 	}
 	CO_CANsetNormalMode(&gw->sdo_can_module);
 	filter.id = 0u;
@@ -191,7 +190,7 @@ void er_gateway_deinit(er_gateway_t *gw)
 		(void)hq_integration_on_child_command(NULL, NULL);
 		gw->child_command_registered = false;
 	}
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < gw->node_count; id++) {
 		er_gateway_child_reset(gw, &gw->nodes[id]);
 	}
 	if (gw->child_consumer_active) {
@@ -217,10 +216,40 @@ static void send_heartbeat(er_gateway_t *gw, uint32_t now)
 
 /* ---- node identification ------------------------------------------------ */
 
-static bool identification_start_read(er_gateway_t *gw, uint8_t node_id)
+er_gateway_node_t *er_gateway_find_node(er_gateway_t *gw, uint8_t node_id)
 {
-	er_gateway_node_t *node = &gw->nodes[node_id];
-	CO_SDOclient_t *client = &gw->sdo_client[node_id];
+	if (gw == NULL || node_id > ER_NODE_ID_MAX ||
+	    gw->node_slot[node_id] == 0u) {
+		return NULL;
+	}
+	return &gw->nodes[gw->node_slot[node_id] - 1u];
+}
+
+/* The entry of @p node_id, taking a free slot on first use. NULL when the
+ * table is full. */
+static er_gateway_node_t *take_node(er_gateway_t *gw, uint8_t node_id)
+{
+	er_gateway_node_t *node = er_gateway_find_node(gw, node_id);
+
+	if (node != NULL || gw->node_count >= CONFIG_HQ_CAN_GATEWAY_MAX_NODES) {
+		return node;
+	}
+	node = &gw->nodes[gw->node_count];
+	if (CO_SDOclient_setup(er_gateway_sdo_client(gw, node),
+			       CO_CAN_ID_SDO_CLI + node_id,
+			       CO_CAN_ID_SDO_SRV + node_id,
+			       node_id) != CO_SDO_RT_ok_communicationEnd) {
+		return NULL;
+	}
+	node->node_id = node_id;
+	gw->node_count++;
+	gw->node_slot[node_id] = gw->node_count;
+	return node;
+}
+
+static bool identification_start_read(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 
 	CO_SDOclientClose(client);
 	if (CO_SDOclientUploadInitiate(client, 0x1018u, node->ident_subindex,
@@ -234,30 +263,26 @@ static bool identification_start_read(er_gateway_t *gw, uint8_t node_id)
 
 static void identification_fail(er_gateway_t *gw, er_gateway_node_t *node)
 {
-	CO_SDOclientClose(&gw->sdo_client[node->node_id]);
+	CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	node->ident_state = ER_GATEWAY_IDENT_FAILED;
 }
 
-static void identification_retry(er_gateway_t *gw, uint8_t node_id,
+static void identification_retry(er_gateway_t *gw, er_gateway_node_t *node,
 				 CO_SDO_abortCode_t abort_code)
 {
-	er_gateway_node_t *node = &gw->nodes[node_id];
-
 	if (abort_code == CO_SDO_AB_TIMEOUT &&
 	    node->ident_retries < ER_GATEWAY_SDO_MAX_RETRIES) {
 		node->ident_retries++;
-		if (identification_start_read(gw, node_id)) {
+		if (identification_start_read(gw, node)) {
 			return;
 		}
 	}
 	identification_fail(gw, node);
 }
 
-static void identification_reset(er_gateway_t *gw, er_gateway_node_t *node,
-				 uint8_t node_id)
+static void identification_reset(er_gateway_t *gw, er_gateway_node_t *node)
 {
 	er_gateway_child_reset(gw, node);
-	node->node_id = node_id;
 	node->vendor_id = 0u;
 	node->product_code = 0u;
 	node->revision = 0u;
@@ -290,25 +315,32 @@ static void identification_store(er_gateway_node_t *node, uint32_t value)
 
 static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
 {
+	unsigned slot;
 	unsigned id;
 
 	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
-		er_gateway_node_t *node = &gw->nodes[id];
-		CO_SDOclient_t *client = &gw->sdo_client[id];
+		if (atomic_exchange(&gw->bus[id].ident_requested, false)) {
+			er_gateway_node_t *node = take_node(gw, (uint8_t)id);
+
+			if (node != NULL) {
+				identification_reset(gw, node);
+			}
+		}
+	}
+	for (slot = 0u; slot < gw->node_count; slot++) {
+		er_gateway_node_t *node = &gw->nodes[slot];
+		CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 		CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
 		CO_SDO_return_t result;
 		uint8_t data[4];
 		uint32_t value;
 		bool started = false;
 
-		if (atomic_exchange(&node->ident_requested, false)) {
-			identification_reset(gw, node, (uint8_t)id);
-		}
 		if (node->ident_state == ER_GATEWAY_IDENT_READY) {
 			er_gateway_child_identified(gw, node);
 		}
 		if (node->ident_state == ER_GATEWAY_IDENT_QUEUED) {
-			if (!identification_start_read(gw, (uint8_t)id)) {
+			if (!identification_start_read(gw, node)) {
 				identification_fail(gw, node);
 				continue;
 			}
@@ -323,7 +355,7 @@ static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
 			continue;
 		}
 		if (result < 0) {
-			identification_retry(gw, (uint8_t)id, abort_code);
+			identification_retry(gw, node, abort_code);
 			continue;
 		}
 		if (CO_SDOclientUploadBufRead(client, data, sizeof(data)) !=
@@ -351,7 +383,7 @@ static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
 
 		node->ident_subindex++;
 		node->ident_retries = 0u;
-		if (!identification_start_read(gw, (uint8_t)id)) {
+		if (!identification_start_read(gw, node)) {
 			identification_fail(gw, node);
 		}
 	}
@@ -362,7 +394,7 @@ static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
 static void start_waiting_nodes(er_gateway_t *gw)
 {
 	for (unsigned id = 1u; id <= ER_NODE_ID_MAX; id++) {
-		unsigned event = atomic_exchange(&gw->nodes[id].nmt_event, 0u);
+		unsigned event = atomic_exchange(&gw->bus[id].nmt_event, 0u);
 		unsigned state = event & 0xffu;
 
 		if ((event & 0x100u) != 0u &&
@@ -413,7 +445,7 @@ void er_gateway_step(er_gateway_t *gw)
 		     gw->config.heartbeat_period_ms)) {
 		send_heartbeat(gw, now);
 	}
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < gw->node_count; id++) {
 		er_gateway_child_step(gw, &gw->nodes[id], now, elapsed_us);
 	}
 }

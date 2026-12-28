@@ -32,7 +32,6 @@
 extern "C" {
 #endif
 
-#define ER_GATEWAY_MAX_NODES 8u
 #define ER_GATEWAY_DEVICE_ID_MAX (HQ_INTEGRATION_ID_MAX_LEN + 1u)
 #define ER_GATEWAY_CHILD_QUEUE_SIZE 8u
 #define ER_GATEWAY_CHILD_TPDOS_MAX HQ_INTEGRATION_ENTITIES_MAX
@@ -41,6 +40,18 @@ extern "C" {
 #ifndef CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE
 #define CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE 4
 #endif
+#ifndef CONFIG_HQ_CAN_GATEWAY_MAX_NODES
+#define CONFIG_HQ_CAN_GATEWAY_MAX_NODES 8
+#endif
+#ifndef CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX
+#define CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX 1024
+#endif
+
+typedef char er_gateway_max_nodes_fits_integration
+	[CONFIG_HQ_CAN_GATEWAY_MAX_NODES <= HQ_INTEGRATION_CHILDREN_MAX ? 1 : -1];
+typedef char er_gateway_child_state_fits_integration
+	[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX <= HQ_INTEGRATION_STATE_MAX_BYTES ?
+		 1 : -1];
 
 typedef enum er_gateway_ident_state {
 	ER_GATEWAY_IDENT_IDLE = 0,
@@ -105,10 +116,17 @@ typedef struct er_gateway_command_slot {
 	uint8_t scalar_data[4];
 } er_gateway_command_slot_t;
 
-typedef struct er_gateway_node {
+/** What the CAN receive task has heard from one node id. Kept for every id,
+ *  unlike the node table. */
+typedef struct er_gateway_bus_node {
 	atomic_uint nmt_event; /* 0x100 | NMT state of the last heartbeat; 0: handled */
 	atomic_bool ident_requested;
-	uint8_t node_id;
+	atomic_uint last_heartbeat_ms;
+	atomic_bool heartbeat_seen;
+} er_gateway_bus_node_t;
+
+typedef struct er_gateway_node {
+	uint8_t node_id; /* 0: free slot */
 	uint32_t vendor_id;
 	uint32_t product_code;
 	uint32_t revision;
@@ -120,8 +138,6 @@ typedef struct er_gateway_node {
 	atomic_uintptr_t child_device;
 	atomic_bool child_ready;
 	atomic_bool child_command_ready;
-	atomic_uint last_heartbeat_ms;
-	atomic_bool heartbeat_seen;
 	atomic_uint child_frame_head;
 	atomic_uint child_frame_tail;
 	hal_can_frame_t child_frames[ER_GATEWAY_CHILD_QUEUE_SIZE];
@@ -133,7 +149,7 @@ typedef struct er_gateway_node {
 	bool child_online_valid;
 	bool child_state_dirty;
 	bool child_state_published;
-	char child_last_state[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
+	char child_last_state[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX + 1u];
 	size_t child_initial_tpdo_index;
 	size_t child_initial_field_index;
 	bool child_initial_sdo_active;
@@ -155,7 +171,13 @@ typedef struct er_gateway_node {
 
 typedef struct er_gateway {
 	er_gateway_config_t config;
-	er_gateway_node_t nodes[ER_NODE_ID_MAX + 1u]; /* indexed by node id */
+	er_gateway_bus_node_t bus[ER_NODE_ID_MAX + 1u]; /* indexed by node id */
+	/** Node table; a slot is taken at the first boot-up of a node. */
+	er_gateway_node_t nodes[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
+	uint8_t node_slot[ER_NODE_ID_MAX + 1u]; /* slot + 1; 0: none */
+	uint8_t node_count;
+	/** Scratch for child state documents; used by er_gateway_step() only. */
+	char state_document[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX + 1u];
 	hq_can_consumer_t nmt_consumer;
 	hq_can_consumer_t child_consumer;
 	bool child_consumer_active;
@@ -166,9 +188,9 @@ typedef struct er_gateway {
 	bool game_active;
 	bool game_active_valid;
 	CO_CANmodule_t sdo_can_module;
-	CO_CANrx_t sdo_rx[ER_NODE_ID_MAX + 1u];
-	CO_CANtx_t sdo_tx[ER_NODE_ID_MAX + 1u];
-	CO_SDOclient_t sdo_client[ER_NODE_ID_MAX + 1u];
+	CO_CANrx_t sdo_rx[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
+	CO_CANtx_t sdo_tx[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
+	CO_SDOclient_t sdo_client[CONFIG_HQ_CAN_GATEWAY_MAX_NODES]; /* by slot */
 	uint32_t last_sdo_step_ms;
 	bool sdo_stepped;
 	uint32_t last_heartbeat_ms;
@@ -183,6 +205,16 @@ void er_gateway_deinit(er_gateway_t *gw);
 
 /** Heartbeat, node identification, supervision and publication of changes. */
 void er_gateway_step(er_gateway_t *gw);
+
+/** Table entry of @p node_id, or NULL when it holds no slot. */
+er_gateway_node_t *er_gateway_find_node(er_gateway_t *gw, uint8_t node_id);
+
+/** SDO client of the slot that holds @p node. */
+static inline CO_SDOclient_t *
+er_gateway_sdo_client(er_gateway_t *gw, const er_gateway_node_t *node)
+{
+	return &gw->sdo_client[node - gw->nodes];
+}
 
 #ifdef __cplusplus
 }

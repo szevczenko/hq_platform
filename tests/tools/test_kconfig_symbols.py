@@ -192,6 +192,51 @@ def test_can_gateway_command_queue_is_visible_bounded_and_configurable(config, t
     assert tree.syms["HQ_CAN_GATEWAY_CMD_QUEUE"].str_value == "7"
 
 
+@pytest.mark.parametrize(
+    ("name", "default", "bounds", "other"),
+    (
+        ("HQ_CAN_GATEWAY_MAX_NODES", "8", ("1", "8"), "3"),
+        ("HQ_CAN_GATEWAY_CHILD_STATE_MAX", "1024", ("128", "4096"), "2048"),
+    ),
+)
+def test_can_gateway_memory_bounds_are_visible_and_configurable(
+    config, tmp_path, name, default, bounds, other
+):
+    """The node table and the child state document have bounded sizes."""
+
+    symbol = config.syms[name]
+    assert is_prompted(symbol), name
+    assert is_documented(symbol), name
+    assert "HQ_CAN_GATEWAY" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == bounds
+
+    profile = (REPO_ROOT / "defconfig" / "escape_room_gateway.defconfig").read_text(
+        encoding="utf-8"
+    )
+    tree = loaded(tmp_path, profile)
+    assert tree.syms[name].str_value == default
+    tree = loaded(tmp_path, f"{profile}\nCONFIG_{name}={other}\n")
+    assert tree.syms[name].str_value == other
+
+
+def test_mqtt_certificate_size_is_visible_bounded_and_configurable(config, tmp_path):
+    """The static certificate buffers can be sized per product."""
+
+    symbol = config.syms["MQTT_CERT_MAX_SIZE"]
+    assert is_prompted(symbol), "MQTT_CERT_MAX_SIZE"
+    assert is_documented(symbol), "MQTT_CERT_MAX_SIZE"
+    assert "HQ_MQTT" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("2048", "16384")
+
+    profile = (REPO_ROOT / "defconfig" / "escape_room_gateway_esp.defconfig").read_text(
+        encoding="utf-8"
+    )
+    tree = loaded(tmp_path, profile)
+    assert tree.syms["MQTT_CERT_MAX_SIZE"].str_value == "2560"
+
+
 def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
     """The adapter timeout is configurable only when the adapter is enabled."""
 

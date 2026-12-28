@@ -13,6 +13,8 @@ set(HQ_COMPONENTS
 include("${HQ_REPO_ROOT}/cmake/hq_product_esp.cmake")
 include("${HQ_REPO_ROOT}/cmake/codegen.cmake")
 
+# main registers include paths below this directory at configure time.
+file(MAKE_DIRECTORY "${HQ_CODEGEN_OUT_DIR}")
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
