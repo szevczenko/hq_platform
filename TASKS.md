@@ -995,7 +995,7 @@ Requirements:
 Definition of Done:
 - tools gate passes; ESP projects build for every listed target or are reported skipped.
 
-## [ ] TASK-702 — Profile gate builds the escape-room ESP projects
+## [x] TASK-702 — Profile gate builds the escape-room ESP projects
 
 `check_profiles.sh` builds the root ESP project with each defconfig, not the
 projects in `examples/escape_room/esp/`, so their link and configure failures
