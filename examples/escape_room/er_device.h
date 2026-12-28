@@ -99,13 +99,19 @@ bool er_device_storage_start(const char *device, const char *mount_point);
 bool er_device_init(er_device_t *device, const er_device_config_t *config);
 void er_device_deinit(er_device_t *device);
 
-/** Apply a controller heartbeat in the device's single stepping task. */
+/**
+ * Apply a controller heartbeat in the device's single stepping task. While the
+ * game is active it feeds the watchdog and clears a latched fail-safe; no
+ * output moves. It never makes the game active.
+ */
 void er_device_on_controller_heartbeat(er_device_t *device, uint32_t seq);
 
 /**
  * Run one iteration in the owner's single stepping task: poll HAL blocks,
  * dispatch queued transport work, supervise the controller heartbeat only while
- * the game is active, and publish a resulting fail-safe change.
+ * the game is active, and publish a resulting fail-safe change. A lost
+ * heartbeat latches the fail-safe and leaves the game active. If "reset" clears
+ * the latch while the heartbeat is still missing, the timeout starts again.
  *
  * @return Zero on success, or the transport's first negative error code.
  */

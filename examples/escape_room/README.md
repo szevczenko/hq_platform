@@ -80,8 +80,12 @@ game-active value to every identified CAN node. Entity commands such as
   master: it always sends the CAN heartbeat and logs a warning at start.
 - A node supervises that heartbeat only while its game is active. An inactive
   node resets the watchdog and never times out. Loss while active enters the
-  entity fail-safe state, clears game-active, and drives outputs to their safe
-  state.
+  entity fail-safe state and drives outputs to their safe state; the game stays
+  active and only `game` with `active: false` ends it.
+- A heartbeat that returns while the game is active clears the fail-safe latch,
+  on CAN and on MQTT alike; `reset` clears it on purpose. Neither moves an
+  output. After a `reset` with the heartbeat still missing, the latch is set
+  again one timeout later. A heartbeat never makes the game active.
 - The gateway tracks each node's own CAN heartbeat separately. A silent node is
   marked offline through `hq_integration_set_child_online()`; this is independent
   of game-active and fail-safe state.

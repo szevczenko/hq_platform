@@ -669,6 +669,10 @@ typedef struct nodered_pending_command {
 	const char *name;
 	const char *corr_id;
 	const char *command_id;
+	/** A completion that could not be sent yet, see hold_completion(). */
+	bool held;
+	nodered_command_outcome_t held_outcome;
+	char held_response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
 	char storage[];
 } nodered_pending_command_t;
 
@@ -718,6 +722,7 @@ static nodered_pending_command_t *pending_command_new(const char *device_id,
 	}
 	pending->token = s_last_defer_token;
 	pending->deferred_ms = 0u;
+	pending->held = false;
 	output = pending->storage;
 	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
 		size_t length = strlen(values[index]) + 1u;
@@ -2894,7 +2899,8 @@ static const char *validate_command_envelope(const cJSON *root,
  * call on. A string `code` in an object response takes precedence over the
  * default @p code and a string `error` over @p error.
  */
-static void publish_command_result(const char *device_id, const char *name,
+/* Returns false when the result was not sent but can be sent later. */
+static bool publish_command_result(const char *device_id, const char *name,
 				   const char *corr_id, bool ok,
 				   const char *code, const char *error,
 				   cJSON *response)
@@ -2905,6 +2911,7 @@ static void publish_command_result(const char *device_id, const char *name,
 	const char *effective_error = error;
 	char *printed;
 	int written;
+	bool sent;
 
 	written = snprintf(topic, sizeof(topic), "hq/v1/%s/%s/cmd/%s/res",
 			   s_integration.site_id, device_id, name);
@@ -2912,7 +2919,7 @@ static void publish_command_result(const char *device_id, const char *name,
 		set_last_error(HQ_INTEGRATION_ERR_INVALID_ARGUMENT);
 		cJSON_Delete(response);
 		osal_log_warning("[nodered] command result topic too long");
-		return;
+		return true;
 	}
 
 	if (cJSON_IsObject(response)) {
@@ -2937,7 +2944,7 @@ static void publish_command_result(const char *device_id, const char *name,
 	if (result == NULL) {
 		cJSON_Delete(response);
 		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
-		return;
+		return false;
 	}
 
 	(void)cJSON_AddNumberToObject(result, "v", 1);
@@ -2960,16 +2967,18 @@ static void publish_command_result(const char *device_id, const char *name,
 	cJSON_Delete(result);
 	if (printed == NULL) {
 		set_last_error(HQ_INTEGRATION_ERR_NO_RESOURCE);
-		return;
+		return false;
 	}
 
-	if (!mqtt_app_publish(topic, printed, NODERED_COMMAND_QOS, false)) {
+	sent = mqtt_app_publish(topic, printed, NODERED_COMMAND_QOS, false);
+	if (!sent) {
 		set_last_error(HQ_INTEGRATION_ERR_TRANSPORT);
 		osal_log_warning(
 			"[nodered] command result publication failed (len=%u)",
 			(unsigned)strlen(printed));
 	}
 	cJSON_free(printed);
+	return sent;
 }
 
 /** Is @p outcome answered with a result the window keeps? */
@@ -3043,7 +3052,7 @@ static void outcome_result(nodered_command_outcome_t outcome, bool *ok_out,
 static nodered_command_outcome_t
 publish_command_outcome(const char *device_id, const char *name,
 			const char *corr_id, nodered_command_outcome_t outcome,
-			const char *response_text)
+			const char *response_text, bool *sent_out)
 {
 	cJSON *response = NULL;
 	bool ok;
@@ -3064,9 +3073,12 @@ publish_command_outcome(const char *device_id, const char *name,
 	}
 
 	outcome_result(outcome, &ok, &code, &error);
-	publish_command_result(device_id, name, corr_id, ok, code, error,
-			       response);
+	const bool sent = publish_command_result(device_id, name, corr_id, ok,
+						 code, error, response);
 
+	if (sent_out != NULL) {
+		*sent_out = sent;
+	}
 	return outcome;
 }
 
@@ -3169,14 +3181,24 @@ static void expire_pending_commands_locked(void)
 			continue;
 		}
 		*link = pending->next;
-		osal_log_warning("[nodered] command %s not completed in time",
-				 pending->command_id);
-		(void)publish_command_outcome(pending->device_id, pending->name,
-					      pending->corr_id,
-					      NODERED_COMMAND_OUTCOME_TIMEOUT,
-					      NULL);
+		/* A completion that could not be sent is still the result. */
+		nodered_command_outcome_t outcome =
+			NODERED_COMMAND_OUTCOME_TIMEOUT;
+		const char *response = NULL;
+
+		if (pending->held) {
+			outcome = pending->held_outcome;
+			response = pending->held_response;
+		} else {
+			osal_log_warning(
+				"[nodered] command %s not completed in time",
+				pending->command_id);
+		}
+		outcome = publish_command_outcome(
+			pending->device_id, pending->name, pending->corr_id,
+			outcome, response, NULL);
 		command_window_store(pending->device_id, pending->command_id,
-				     NODERED_COMMAND_OUTCOME_TIMEOUT, NULL);
+				     outcome, response);
 		free(pending);
 	}
 }
@@ -3241,14 +3263,14 @@ static void handle_command_message(const char *device_id, const char *name,
 	/* See the heartbeat callback: an embedded NUL would make the JSON parser
 	 * validate the prefix of the payload and drop the rest. */
 	if (message != NULL && memchr(message, '\0', message_len) != NULL) {
-		publish_command_result(device_id, name, s_command_corr_id, false,
+		(void)publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "malformed command envelope",
 				       NULL);
 		return;
 	}
 	if (!copy_command_payload(message, message_len, s_command_payload,
 				  sizeof(s_command_payload))) {
-		publish_command_result(device_id, name, s_command_corr_id, false,
+		(void)publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "command payload too large",
 				       NULL);
 		return;
@@ -3257,7 +3279,7 @@ static void handle_command_message(const char *device_id, const char *name,
 	root = cJSON_ParseWithOpts(s_command_payload, NULL, true);
 	if (root == NULL || !cJSON_IsObject(root)) {
 		cJSON_Delete(root);
-		publish_command_result(device_id, name, s_command_corr_id, false,
+		(void)publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "malformed command envelope",
 				       NULL);
 		return;
@@ -3265,7 +3287,7 @@ static void handle_command_message(const char *device_id, const char *name,
 	if (!extract_corr_id(root, s_command_corr_id,
 			    sizeof(s_command_corr_id))) {
 		cJSON_Delete(root);
-		publish_command_result(device_id, name, s_command_corr_id, false,
+		(void)publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", "corr_id too long", NULL);
 		return;
 	}
@@ -3274,7 +3296,7 @@ static void handle_command_message(const char *device_id, const char *name,
 					  &expires_at);
 	if (error != NULL) {
 		cJSON_Delete(root);
-		publish_command_result(device_id, name, s_command_corr_id, false,
+		(void)publish_command_result(device_id, name, s_command_corr_id, false,
 				       "malformed", error, NULL);
 		return;
 	}
@@ -3288,7 +3310,7 @@ static void handle_command_message(const char *device_id, const char *name,
 	if (record != NULL) {
 		(void)publish_command_outcome(device_id, name, s_command_corr_id,
 					      record->outcome,
-					      record->response);
+					      record->response, NULL);
 		cJSON_Delete(root);
 		return;
 	}
@@ -3305,7 +3327,7 @@ static void handle_command_message(const char *device_id, const char *name,
 				 command_id);
 		outcome = publish_command_outcome(
 			device_id, name, s_command_corr_id,
-			NODERED_COMMAND_OUTCOME_EXPIRED, NULL);
+			NODERED_COMMAND_OUTCOME_EXPIRED, NULL, NULL);
 		command_window_store(device_id, command_id, outcome, NULL);
 		cJSON_Delete(root);
 		return;
@@ -3315,7 +3337,7 @@ static void handle_command_message(const char *device_id, const char *name,
 		params_printed = cJSON_PrintUnformatted(params);
 		if (params_printed == NULL) {
 			cJSON_Delete(root);
-			publish_command_result(device_id, name,
+			(void)publish_command_result(device_id, name,
 					       s_command_corr_id, false,
 					       "malformed",
 					       "command params unavailable",
@@ -3330,7 +3352,7 @@ static void handle_command_message(const char *device_id, const char *name,
 			   s_integration.command_handler == NULL)) {
 		outcome = publish_command_outcome(
 			device_id, name, s_command_corr_id,
-			NODERED_COMMAND_OUTCOME_UNKNOWN_COMMAND, NULL);
+			NODERED_COMMAND_OUTCOME_UNKNOWN_COMMAND, NULL, NULL);
 		command_window_store(device_id, command_id, outcome, NULL);
 		cJSON_free(params_printed);
 		cJSON_Delete(root);
@@ -3377,7 +3399,8 @@ static void handle_command_message(const char *device_id, const char *name,
 		}
 
 		outcome = publish_command_outcome(device_id, name, s_command_corr_id,
-						  outcome, response_text);
+						  outcome, response_text,
+						  NULL);
 		command_window_store(device_id, command_id, outcome, response_text);
 		free(pending);
 	}
@@ -4165,6 +4188,22 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data)
 	return HQ_INTEGRATION_OK;
 }
 
+/*
+ * Keep a completion that could not be sent: the token stays valid and the
+ * deadline starts again, so the caller can repeat the call. Without a repeat
+ * the deadline publishes this completion instead of `timeout`.
+ */
+static void hold_completion(nodered_pending_command_t *pending,
+			    nodered_command_outcome_t outcome,
+			    const char *response_json)
+{
+	pending->held = true;
+	pending->held_outcome = outcome;
+	(void)snprintf(pending->held_response, sizeof(pending->held_response),
+		       "%s", response_json != NULL ? response_json : "");
+	pending->deferred_ms = uptime_ms();
+}
+
 hq_integration_result_t hq_integration_publish_deferred_result(
 	void *defer_token, hq_integration_command_result_t result,
 	const char *response_json)
@@ -4172,7 +4211,9 @@ hq_integration_result_t hq_integration_publish_deferred_result(
 	nodered_pending_command_t *pending;
 	nodered_pending_command_t *previous = NULL;
 	nodered_command_outcome_t outcome;
+	nodered_command_outcome_t published;
 	hq_integration_result_t status;
+	bool sent = false;
 
 	if (defer_token == NULL ||
 	    (result != HQ_INTEGRATION_COMMAND_ACCEPTED &&
@@ -4198,19 +4239,31 @@ hq_integration_result_t hq_integration_publish_deferred_result(
 		pump_unlock();
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
+	outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
+			  NODERED_COMMAND_OUTCOME_OK :
+			  NODERED_COMMAND_OUTCOME_REJECTED;
+	/* The client accepts and then drops a publish without a session. */
+	if (!integration_is_connected() || !mqtt_app_is_connected()) {
+		hold_completion(pending, outcome, response_json);
+		set_last_error(HQ_INTEGRATION_ERR_NOT_CONNECTED);
+		pump_unlock();
+		return HQ_INTEGRATION_ERR_NOT_CONNECTED;
+	}
+	set_last_error(0);
+	published = publish_command_outcome(pending->device_id, pending->name,
+					    pending->corr_id, outcome,
+					    response_json, &sent);
+	if (!sent) {
+		hold_completion(pending, outcome, response_json);
+		pump_unlock();
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
 	if (previous == NULL) {
 		s_pending_commands = pending->next;
 	} else {
 		previous->next = pending->next;
 	}
-
-	outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
-			  NODERED_COMMAND_OUTCOME_OK :
-			  NODERED_COMMAND_OUTCOME_REJECTED;
-	set_last_error(0);
-	outcome = publish_command_outcome(pending->device_id, pending->name,
-					  pending->corr_id, outcome, response_json);
-	command_window_store(pending->device_id, pending->command_id, outcome,
+	command_window_store(pending->device_id, pending->command_id, published,
 			     response_json);
 	free(pending);
 	state_lock();

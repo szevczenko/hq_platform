@@ -101,7 +101,7 @@ def test_profile_targets_and_gateway_component_selection():
         "HQ_THINGSBOARD": "n",
         "HQ_HOMEASSISTANT": "n",
     }
-    assert tree.syms["HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"].str_value == "0"
+    assert "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS" not in tree.syms
 
 
 @pytest.mark.parametrize("target", TARGETS)

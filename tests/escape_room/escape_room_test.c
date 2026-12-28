@@ -349,6 +349,11 @@ static bool node_game_active(void)
 	return hq_entity_is_game_active(&s_node.dev);
 }
 
+static bool node_failsafe_cleared(void)
+{
+	return !hq_entity_is_failsafe(&s_node.dev);
+}
+
 static void discover_node(void)
 {
 	TEST_ASSERT_TRUE(wait_for(child_present, WAIT_TIMEOUT_MS));
@@ -435,7 +440,14 @@ static void test_heartbeat_loss_triggers_node_failsafe(void)
 	s_gateway_running = false;
 	pump(HEARTBEAT_TIMEOUT_MS + 100u);
 	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_node.dev));
-	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_node.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_node.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+
+	/* The forwarded heartbeat returns: the latch clears, nothing moves. */
+	s_gateway_running = true;
+	s_auto_heartbeat = true;
+	TEST_ASSERT_TRUE(wait_for(node_failsafe_cleared, WAIT_TIMEOUT_MS));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_node.dev));
 	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
 }
 

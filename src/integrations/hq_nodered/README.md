@@ -166,6 +166,11 @@ then. A redelivery of a pending `command_id` is not delivered again; once the
 deferred result is published it enters the idempotency window like a
 synchronous result. Deinitialization discards pending tokens.
 
+While the session is down, or when the publish cannot be queued, the call
+returns an error and keeps the token: the caller repeats it. Each refused call
+restarts the deadline below; a completion that is not repeated is published
+when the deadline expires.
+
 A deferred command that is not completed within
 `CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS` (default 10000) is answered with
 `ok: false` and `code: "timeout"` and released. The answer enters the

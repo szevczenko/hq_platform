@@ -247,7 +247,7 @@ static void on_liveness_timeout(hq_liveness_t *liveness,
 
 	(void)liveness;
 	(void)policy;
-	(void)hq_entity_set_game_active(&device->dev, false);
+	/* The game stays active, so a returning heartbeat can clear the latch. */
 	(void)hq_entity_enter_failsafe(&device->dev);
 }
 
@@ -484,6 +484,11 @@ int er_device_step(er_device_t *device)
 	}
 	result = step_integration(device, now_ms);
 	if (hq_entity_is_game_active(&device->dev)) {
+		/* "reset" cleared the latch without a heartbeat: supervise anew. */
+		if (hq_liveness_is_timed_out(&device->liveness) &&
+		    !hq_entity_is_failsafe(&device->dev)) {
+			(void)hq_liveness_reset(&device->liveness);
+		}
 		(void)hq_liveness_poll(&device->liveness);
 	} else {
 		(void)hq_liveness_reset(&device->liveness);

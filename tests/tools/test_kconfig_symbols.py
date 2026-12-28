@@ -237,21 +237,10 @@ def test_mqtt_certificate_size_is_visible_bounded_and_configurable(config, tmp_p
     assert tree.syms["MQTT_CERT_MAX_SIZE"].str_value == "2560"
 
 
-def test_entity_mqtt_heartbeat_timeout_is_visible_and_bounded(tmp_path):
-    """The adapter timeout is configurable only when the adapter is enabled."""
+def test_entity_mqtt_has_no_heartbeat_timeout_of_its_own(config):
+    """Heartbeat supervision belongs to the application, not to the adapter."""
 
-    tree = loaded(
-        tmp_path,
-        "CONFIG_HQ_ENTITY=y\nCONFIG_HQ_ENTITY_MQTT=y\n"
-        "CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS=2500\n",
-    )
-    symbol = tree.syms["HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"]
-    assert is_prompted(symbol), "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"
-    assert is_documented(symbol), "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS"
-    assert symbol.str_value == "2500"
-    assert "HQ_ENTITY_MQTT" in expression_names(symbol.direct_dep)
-    low, high, _ = symbol.ranges[0]
-    assert (low.str_value, high.str_value) == ("0", "60000")
+    assert "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS" not in config.syms
 
 
 def test_output_component_is_documented_and_requires_hal(config, tmp_path):

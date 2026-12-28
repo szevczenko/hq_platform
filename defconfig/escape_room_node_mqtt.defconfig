@@ -1,7 +1,7 @@
 # Escape-room multi-I/O node directly on MQTT (examples/escape_room).
 # POSIX HAL channels, the generated er_multi_io contract and the Node-RED hq/v1
 # integration. er_device owns controller-heartbeat supervision through
-# hq_liveness, so the adapter's separate timeout is disabled.
+# hq_liveness.
 
 CONFIG_HQ_PLATFORM_POSIX=y
 CONFIG_HQ_PLATFORM_ESP=n
@@ -31,7 +31,6 @@ CONFIG_HQ_LIVENESS=y
 CONFIG_HQ_ENTITY=y
 CONFIG_HQ_ENTITY_BLOCKS=y
 CONFIG_HQ_ENTITY_MQTT=y
-CONFIG_HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS=0
 
 # --- application lifecycle gates -------------------------------------------
 CONFIG_HQ_APP_GATE_NETWORK=y

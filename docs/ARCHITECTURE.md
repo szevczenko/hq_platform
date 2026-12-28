@@ -143,8 +143,10 @@ Consequences visible in the current tree:
   transport callbacks only fill bounded single-producer rings; the stepping
   task dispatches commands, publishes their deferred results, forwards events
   and publishes a complete JSON state document whenever its contents change.
-  Controller heartbeats are also consumed by the stepping task, which marks
-  the game active and applies the configured heartbeat timeout.
+  Controller heartbeats are also consumed by the stepping task and handed to an
+  application callback; the adapter has no timeout of its own and only the
+  `game` command makes the game active. A result that cannot be published is
+  kept for a later step.
 * `hq_entity_canopen` connects one `hq_entity` device to a contract-generated
   CANopen object dictionary and owns its CANopenNode instance. State changes
   update OD entries and request TPDOs, command triggers queue dispatch into the

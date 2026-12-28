@@ -422,15 +422,19 @@ static void test_unchanged_node_repeats_its_tpdo_on_the_event_timer(void)
 					    rx_count(IN1_TPDO_ID, &unchanged));
 }
 
-static void test_game_master_heartbeat_supervises_failsafe(void)
+static void write_game_active(bool active)
 {
-	uint8_t active = 1u;
-	hal_can_frame_t heartbeat;
+	uint8_t value = active ? 1u : 0u;
 
-	set_output(true, 100u);
 	TEST_ASSERT_EQUAL_UINT32(
 		0u, sdo_write_expedited(GAME_ACTIVE_INDEX, GAME_ACTIVE_SUBINDEX,
-					&active, sizeof(active)));
+					&value, sizeof(value)));
+}
+
+static void send_game_master_heartbeat(void)
+{
+	hal_can_frame_t heartbeat;
+
 	memset(&heartbeat, 0, sizeof(heartbeat));
 	heartbeat.id = GM_HEARTBEAT_ID;
 	heartbeat.len = 1u;
@@ -438,15 +442,80 @@ static void test_game_master_heartbeat_supervises_failsafe(void)
 	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
 			      hq_can_send(&s_client_can, &heartbeat, 20u));
 	pump(4u);
-	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
-	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
-	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+}
 
+static void lose_heartbeat(void)
+{
 	s_now_ms += HEARTBEAT_TIMEOUT_MS + 1u;
 	TEST_ASSERT_EQUAL_INT(0, er_device_step(&s_device));
+}
+
+static void start_game_and_drive_output(void)
+{
+	write_game_active(true);
+	send_game_master_heartbeat();
+	set_output(true, 100u);
+	send_game_master_heartbeat();
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+}
+
+static void test_game_master_heartbeat_loss_enters_failsafe(void)
+{
+	start_game_and_drive_output();
+	lose_heartbeat();
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_returning_heartbeat_clears_the_latch_and_moves_no_output(void)
+{
+	start_game_and_drive_output();
+	lose_heartbeat();
+
+	/* No write to the game object is needed. */
+	send_game_master_heartbeat();
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_heartbeat_while_not_active_changes_nothing(void)
+{
+	start_game_and_drive_output();
+	lose_heartbeat();
+	write_game_active(false);
+
+	send_game_master_heartbeat();
 	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
 	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_device.dev));
 	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
+static void test_reset_clears_the_latch_and_supervision_restarts(void)
+{
+	hq_entity_command_result_t result = { 0 };
+
+	start_game_and_drive_output();
+	lose_heartbeat();
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_device.dev, "reset", NULL, 0u,
+						 &result));
+	pump(4u);
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
+	lose_heartbeat();
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
+}
+
+static void test_heartbeat_never_makes_the_game_active(void)
+{
+	send_game_master_heartbeat();
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&s_device.dev));
+	lose_heartbeat();
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
 }
 
 /* Number of logged frames with @p id whose first data byte is @p byte0
@@ -553,7 +622,11 @@ int main(void)
 	RUN_TEST(test_sdo_command_drives_output_pin);
 	RUN_TEST(test_input_edge_is_carried_by_generated_tpdo);
 	RUN_TEST(test_unchanged_node_repeats_its_tpdo_on_the_event_timer);
-	RUN_TEST(test_game_master_heartbeat_supervises_failsafe);
+	RUN_TEST(test_game_master_heartbeat_loss_enters_failsafe);
+	RUN_TEST(test_returning_heartbeat_clears_the_latch_and_moves_no_output);
+	RUN_TEST(test_heartbeat_while_not_active_changes_nothing);
+	RUN_TEST(test_reset_clears_the_latch_and_supervision_restarts);
+	RUN_TEST(test_heartbeat_never_makes_the_game_active);
 	RUN_TEST(test_node_boots_preoperational_and_waits_for_nmt_start);
 	RUN_TEST(test_sdo_reads_and_writes_a_node_parameter);
 	return UNITY_END();
