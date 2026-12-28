@@ -552,6 +552,35 @@ static void test_command_ring_accepts_its_bound_and_rejects_overflow(void)
 			       hq_integration_stub.result_count);
 }
 
+static void test_unsent_results_keep_their_place_in_the_queue(void)
+{
+	size_t index;
+
+	drain_initial_state();
+	for (index = 0; index < HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE; index++) {
+		TEST_ASSERT_EQUAL_INT(
+			HQ_INTEGRATION_COMMAND_DEFERRED,
+			integration_stub_deliver_command("out.set", "{\"on\":true}"));
+	}
+	hq_integration_stub.result_failures_left = 1;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_TRANSPORT,
+			      hq_entity_mqtt_step(&dev, 1u));
+	TEST_ASSERT_EQUAL_UINT(HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE, handler_calls);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_REJECTED,
+		integration_stub_deliver_command("out.set", "{\"on\":true}"));
+	hq_integration_stub.result_count = 0u;
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
+			      hq_entity_mqtt_step(&dev, 2u));
+	TEST_ASSERT_EQUAL_UINT(HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE,
+			       hq_integration_stub.result_count);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_command("out.set", "{\"on\":true}"));
+}
+
 static void test_stop_unregisters_callbacks(void)
 {
 	hq_entity_mqtt_stop(&dev);
@@ -578,6 +607,7 @@ int main(void)
 	RUN_TEST(test_every_overflow_is_reported_in_the_same_step);
 	RUN_TEST(test_unpublished_result_is_published_by_a_later_step);
 	RUN_TEST(test_command_ring_accepts_its_bound_and_rejects_overflow);
+	RUN_TEST(test_unsent_results_keep_their_place_in_the_queue);
 	RUN_TEST(test_stop_unregisters_callbacks);
 	return UNITY_END();
 }

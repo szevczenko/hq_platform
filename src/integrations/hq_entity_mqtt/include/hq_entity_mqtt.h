@@ -74,8 +74,9 @@ hq_integration_result_t hq_entity_mqtt_start(hq_entity_t *dev);
  * payload exceeds the public bound; every accepted command is dispatched and
  * answered here, never in its transport callback. A result the integration
  * cannot send is kept and published by a later step; the command is not
- * executed again. While HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE results wait,
- * further commands are not executed.
+ * executed again. It keeps its place in the queue until then, so at most
+ * HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE commands wait, for execution or for
+ * their result to be sent.
  */
 hq_integration_result_t hq_entity_mqtt_step(hq_entity_t *dev, uint32_t now_ms);
 
