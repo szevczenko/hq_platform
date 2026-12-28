@@ -494,6 +494,13 @@ components:
           description: |
             True when a gateway identified a child but has no device contract
             that can decode it. Unsupported children have an empty entities array.
+        revision_mismatch:
+          type: boolean
+          description: |
+            True when a gateway has a device contract for the child's product but
+            of another revision than contract_rev. The entities are those of the
+            gateway's contract; the gateway publishes no state or events of the
+            child and answers its commands with code revision_mismatch.
         entities:
           type: array
           description: Entity instances of the device contract, in document order.

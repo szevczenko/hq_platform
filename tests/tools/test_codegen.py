@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import copy
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -1931,6 +1932,7 @@ def test_mqtt_meta_payload_carries_identity_and_entity_instances():
         "name",
         "via",
         "unsupported",
+        "revision_mismatch",
         "entities",
     }
     entities = schema["properties"]["entities"]["items"]
@@ -2556,9 +2558,12 @@ def test_canopen_identity_schema_and_default_product_code(tmp_path):
 
     mapping = canopen_map.map_device(device)
     assert device.canopen is not None
-    assert device.canopen.product_code == int(device.contract_rev, 16)
+    product_code = int(
+        hashlib.sha256(device.id.encode("utf-8")).hexdigest()[:8], 16
+    )
+    assert device.canopen.product_code is None
     assert mapping.vendor_id == 0x1234
-    assert mapping.product_code == int(device.contract_rev, 16)
+    assert mapping.product_code == product_code
     assert mapping.revision_number == int(device.contract_rev, 16)
     assert _canopen_entry(mapping, 0x1018).name == "vendor_id"
     assert _canopen_entry(mapping, 0x1018, 2).name == "product_code"
@@ -2566,6 +2571,23 @@ def test_canopen_identity_schema_and_default_product_code(tmp_path):
     document["canopen"]["product_code"] = 0x42
     overridden = canopen_map.map_device(_canopen_device(tmp_path, document))
     assert overridden.product_code == 0x42
+
+
+def test_canopen_product_code_does_not_depend_on_the_contract_content(tmp_path):
+    """An edited contract stays the same product with another revision."""
+
+    document = base_device()
+    before = _canopen_device(tmp_path, document)
+    document["parameters"] = [{"id": "added_ms", "type": "uint", "default": 5}]
+    after = _canopen_device(tmp_path, document)
+    old, new = canopen_map.map_device(before), canopen_map.map_device(after)
+
+    assert old.revision_number != new.revision_number
+    assert old.product_code == new.product_code
+    for device, mapping in ((before, old), (after, new)):
+        source = gateway_table.render_gateway_table([device])
+        assert f".product_code = 0x{old.product_code:08X}u" in source
+        assert f".revision = 0x{mapping.revision_number:08X}u" in source
 
 
 @pytest.mark.parametrize(
@@ -3139,6 +3161,8 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert "#define HQ_CAN_GATEWAY_TABLE_COUNT 2u" in source
     assert f".product_code = 0x{multi_mapping.product_code:08X}u" in source
     assert f".product_code = 0x{rfid_mapping.product_code:08X}u" in source
+    assert f".revision = 0x{multi_mapping.revision_number:08X}u" in source
+    assert f".revision = 0x{rfid_mapping.revision_number:08X}u" in source
     assert '.device_type = "er_multi_io"' in source
     assert '.device_type = "er_rfid_node"' in source
     assert f".meta_entities_json = {json.dumps(cheader.meta_entities_json(multi))}," in source

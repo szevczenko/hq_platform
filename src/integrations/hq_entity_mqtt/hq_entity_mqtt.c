@@ -15,20 +15,23 @@
 #define HQ_ENTITY_MQTT_COMMAND_RING_SLOTS (HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE + 1u)
 #define HQ_ENTITY_MQTT_EVENT_RING_SLOTS (HQ_ENTITY_MQTT_EVENT_QUEUE_SIZE + 1u)
 #define HQ_ENTITY_MQTT_HEARTBEAT_RING_SLOTS (HQ_ENTITY_MQTT_HEARTBEAT_QUEUE_SIZE + 1u)
-#define HQ_ENTITY_MQTT_RESULT_RING_SLOTS (HQ_ENTITY_MQTT_COMMAND_QUEUE_SIZE + 1u)
+
+/* The result of an executed command until the integration has taken it. */
+typedef struct {
+	hq_integration_command_result_t outcome;
+	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
+} hq_entity_mqtt_result_t;
 
 typedef struct {
 	hq_integration_command_t command;
 	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 1u];
-	char payload[HQ_ENTITY_MQTT_COMMAND_PAYLOAD_MAX_BYTES];
+	/* The payload is not needed once the command has run: its result takes
+	 * the same memory until it is sent. */
+	union {
+		char payload[HQ_ENTITY_MQTT_COMMAND_PAYLOAD_MAX_BYTES];
+		hq_entity_mqtt_result_t result;
+	};
 } hq_entity_mqtt_command_slot_t;
-
-/* The result of an executed command until the integration has taken it. */
-typedef struct {
-	void *defer_token;
-	hq_integration_command_result_t outcome;
-	char response[HQ_INTEGRATION_RESPONSE_MAX_BYTES];
-} hq_entity_mqtt_result_slot_t;
 
 typedef struct {
 	char entity[HQ_ENTITY_MQTT_ENTITY_ID_CAPACITY];
@@ -43,6 +46,9 @@ typedef struct {
 	hq_entity_mqtt_command_slot_t commands[HQ_ENTITY_MQTT_COMMAND_RING_SLOTS];
 	volatile unsigned int command_head;
 	volatile unsigned int command_tail;
+	/* Next slot to execute; [command_tail, command_next) wait for their
+	 * result to be sent. Owned by the stepping context. */
+	unsigned int command_next;
 	volatile bool command_overflow;
 	hq_entity_mqtt_event_slot_t events[HQ_ENTITY_MQTT_EVENT_RING_SLOTS];
 	volatile unsigned int event_head;
@@ -58,10 +64,6 @@ typedef struct {
 	void *state_members_user;
 	bool heartbeat_valid;
 	uint32_t heartbeat_seq;
-	/* Owned by the stepping context. */
-	hq_entity_mqtt_result_slot_t results[HQ_ENTITY_MQTT_RESULT_RING_SLOTS];
-	unsigned int result_head;
-	unsigned int result_tail;
 	char state_scratch[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
 	char last_state[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
 	bool have_state;
@@ -597,17 +599,17 @@ static bool decode_params(hq_entity_t *dev, const char *wire_name, cJSON *root,
 	return true;
 }
 
-static void build_command_result(const hq_entity_mqtt_command_slot_t *slot,
+/* Overwrites the payload of @p slot with the result. */
+static void build_command_result(hq_entity_mqtt_command_slot_t *slot,
 				 hq_entity_status_t status, const char *code,
-				 const char *error,
-				 hq_entity_mqtt_result_slot_t *kept)
+				 const char *error)
 {
+	hq_entity_mqtt_result_t *kept = &slot->result;
 	static const char fallback[] =
 		"{\"code\":\"rejected\",\"error\":\"result unavailable\"}";
 	cJSON *response = cJSON_CreateObject();
 	char *printed = NULL;
 
-	kept->defer_token = slot->command.defer_token;
 	if (code == NULL) {
 		code = status == HQ_ENTITY_OK ? "ok" : "rejected";
 	}
@@ -638,12 +640,15 @@ static hq_integration_result_t publish_kept_results(void)
 {
 	hq_integration_result_t first = HQ_INTEGRATION_OK;
 
-	while (s_adapter.result_tail != s_adapter.result_head) {
-		const hq_entity_mqtt_result_slot_t *kept =
-			&s_adapter.results[s_adapter.result_tail];
+	unsigned int tail = ring_load(&s_adapter.command_tail);
+
+	while (tail != s_adapter.command_next) {
+		const hq_entity_mqtt_command_slot_t *slot =
+			&s_adapter.commands[tail];
 		hq_integration_result_t published =
 			hq_integration_publish_deferred_result(
-				kept->defer_token, kept->outcome, kept->response);
+				slot->command.defer_token, slot->result.outcome,
+				slot->result.response);
 
 		keep_first_error(&first, published);
 		if (published == HQ_INTEGRATION_ERR_TRANSPORT ||
@@ -651,15 +656,15 @@ static hq_integration_result_t publish_kept_results(void)
 		    published == HQ_INTEGRATION_ERR_NO_RESOURCE) {
 			break;
 		}
-		s_adapter.result_tail = (s_adapter.result_tail + 1u) %
-					HQ_ENTITY_MQTT_RESULT_RING_SLOTS;
+		tail = (tail + 1u) % HQ_ENTITY_MQTT_COMMAND_RING_SLOTS;
+		/* Gives the slot back to the command callback. */
+		ring_store(&s_adapter.command_tail, tail);
 	}
 	return first;
 }
 
 static void dispatch_queued_command(hq_entity_t *dev,
-				    hq_entity_mqtt_command_slot_t *slot,
-				    hq_entity_mqtt_result_slot_t *kept)
+				    hq_entity_mqtt_command_slot_t *slot)
 {
 	cJSON *root = NULL;
 	hq_entity_value_t *params = NULL;
@@ -672,20 +677,19 @@ static void dispatch_queued_command(hq_entity_t *dev,
 		status = hq_entity_dispatch(dev, slot->command.name, NULL, 0u,
 					    &command_result);
 		build_command_result(slot, status, command_result.code,
-				     command_result.error, kept);
+				     command_result.error);
 		return;
 	}
 	root = cJSON_ParseWithOpts(slot->command.payload_json, NULL, true);
 	if (root == NULL) {
 		build_command_result(slot, HQ_ENTITY_ERR_INVALID_PARAM,
-				     "invalid_param", "malformed JSON", kept);
+				     "invalid_param", "malformed JSON");
 		return;
 	}
 	if (!decode_params(dev, slot->command.name, root, &params, &count)) {
 		cJSON_Delete(root);
 		build_command_result(slot, HQ_ENTITY_ERR_INVALID_PARAM,
-				     "invalid_param", "invalid command params",
-				     kept);
+				     "invalid_param", "invalid command params");
 		return;
 	}
 	status = hq_entity_dispatch(dev, slot->command.name, params, count,
@@ -693,7 +697,7 @@ static void dispatch_queued_command(hq_entity_t *dev,
 	free(params);
 	cJSON_Delete(root);
 	build_command_result(slot, status, command_result.code,
-			     command_result.error, kept);
+			     command_result.error);
 }
 
 static void apply_heartbeats(void)
@@ -797,22 +801,11 @@ hq_integration_result_t hq_entity_mqtt_step(hq_entity_t *dev, uint32_t now_ms)
 	}
 	apply_heartbeats();
 	published_results = publish_kept_results();
-	while (ring_load(&s_adapter.command_tail) !=
-	       ring_load(&s_adapter.command_head)) {
-		unsigned int tail = ring_load(&s_adapter.command_tail);
-		unsigned int next = (s_adapter.result_head + 1u) %
-				    HQ_ENTITY_MQTT_RESULT_RING_SLOTS;
-
-		/* No room for another result: the command waits, unexecuted. */
-		if (next == s_adapter.result_tail) {
-			break;
-		}
+	while (s_adapter.command_next != ring_load(&s_adapter.command_head)) {
 		dispatch_queued_command(
-			dev, &s_adapter.commands[tail],
-			&s_adapter.results[s_adapter.result_head]);
-		s_adapter.result_head = next;
-		ring_store(&s_adapter.command_tail,
-			   (tail + 1u) % HQ_ENTITY_MQTT_COMMAND_RING_SLOTS);
+			dev, &s_adapter.commands[s_adapter.command_next]);
+		s_adapter.command_next = (s_adapter.command_next + 1u) %
+					 HQ_ENTITY_MQTT_COMMAND_RING_SLOTS;
 		if (published_results == HQ_INTEGRATION_OK) {
 			published_results = publish_kept_results();
 		}

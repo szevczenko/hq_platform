@@ -118,13 +118,27 @@ device:
   name: RFID reader node
 canopen:
   vendor_id: 0x1234       # optional, default 0
-  product_code: 0x42      # optional, default: numeric contract_rev
+  product_code: 0x42      # optional, default: hash of the contract id
   tpdo_event_timer_ms: 1000  # optional, default 1000, 0 = off, max 65535
 ```
 
 The two identity values are unsigned 32-bit integers. Identity object `0x1018` contains
 vendor ID (subindex 1), product code (2), revision number (3, the numeric
 `contract_rev`) and serial number (4, supplied by the application).
+
+The product code is the first 8 hex digits of SHA-256 of the contract id
+(`device.id`), so it names the product and does not change when the contract is
+edited; `canopen.product_code` overrides it. The gateway reads the identity and
+compares both numbers with its generated tables:
+
+| Product code | Revision | Child published by the gateway |
+| --- | --- | --- |
+| known | equal | decoded: state, events and commands |
+| known | different | meta of the gateway's contract with `"revision_mismatch": true`; TPDOs are not decoded, commands are answered with code `revision_mismatch` |
+| unknown | any | `"unsupported": true`, no entities |
+
+The child keeps its slot in the node table in all three cases, its availability
+is tracked and the gateway still writes `game` to it.
 
 | Index | Object | Access and layout |
 | ----- | ------ | ----------------- |

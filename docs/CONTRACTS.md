@@ -507,6 +507,7 @@ answering for a CAN node.
 | `busy` | gateway | the command queue of the node is full |
 | `no_memory` | gateway | the command could not be copied |
 | `unsupported` | gateway | the command was delivered without a way to defer its result |
+| `revision_mismatch` | gateway | the node runs another revision of its contract than the gateway was built with; nothing was sent to it |
 | `sdo_abort` | gateway | any other SDO abort, including a CAN node that is not NMT operational (`0x08000021`) and a command the gateway gave up because the node restarted or left its slot (`0x08000000`) |
 
 When the gateway result comes from an SDO abort, `response` also carries the
@@ -544,6 +545,12 @@ timestamp:
   `HQ_CONTRACT_<ID>_REV` of the generated header, `fw_version` the firmware
   version;
 * `name` and the per-entity `name` are the human readable names of the contract;
+* `unsupported` (gateway children only) is `true` when the gateway has no
+  contract for the product of the node; `entities` is then empty;
+* `revision_mismatch` (gateway children only) is `true` when the gateway has a
+  contract for the product but of another revision than `contract_rev`;
+  `entities` are those of the gateway's contract, and no `state` or `event`
+  follows;
 * `via` is the gateway that publishes the document on behalf of a child device
   (a CAN node) and is absent when the device talks to the broker itself;
 * `entities` lists the entity instances in contract order, with their entity

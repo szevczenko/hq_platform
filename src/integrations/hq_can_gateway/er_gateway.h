@@ -159,6 +159,9 @@ typedef struct er_gateway_node {
 	hq_integration_child_t child;
 	char contract_rev[9];
 	bool child_added;
+	/** Known product, other revision. Written by the step task before
+	 *  child_command_ready, read under command_mutex. */
+	bool child_revision_mismatch;
 	bool child_online;
 	bool child_online_valid;
 	bool child_state_dirty;

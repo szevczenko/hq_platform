@@ -62,6 +62,7 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	memset(node->child_event_record, 0, sizeof(node->child_event_record));
 	node->contract_rev[0] = '\0';
 	node->child_added = false;
+	node->child_revision_mismatch = false;
 	node->child_online = false;
 	node->child_online_valid = false;
 	node->child_state_dirty = false;
@@ -104,6 +105,7 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	memset(node->child_event_record, 0, sizeof(node->child_event_record));
 	node->contract_rev[0] = '\0';
 	node->child_added = false;
+	node->child_revision_mismatch = false;
 	node->child_online = false;
 	node->child_online_valid = false;
 	node->child_state_dirty = false;
@@ -124,6 +126,7 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 {
 	const hq_can_gateway_device_t *device;
+	bool mismatch;
 
 	if (node->child_added) {
 		return;
@@ -131,6 +134,7 @@ void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 	device = hq_can_gateway_find_device(gw->config.devices,
 					    gw->config.device_count,
 					    node->product_code);
+	mismatch = device != NULL && device->revision != node->revision;
 	(void)snprintf(node->contract_rev, sizeof(node->contract_rev),
 		       "%08" PRIx32, node->revision);
 	memset(&node->child, 0, sizeof(node->child));
@@ -144,6 +148,16 @@ void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 			device->meta_entities_json :
 			"[]";
 	node->child.unsupported = device == NULL;
+	node->child.revision_mismatch = mismatch;
+	node->child_revision_mismatch = mismatch;
+	if (mismatch) {
+		osal_log_warning("[er-gateway] CAN node %u: %s revision %08" PRIx32
+				 ", expected %08" PRIx32,
+				 (unsigned)node->node_id, device->device_type,
+				 node->revision, device->revision);
+		/* Its layout may differ: nothing of the tables applies. */
+		device = NULL;
+	}
 	atomic_store_explicit(&node->child_device, (uintptr_t)device,
 			      memory_order_release);
 	atomic_store_explicit(&node->child_command_ready, true,

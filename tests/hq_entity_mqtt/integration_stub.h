@@ -21,6 +21,7 @@ typedef struct {
 	char meta_entities_json[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
 	size_t entity_count;
 	bool unsupported;
+	bool revision_mismatch;
 	bool online;
 	unsigned int online_updates;
 	uint32_t event_seq;

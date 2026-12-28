@@ -39,7 +39,7 @@
   },
   "$defs": {
     "canopen": {
-      "description": "Optional CANopen identity, TPDO5+ COB-ID bases and TPDO event timer. The product code defaults to the numeric contract revision.",
+      "description": "Optional CANopen identity, TPDO5+ COB-ID bases and TPDO event timer. The product code defaults to the first 8 hex digits of SHA-256 of the contract id.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
