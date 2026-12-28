@@ -61,6 +61,7 @@ static canopen_context_t s_canopen;
 static hq_entity_value_t
 	s_storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT];
 static uint32_t s_now_ms;
+static bool s_skip_nmt_start;
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out1", .pin = OUTPUT_PIN },
@@ -262,7 +263,9 @@ void setUp(void)
 	device_config.now_ms = fake_now_ms;
 	device_config.integration = &s_integration;
 	TEST_ASSERT_TRUE(er_device_init(&s_device, &device_config));
-	start_nmt();
+	if (!s_skip_nmt_start) {
+		start_nmt();
+	}
 }
 
 void tearDown(void)
@@ -446,6 +449,104 @@ static void test_game_master_heartbeat_supervises_failsafe(void)
 	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
 }
 
+/* Number of logged frames with @p id whose first data byte is @p byte0
+ * (byte0 < 0: any). */
+static size_t rx_count_state(uint32_t id, int byte0)
+{
+	size_t matches = 0u;
+	size_t index;
+
+	pthread_mutex_lock(&s_log.lock);
+	for (index = 0u; index < s_log.count; index++) {
+		const hal_can_frame_t *frame = &s_log.frames[index];
+
+		if (frame->id == id &&
+		    (byte0 < 0 || (frame->len > 0u && frame->data[0] == byte0))) {
+			matches++;
+		}
+	}
+	pthread_mutex_unlock(&s_log.lock);
+	return matches;
+}
+
+static void test_node_boots_preoperational_and_waits_for_nmt_start(void)
+{
+	const uint32_t heartbeat_id = 0x700u + NODE_ID;
+
+	tearDown();
+	s_skip_nmt_start = true;
+	setUp();
+	s_skip_nmt_start = false;
+
+	TEST_ASSERT_EQUAL_INT(
+		HAL_OK, hal_posix_gpio_set_input_raw_level(INPUT_PIN, 1));
+	pump(1200u);
+	/* Boot-up, then pre-operational heartbeats; no TPDO despite a change. */
+	TEST_ASSERT_EQUAL_size_t(1u, rx_count_state(heartbeat_id, 0x00));
+	TEST_ASSERT_GREATER_OR_EQUAL_size_t(1u,
+					    rx_count_state(heartbeat_id, 0x7F));
+	TEST_ASSERT_EQUAL_size_t(0u, rx_count_state(heartbeat_id, 0x05));
+	TEST_ASSERT_EQUAL_size_t(0u, rx_count_state(IN1_TPDO_ID, -1));
+
+	start_nmt();
+	pump(1200u);
+	TEST_ASSERT_GREATER_OR_EQUAL_size_t(1u,
+					    rx_count_state(heartbeat_id, 0x05));
+	TEST_ASSERT_GREATER_OR_EQUAL_size_t(1u,
+					    rx_count_state(IN1_TPDO_ID, -1));
+}
+
+static uint32_t sdo_read_expedited(uint16_t index, uint8_t subindex,
+				   uint8_t size)
+{
+	hal_can_frame_t request;
+	hal_can_frame_t response;
+	uint32_t value;
+
+	memset(&request, 0, sizeof(request));
+	request.id = SDO_REQUEST_ID;
+	request.len = 8u;
+	request.data[0] = 0x40u;
+	request.data[1] = (uint8_t)index;
+	request.data[2] = (uint8_t)(index >> 8u);
+	request.data[3] = subindex;
+	TEST_ASSERT_TRUE(sdo_transaction(&request, &response));
+	TEST_ASSERT_EQUAL_HEX8(0x43u | ((4u - size) << 2u), response.data[0]);
+	value = get_u32(&response.data[4]);
+	return size == 4u ? value : value & ((1u << (size * 8u)) - 1u);
+}
+
+static void test_sdo_reads_and_writes_a_node_parameter(void)
+{
+	const uint16_t failsafe_index =
+		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PARAMETER_OUT1_FAILSAFE_INDEX;
+	const uint8_t failsafe_sub =
+		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PARAMETER_OUT1_FAILSAFE_SUBINDEX;
+	uint8_t hold = 2u;
+	uint16_t period_ms = 100u;
+	hq_entity_value_t value;
+
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_read_expedited(failsafe_index, failsafe_sub, 1u));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(failsafe_index, failsafe_sub, &hold,
+					sizeof(hold)));
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT32(
+		2u, sdo_read_expedited(failsafe_index, failsafe_sub, 1u));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_device.dev, "out1",
+						  "failsafe", &value));
+	TEST_ASSERT_EQUAL_STRING("hold", value.as.string);
+
+	/* Producer heartbeat time, a communication object of the node. */
+	TEST_ASSERT_EQUAL_UINT32(500u, sdo_read_expedited(0x1017u, 0u, 2u));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(0x1017u, 0u, &period_ms,
+					sizeof(period_ms)));
+	TEST_ASSERT_EQUAL_UINT32(100u, sdo_read_expedited(0x1017u, 0u, 2u));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -453,5 +554,7 @@ int main(void)
 	RUN_TEST(test_input_edge_is_carried_by_generated_tpdo);
 	RUN_TEST(test_unchanged_node_repeats_its_tpdo_on_the_event_timer);
 	RUN_TEST(test_game_master_heartbeat_supervises_failsafe);
+	RUN_TEST(test_node_boots_preoperational_and_waits_for_nmt_start);
+	RUN_TEST(test_sdo_reads_and_writes_a_node_parameter);
 	return UNITY_END();
 }

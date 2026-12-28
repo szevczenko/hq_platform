@@ -4286,6 +4286,50 @@ static void test_a_refused_child_event_is_retried_by_the_pending_pump(void)
 	cJSON_Delete(document);
 }
 
+static void test_child_command_topic_parsing_is_strict(void)
+{
+	static const char *const rejected[] = {
+		"hq/v1/other/" NODERED_CHILD_ID "/cmd/out1.set",
+		NODERED_CHILD_COMMAND_TOPIC("+" NODERED_CHILD_ID, "out1.set"),
+		NODERED_CHILD_COMMAND_TOPIC("node_", "out1.set"),
+		NODERED_CHILD_COMMAND_TOPIC(NODERED_CHILD_ID "0", "out1.set"),
+		NODERED_CHILD_COMMAND_TOPIC("", "out1.set"),
+		NODERED_CHILD_COMMAND_TOPIC(NODERED_CHILD_ID "/extra", "out1.set"),
+		NODERED_CHILD_COMMAND_TOPIC(NODERED_CHILD_ID, ""),
+		NODERED_CHILD_COMMAND_TOPIC(NODERED_CHILD_ID, "out1.set/"),
+		NODERED_CHILD_COMMAND_TOPIC(NODERED_CHILD_ID, "out1.set/extra"),
+		NODERED_CHILD_COMMAND_RESULT_TOPIC(NODERED_CHILD_ID, "out1.set"),
+		"hq/v1/" NODERED_DEFAULT_SITE "/" NODERED_CHILD_ID "/CMD/out1.set",
+		"hq/v2/" NODERED_DEFAULT_SITE "/" NODERED_CHILD_ID "/cmd/out1.set",
+	};
+	hq_integration_child_t first = make_child(NODERED_CHILD_ID, "Node A");
+	const char *payload;
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(&first));
+	memset(&s_child_command, 0, sizeof(s_child_command));
+	s_child_command.result = HQ_INTEGRATION_COMMAND_ACCEPTED;
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command,
+						&s_child_command));
+
+	base = mock_publish_count;
+	payload = command_envelope("c1", "r1", "{}");
+	for (size_t i = 0u; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
+		mqtt_app_mock_deliver_message(rejected[i], payload,
+					      strlen(payload));
+		TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, s_child_command.calls,
+					       rejected[i]);
+		TEST_ASSERT_EQUAL_INT_MESSAGE(base, mock_publish_count,
+					      rejected[i]);
+	}
+
+	deliver_child_command(NODERED_CHILD_ID, "out1.set", payload);
+	TEST_ASSERT_EQUAL_UINT(1u, s_child_command.calls);
+}
+
 static void test_child_commands_are_routed_by_device(void)
 {
 	hq_integration_child_t first =
@@ -5322,6 +5366,7 @@ int main(int argc, char **argv)
 	RUN_TEST(test_removal_while_disconnected_is_finished_on_reconnect);
 	RUN_TEST(test_removal_cleanup_retries_a_partial_publish_failure);
 	RUN_TEST(test_removal_cleanup_retries_a_refused_offline_publication);
+	RUN_TEST(test_child_command_topic_parsing_is_strict);
 	RUN_TEST(test_child_commands_are_routed_by_device);
 	RUN_TEST(test_removing_a_child_publishes_offline_and_clears_retained);
 	RUN_TEST(test_deinit_marks_children_offline);
