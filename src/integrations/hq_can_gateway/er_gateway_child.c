@@ -50,7 +50,11 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	atomic_init(&node->child_ready, false);
 	atomic_init(&node->child_frame_head, 0u);
 	atomic_init(&node->child_frame_tail, 0u);
+	atomic_init(&node->child_frame_generation, 0u);
+	atomic_init(&node->ident_state, ER_GATEWAY_IDENT_IDLE);
 	memset(node->child_frames, 0, sizeof(node->child_frames));
+	memset(node->child_frame_generations, 0,
+	       sizeof(node->child_frame_generations));
 	memset(node->child_tpdos, 0, sizeof(node->child_tpdos));
 	memset(&node->child, 0, sizeof(node->child));
 	memset(node->child_last_state, 0, sizeof(node->child_last_state));
@@ -81,6 +85,10 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 		CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	}
 	atomic_store_explicit(&node->child_ready, false, memory_order_release);
+	/* After child_ready: a producer that reads the new generation also sees
+	 * the slot closed. */
+	atomic_fetch_add_explicit(&node->child_frame_generation, 1u,
+				  memory_order_acq_rel);
 	atomic_store_explicit(&node->child_device, 0u, memory_order_release);
 	if (node->child_added) {
 		(void)hq_integration_remove_child(node->device_id);
@@ -149,6 +157,34 @@ void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 			      memory_order_release);
 }
 
+bool er_gateway_child_frame_claim(const er_gateway_node_t *node,
+				  unsigned int *generation)
+{
+	/* Read before child_ready: see er_gateway_child_reset(). */
+	*generation = atomic_load_explicit(&node->child_frame_generation,
+					   memory_order_acquire);
+	return atomic_load_explicit(&node->child_ready, memory_order_acquire);
+}
+
+void er_gateway_child_frame_push(er_gateway_node_t *node,
+				 const hal_can_frame_t *frame,
+				 unsigned int generation)
+{
+	unsigned int head = atomic_load_explicit(&node->child_frame_head,
+						 memory_order_relaxed);
+	unsigned int tail = atomic_load_explicit(&node->child_frame_tail,
+						 memory_order_acquire);
+	unsigned int slot = head % ER_GATEWAY_CHILD_QUEUE_SIZE;
+
+	if (head - tail >= ER_GATEWAY_CHILD_QUEUE_SIZE) {
+		return;
+	}
+	node->child_frames[slot] = *frame;
+	node->child_frame_generations[slot] = (uint8_t)generation;
+	atomic_store_explicit(&node->child_frame_head, head + 1u,
+			      memory_order_release);
+}
+
 void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			       void *user)
 {
@@ -167,10 +203,9 @@ void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *node = &gw->nodes[id];
 		const hq_can_gateway_device_t *device;
-		unsigned int head;
-		unsigned int tail;
+		unsigned int generation;
 
-		if (!atomic_load_explicit(&node->child_ready, memory_order_acquire)) {
+		if (!er_gateway_child_frame_claim(node, &generation)) {
 			continue;
 		}
 		device = node_device(node);
@@ -179,16 +214,7 @@ void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 			    ER_GATEWAY_CHILD_TPDOS_MAX) {
 			continue;
 		}
-		head = atomic_load_explicit(&node->child_frame_head,
-					    memory_order_relaxed);
-		tail = atomic_load_explicit(&node->child_frame_tail,
-					    memory_order_acquire);
-		if (head - tail >= ER_GATEWAY_CHILD_QUEUE_SIZE) {
-			return;
-		}
-		node->child_frames[head % ER_GATEWAY_CHILD_QUEUE_SIZE] = *frame;
-		atomic_store_explicit(&node->child_frame_head, head + 1u,
-				      memory_order_release);
+		er_gateway_child_frame_push(node, frame, generation);
 		return;
 	}
 }
@@ -835,13 +861,22 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 		unsigned int head = atomic_load_explicit(&node->child_frame_head,
 							 memory_order_acquire);
 		hal_can_frame_t frame;
+		uint8_t generation;
 
 		if (tail == head) {
 			break;
 		}
 		frame = node->child_frames[tail % ER_GATEWAY_CHILD_QUEUE_SIZE];
+		generation = node->child_frame_generations
+				     [tail % ER_GATEWAY_CHILD_QUEUE_SIZE];
 		atomic_store_explicit(&node->child_frame_tail, tail + 1u,
 				      memory_order_release);
+		if (generation != (uint8_t)atomic_load_explicit(
+					  &node->child_frame_generation,
+					  memory_order_relaxed)) {
+			/* Accepted for an earlier user of the slot. */
+			continue;
+		}
 		index = tpdo_index(device, node->node_id, frame.id);
 		if (index >= ER_GATEWAY_CHILD_TPDOS_MAX) {
 			continue;

@@ -84,7 +84,6 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		return false;
 	}
 	memset(gw, 0, sizeof(*gw));
-	atomic_flag_clear(&gw->child_command_lock);
 	gw->config = *config;
 	if (gw->config.now_ms == NULL) {
 		gw->config.now_ms = osal_now_ms;
@@ -151,8 +150,12 @@ bool er_gateway_init(er_gateway_t *gw, const er_gateway_config_t *config)
 		return false;
 	}
 	gw->child_consumer_active = true;
-	if (hq_integration_on_child_command(er_gateway_on_child_command, gw) !=
-	    HQ_INTEGRATION_OK) {
+	if (osal_mutex_create(&gw->command_mutex, "er_gw_cmd") != OSAL_SUCCESS ||
+	    hq_integration_on_child_command(er_gateway_on_child_command, gw) !=
+		    HQ_INTEGRATION_OK) {
+		if (gw->command_mutex != NULL) {
+			(void)osal_mutex_delete(gw->command_mutex);
+		}
 		(void)hq_can_unsubscribe(config->can, gw->child_consumer);
 		gw->child_consumer_active = false;
 		CO_CANmodule_disable(&gw->sdo_can_module);
@@ -205,6 +208,8 @@ void er_gateway_deinit(er_gateway_t *gw)
 	}
 	CO_CANmodule_disable(&gw->sdo_can_module);
 	(void)hq_can_unsubscribe(gw->config.can, gw->nmt_consumer);
+	/* The command handlers are unregistered: nobody else takes it. */
+	(void)osal_mutex_delete(gw->command_mutex);
 	gw->initialized = false;
 }
 
