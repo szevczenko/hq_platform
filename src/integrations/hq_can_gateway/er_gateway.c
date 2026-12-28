@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cJSON.h"
+#include "osal_log.h"
 #include "osal_task.h"
 
 #define ER_GATEWAY_DEFAULT_HEARTBEAT_PERIOD_MS 200u
@@ -190,7 +192,7 @@ void er_gateway_deinit(er_gateway_t *gw)
 		(void)hq_integration_on_child_command(NULL, NULL);
 		gw->child_command_registered = false;
 	}
-	for (id = 0u; id < gw->node_count; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_child_reset(gw, &gw->nodes[id]);
 	}
 	if (gw->child_consumer_active) {
@@ -230,11 +232,20 @@ er_gateway_node_t *er_gateway_find_node(er_gateway_t *gw, uint8_t node_id)
 static er_gateway_node_t *take_node(er_gateway_t *gw, uint8_t node_id)
 {
 	er_gateway_node_t *node = er_gateway_find_node(gw, node_id);
+	unsigned int slot;
 
-	if (node != NULL || gw->node_count >= CONFIG_HQ_CAN_GATEWAY_MAX_NODES) {
+	if (node != NULL) {
 		return node;
 	}
-	node = &gw->nodes[gw->node_count];
+	for (slot = 0u; slot < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; slot++) {
+		if (gw->nodes[slot].node_id == 0u) {
+			break;
+		}
+	}
+	if (slot == CONFIG_HQ_CAN_GATEWAY_MAX_NODES) {
+		return NULL;
+	}
+	node = &gw->nodes[slot];
 	if (CO_SDOclient_setup(er_gateway_sdo_client(gw, node),
 			       CO_CAN_ID_SDO_CLI + node_id,
 			       CO_CAN_ID_SDO_SRV + node_id,
@@ -242,9 +253,51 @@ static er_gateway_node_t *take_node(er_gateway_t *gw, uint8_t node_id)
 		return NULL;
 	}
 	node->node_id = node_id;
-	gw->node_count++;
-	gw->node_slot[node_id] = gw->node_count;
+	gw->node_slot[node_id] = (uint8_t)(slot + 1u);
 	return node;
+}
+
+static uint32_t node_bit(uint8_t node_id)
+{
+	return (uint32_t)1u << node_id;
+}
+
+static void reject_node(er_gateway_t *gw, uint8_t node_id)
+{
+	if ((gw->rejected_nodes & node_bit(node_id)) == 0u) {
+		gw->rejected_nodes |= node_bit(node_id);
+		osal_log_warning("[er-gateway] CAN node %u rejected: no slot",
+				 (unsigned)node_id);
+	}
+}
+
+static void release_node(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	CO_SDOclientClose(er_gateway_sdo_client(gw, node));
+	er_gateway_child_reset(gw, node);
+	gw->node_slot[node->node_id] = 0u;
+	node->node_id = 0u;
+	node->device_id[0] = '\0';
+	node->ident_state = ER_GATEWAY_IDENT_IDLE;
+}
+
+void er_gateway_node_refused(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	uint8_t node_id = node->node_id;
+
+	release_node(gw, node);
+	reject_node(gw, node_id);
+	gw->refused_nodes |= node_bit(node_id);
+	gw->refused_ms = gw_now(gw);
+}
+
+static bool node_online(const er_gateway_t *gw, uint8_t node_id, uint32_t now)
+{
+	const er_gateway_bus_node_t *bus = &gw->bus[node_id];
+
+	return atomic_load(&bus->heartbeat_seen) &&
+	       elapsed_ms(now, atomic_load(&bus->last_heartbeat_ms)) <
+		       gw->config.node_timeout_ms;
 }
 
 static bool identification_start_read(er_gateway_t *gw, er_gateway_node_t *node)
@@ -265,6 +318,8 @@ static void identification_fail(er_gateway_t *gw, er_gateway_node_t *node)
 {
 	CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	node->ident_state = ER_GATEWAY_IDENT_FAILED;
+	/* It holds a slot, so it is not rejected for the lack of one. */
+	gw->rejected_nodes &= ~node_bit(node->node_id);
 }
 
 static void identification_retry(er_gateway_t *gw, er_gateway_node_t *node,
@@ -313,7 +368,58 @@ static void identification_store(er_gateway_node_t *node, uint32_t value)
 	}
 }
 
-static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
+/* A full table gives up the slot of a silent node to a waiting one. */
+static er_gateway_node_t *replace_offline_node(er_gateway_t *gw,
+					       uint8_t node_id, uint32_t now)
+{
+	unsigned int slot;
+
+	for (slot = 0u; slot < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; slot++) {
+		er_gateway_node_t *node = &gw->nodes[slot];
+		uint8_t old_id = node->node_id;
+
+		if (old_id != 0u && !node_online(gw, old_id, now)) {
+			release_node(gw, node);
+			reject_node(gw, old_id);
+			return take_node(gw, node_id);
+		}
+	}
+	return NULL;
+}
+
+/* Give a slot to the rejected nodes that are on the bus. */
+static void admit_rejected_nodes(er_gateway_t *gw, uint32_t now)
+{
+	bool retry_refused =
+		elapsed_ms(now, gw->refused_ms) >= ER_GATEWAY_REFUSED_RETRY_MS;
+	uint8_t id;
+
+	if (gw->rejected_nodes == 0u) {
+		return;
+	}
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		er_gateway_node_t *node;
+
+		if ((gw->rejected_nodes & node_bit(id)) == 0u ||
+		    er_gateway_find_node(gw, id) != NULL ||
+		    !node_online(gw, id, now) ||
+		    ((gw->refused_nodes & node_bit(id)) != 0u &&
+		     !retry_refused)) {
+			continue;
+		}
+		node = take_node(gw, id);
+		if (node == NULL) {
+			node = replace_offline_node(gw, id, now);
+		}
+		if (node != NULL) {
+			gw->refused_nodes &= ~node_bit(id);
+			identification_reset(gw, node);
+		}
+	}
+}
+
+static void identification_step(er_gateway_t *gw, uint32_t now,
+				uint32_t elapsed_us)
 {
 	unsigned slot;
 	unsigned id;
@@ -323,11 +429,15 @@ static void identification_step(er_gateway_t *gw, uint32_t elapsed_us)
 			er_gateway_node_t *node = take_node(gw, (uint8_t)id);
 
 			if (node != NULL) {
+				gw->refused_nodes &= ~node_bit((uint8_t)id);
 				identification_reset(gw, node);
+			} else {
+				reject_node(gw, (uint8_t)id);
 			}
 		}
 	}
-	for (slot = 0u; slot < gw->node_count; slot++) {
+	admit_rejected_nodes(gw, now);
+	for (slot = 0u; slot < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; slot++) {
 		er_gateway_node_t *node = &gw->nodes[slot];
 		CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 		CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
@@ -437,7 +547,7 @@ void er_gateway_step(er_gateway_t *gw)
 
 	start_waiting_nodes(gw);
 	CO_CANmodule_process(&gw->sdo_can_module);
-	identification_step(gw, elapsed_us);
+	identification_step(gw, now, elapsed_us);
 
 	if (game_master_present(gw, now) &&
 	    (!gw->heartbeat_sent ||
@@ -445,7 +555,41 @@ void er_gateway_step(er_gateway_t *gw)
 		     gw->config.heartbeat_period_ms)) {
 		send_heartbeat(gw, now);
 	}
-	for (id = 0u; id < gw->node_count; id++) {
-		er_gateway_child_step(gw, &gw->nodes[id], now, elapsed_us);
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
+		if (gw->nodes[id].node_id != 0u) {
+			er_gateway_child_step(gw, &gw->nodes[id], now,
+					      elapsed_us);
+		}
 	}
+}
+
+bool er_gateway_add_state(const er_gateway_t *gw, struct cJSON *state)
+{
+	cJSON *rejected;
+	unsigned int oversize = 0u;
+	uint8_t id;
+
+	if (gw == NULL || state == NULL) {
+		return false;
+	}
+	rejected = cJSON_AddArrayToObject(state, "rejected_nodes");
+	if (rejected == NULL) {
+		return false;
+	}
+	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+		if ((gw->oversize_state_nodes & node_bit(id)) != 0u) {
+			oversize++;
+		}
+		if ((gw->rejected_nodes & node_bit(id)) != 0u) {
+			cJSON *item = cJSON_CreateNumber(id);
+
+			if (item == NULL ||
+			    !cJSON_AddItemToArray(rejected, item)) {
+				cJSON_Delete(item);
+				return false;
+			}
+		}
+	}
+	return cJSON_AddNumberToObject(state, "oversize_state_nodes",
+				       oversize) != NULL;
 }

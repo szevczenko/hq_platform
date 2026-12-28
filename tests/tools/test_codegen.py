@@ -1779,7 +1779,10 @@ def test_mqtt_state_payload_is_one_document_per_device():
 
     assert set(schema["required"]) == {"v", "ts", "failsafe", "entities"}
     assert schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"v", "ts", "failsafe", "entities", "params"}
+    assert set(schema["properties"]) == {
+        "v", "ts", "failsafe", "entities", "params",
+        "rejected_nodes", "oversize_state_nodes",
+    }
     assert schema["properties"]["failsafe"]["type"] == "boolean"
     entities = schema["properties"]["entities"]
     assert entities["type"] == "object"

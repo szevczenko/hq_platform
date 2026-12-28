@@ -764,6 +764,33 @@ static void test_publish_state_lifts_failsafe_and_params(void)
 	cJSON_Delete(document);
 }
 
+static void test_publish_state_lifts_gateway_node_members(void)
+{
+	cJSON *document;
+	cJSON *rejected;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_state(
+			"{\"out1\":{\"on\":false},\"rejected_nodes\":[9],"
+			"\"oversize_state_nodes\":1}"));
+
+	document = published_document(NODERED_STATE_TOPIC);
+	rejected = cJSON_GetObjectItemCaseSensitive(document, "rejected_nodes");
+	TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(rejected));
+	TEST_ASSERT_EQUAL_INT(9, cJSON_GetArrayItem(rejected, 0)->valueint);
+	TEST_ASSERT_EQUAL_INT(1, cJSON_GetObjectItemCaseSensitive(
+					 document, "oversize_state_nodes")
+					 ->valueint);
+	TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(
+					 cJSON_GetObjectItemCaseSensitive(
+						 document, "entities")));
+	cJSON_Delete(document);
+}
+
 static void test_publish_state_rejects_an_invalid_document(void)
 {
 	static const char *const rejected[] = {
@@ -5214,6 +5241,7 @@ int main(int argc, char **argv)
 	RUN_TEST(test_a_failed_connect_is_not_ready);
 	RUN_TEST(test_publish_state_wraps_the_document_in_the_envelope);
 	RUN_TEST(test_publish_state_lifts_failsafe_and_params);
+	RUN_TEST(test_publish_state_lifts_gateway_node_members);
 	RUN_TEST(test_publish_state_rejects_an_invalid_document);
 	RUN_TEST(test_publish_state_rejects_a_document_that_does_not_fit);
 	RUN_TEST(test_publish_state_respects_the_transport_message_bound);

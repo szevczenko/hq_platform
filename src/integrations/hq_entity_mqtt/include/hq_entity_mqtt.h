@@ -1,6 +1,7 @@
 #ifndef HQ_ENTITY_MQTT_H
 #define HQ_ENTITY_MQTT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "hq_entity.h"
@@ -27,6 +28,21 @@ typedef void (*hq_entity_mqtt_heartbeat_observer_fn_t)(uint32_t seq, void *user)
  */
 hq_integration_result_t hq_entity_mqtt_set_heartbeat_observer(
 	hq_entity_t *dev, hq_entity_mqtt_heartbeat_observer_fn_t observer, void *user);
+
+struct cJSON;
+
+/**
+ * Adds application members to the state document object @p state. Return false
+ * to fail the publication.
+ */
+typedef bool (*hq_entity_mqtt_state_members_fn_t)(struct cJSON *state, void *user);
+
+/**
+ * Set or clear the source of application members of the state document. It
+ * runs in hq_entity_mqtt_step(). Call after hq_entity_mqtt_start().
+ */
+hq_integration_result_t hq_entity_mqtt_set_state_members(
+	hq_entity_t *dev, hq_entity_mqtt_state_members_fn_t members, void *user);
 
 /**
  * Start the process-wide MQTT adapter for one initialized entity device.

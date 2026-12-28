@@ -66,6 +66,11 @@ static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out2", .pin = CONFIG_ER_GATEWAY_OUT2_GPIO },
 };
 
+static bool gateway_state_members(struct cJSON *state, void *user)
+{
+	return er_gateway_add_state(user, state);
+}
+
 static void on_controller_heartbeat(uint32_t seq, void *user)
 {
 	er_device_on_controller_heartbeat(user, seq);
@@ -299,6 +304,12 @@ static void gateway_run(void)
 		goto out;
 	}
 	gateway_initialized = true;
+	if (hq_entity_mqtt_set_state_members(&s_device.dev,
+					     gateway_state_members,
+					     &s_gateway) != HQ_INTEGRATION_OK) {
+		printf("er-gateway: state members failed\n");
+		goto out;
+	}
 
 	printf("er-gateway: %s on %s, site=%s room=%s, TWAI TX=GPIO%d RX=GPIO%d\n",
 	       s_device_id, integration_config.endpoint,

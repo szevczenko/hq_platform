@@ -39,9 +39,10 @@
  *     { "v": 1, "ts": 1234, "failsafe": false,
  *       "entities": { "out1": { "on": true }, "in1": { "active": false } } }
  *
- * The two device-wide members of the envelope that the adapter cannot know are
+ * The device-wide members of the envelope that the adapter cannot know are
  * lifted out of the caller's document when it carries them: a boolean
- * `failsafe` and an object `params` (both reserved names). Every other member
+ * `failsafe`, an object `params`, and from a gateway an array `rejected_nodes`
+ * and a number `oversize_state_nodes` (all reserved names). Every other member
  * of the document is the `entities` object of the envelope.
  *
  * `ts` is the device clock in milliseconds: the wall clock of the contract
@@ -1291,9 +1292,8 @@ static bool build_meta_payload(char **out_payload)
 /**
  * Wrap the entity states @p state_json into the state_payload envelope.
  *
- * The caller's document is the `entities` object of the envelope; a boolean
- * `failsafe` and an object `params` member of it are the device-wide members
- * of the envelope and are lifted out (see the file header).
+ * The caller's document is the `entities` object of the envelope; its reserved
+ * device-wide members are lifted out (see the file header).
  *
  * @param[in]  state_json Entity states of the device, a JSON object.
  * @param[out] out        Buffer that receives the envelope.
@@ -1311,6 +1311,8 @@ static hq_integration_result_t build_state_payload(const char *state_json,
 	cJSON *envelope = NULL;
 	cJSON *failsafe;
 	cJSON *params = NULL;
+	cJSON *rejected = NULL;
+	cJSON *oversize = NULL;
 	char *printed = NULL;
 	bool failsafe_value = false;
 	hq_integration_result_t result = HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
@@ -1336,6 +1338,14 @@ static hq_integration_result_t build_state_payload(const char *state_json,
 	if (params != NULL && !cJSON_IsObject(params)) {
 		goto done;
 	}
+	rejected = cJSON_DetachItemFromObjectCaseSensitive(entities,
+							   "rejected_nodes");
+	oversize = cJSON_DetachItemFromObjectCaseSensitive(
+		entities, "oversize_state_nodes");
+	if ((rejected != NULL && !cJSON_IsArray(rejected)) ||
+	    (oversize != NULL && !cJSON_IsNumber(oversize))) {
+		goto done;
+	}
 
 	envelope = cJSON_CreateObject();
 	if (envelope == NULL) {
@@ -1358,6 +1368,19 @@ static hq_integration_result_t build_state_payload(const char *state_json,
 		goto done;
 	}
 	params = NULL; /* the envelope owns it now. */
+	if (rejected != NULL &&
+	    cJSON_AddItemToObject(envelope, "rejected_nodes", rejected) == 0) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	rejected = NULL;
+	if (oversize != NULL &&
+	    cJSON_AddItemToObject(envelope, "oversize_state_nodes",
+				  oversize) == 0) {
+		result = HQ_INTEGRATION_ERR_NO_RESOURCE;
+		goto done;
+	}
+	oversize = NULL;
 
 	printed = cJSON_PrintUnformatted(envelope);
 	if (printed == NULL) {
@@ -1377,6 +1400,8 @@ static hq_integration_result_t build_state_payload(const char *state_json,
 
 done:
 	cJSON_Delete(params);
+	cJSON_Delete(rejected);
+	cJSON_Delete(oversize);
 	cJSON_Delete(envelope);
 	cJSON_Delete(entities);
 	cJSON_free(printed);
