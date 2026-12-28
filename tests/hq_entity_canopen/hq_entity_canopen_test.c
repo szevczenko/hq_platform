@@ -51,8 +51,7 @@ static hq_can_t s_client_can;
 static hq_can_consumer_t s_client_consumer;
 static rx_log_t s_log;
 static hq_entity_t s_dev;
-static hq_entity_value_t s_storage[HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_STATE_COUNT +
-				   HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_PARAMETER_COUNT];
+static hq_entity_value_t s_storage[HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_STORAGE_COUNT];
 static uint32_t s_now;
 static unsigned int s_handler_calls;
 static char s_last_command[64];
@@ -575,9 +574,24 @@ static void test_parameter_sdo_success_readback_and_rejection_abort(void)
 	TEST_ASSERT_EQUAL_INT(ODR_OK,
 			      io.read(&io.stream, readback, sizeof(readback), &count));
 	TEST_ASSERT_EQUAL_STRING(long_label, readback);
+
+	/* One byte more than the contract's max_length aborts the write. */
+	{
+		char too_long[66];
+
+		memset(too_long, 'y', sizeof(too_long) - 1u);
+		too_long[sizeof(too_long) - 1u] = '\0';
+		TEST_ASSERT_TRUE(sdo_write_segmented(LABEL_PARAMETER_INDEX, 1u,
+						     too_long,
+						     sizeof(too_long)) != 0u);
+		TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+				      hq_entity_param_get(&s_dev, NULL, "label",
+							  &value));
+		TEST_ASSERT_EQUAL_STRING(long_label, value.as.string);
+	}
 }
 
-static void test_string_parameter_unchanged_write_preserves_decode_buffers(void)
+static void test_string_parameter_writes_are_copied_into_the_runtime(void)
 {
 	static const char alpha[] = "alpha";
 	static const char beta[] = "beta";
@@ -619,7 +633,8 @@ static void test_string_parameter_unchanged_write_preserves_decode_buffers(void)
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_param_get(&s_dev, NULL, "label", &value));
 	TEST_ASSERT_EQUAL_STRING(beta, value.as.string);
-	TEST_ASSERT_TRUE(value.as.string != adopted);
+	/* The value changes in place: no buffer of the adapter is adopted. */
+	TEST_ASSERT_TRUE(value.as.string == adopted);
 	TEST_ASSERT_EQUAL_INT(ODR_OK,
 			      OD_getSub(OD_find(OD, LABEL_PARAMETER_INDEX), 1u, &io, false));
 	TEST_ASSERT_EQUAL_INT(ODR_OK,
@@ -627,26 +642,20 @@ static void test_string_parameter_unchanged_write_preserves_decode_buffers(void)
 	TEST_ASSERT_EQUAL_STRING(beta, readback);
 }
 
-static void test_stop_detaches_strings_and_restart_is_safe(void)
+static void test_stop_keeps_strings_and_restart_is_safe(void)
 {
-	static const char empty[] = "";
+	static const char before[] = "before";
 	static const char after[] = "after";
 	hq_entity_value_t value;
-	const char *adopted;
 
 	TEST_ASSERT_EQUAL_UINT32(0u,
 				 sdo_write_segmented(LABEL_PARAMETER_INDEX, 1u,
-						     empty, sizeof(empty)));
-	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      hq_entity_param_get(&s_dev, NULL, "label", &value));
-	TEST_ASSERT_EQUAL_STRING(empty, value.as.string);
-	adopted = value.as.string;
+						     before, sizeof(before)));
 
 	hq_entity_canopen_stop(&s_dev);
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_param_get(&s_dev, NULL, "label", &value));
-	TEST_ASSERT_EQUAL_STRING(empty, value.as.string);
-	TEST_ASSERT_TRUE(value.as.string != adopted);
+	TEST_ASSERT_EQUAL_STRING(before, value.as.string);
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_get_state(&s_dev, "reader", "uid", &value));
 
@@ -654,7 +663,7 @@ static void test_stop_detaches_strings_and_restart_is_safe(void)
 	start_nmt();
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_param_get(&s_dev, NULL, "label", &value));
-	TEST_ASSERT_EQUAL_STRING("", value.as.string);
+	TEST_ASSERT_EQUAL_STRING(before, value.as.string);
 	TEST_ASSERT_EQUAL_UINT32(0u,
 				 sdo_write_segmented(LABEL_PARAMETER_INDEX, 1u,
 						     after, sizeof(after)));
@@ -813,8 +822,8 @@ int main(void)
 	RUN_TEST(test_command_trigger_queues_a_parameter_snapshot);
 	RUN_TEST(test_command_queue_applies_backpressure);
 	RUN_TEST(test_parameter_sdo_success_readback_and_rejection_abort);
-	RUN_TEST(test_string_parameter_unchanged_write_preserves_decode_buffers);
-	RUN_TEST(test_stop_detaches_strings_and_restart_is_safe);
+	RUN_TEST(test_string_parameter_writes_are_copied_into_the_runtime);
+	RUN_TEST(test_stop_keeps_strings_and_restart_is_safe);
 	RUN_TEST(test_node_id_is_applied_at_start);
 	RUN_TEST(test_string_command_arrives_over_segmented_sdo);
 	RUN_TEST(test_event_records_have_typed_data_and_incremented_sequence);

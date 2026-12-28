@@ -18,8 +18,7 @@
 static er_device_t s_device;
 static er_rfid_fake_t s_fake;
 static hq_entity_value_t
-	s_storage[HQ_CONTRACT_ER_GATEWAY_STATE_COUNT +
-		  HQ_CONTRACT_ER_GATEWAY_PARAMETER_COUNT];
+	s_storage[HQ_CONTRACT_ER_GATEWAY_STORAGE_COUNT];
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "rfid", .rfid_driver = &er_rfid_fake_driver,

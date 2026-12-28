@@ -52,6 +52,10 @@ IMPLICIT_COMMAND_IDS = (CONFIGURE_COMMAND_ID, GAME_COMMAND_ID, RESET_COMMAND_ID)
 #: Default of ``canopen.tpdo_event_timer_ms``: the period after which a TPDO is
 #: repeated without a change.
 DEFAULT_TPDO_EVENT_TIMER_MS = 1000
+#: Bytes a stored string holds when the contract sets no ``max_length``; equals
+#: HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH of hq_entity.h.
+STRING_DEFAULT_MAX_LENGTH = 32
+
 #: Value range of the C type generated for each integer field type.
 INTEGER_RANGES = {"uint": (0, 2**32 - 1), "int": (-(2**31), 2**31 - 1)}
 
@@ -74,6 +78,8 @@ class ValueField:
     minimum: float | None = None
     maximum: float | None = None
     required: bool = False
+    #: Longest string value in bytes, only when the contract sets it.
+    max_length: int | None = None
 
 
 @dataclass(frozen=True)
@@ -594,6 +600,18 @@ def _field_errors(raw: Mapping[str, Any], where: str, allow_required: bool) -> l
         errors.append(f"{where}: 'min' ({raw['min']}) is greater than 'max' ({raw['max']})")
     field = _build_field(raw)
     errors.extend(_default_errors(field, where))
+    # allow_required marks a command parameter; every other field is stored.
+    if (
+        not allow_required
+        and field.type == "string"
+        and field.max_length is None
+        and isinstance(field.default, str)
+        and len(field.default.encode("utf-8")) > STRING_DEFAULT_MAX_LENGTH
+    ):
+        errors.append(
+            f"{where}: default {field.default!r} is longer than "
+            f"{STRING_DEFAULT_MAX_LENGTH} bytes; set max_length"
+        )
     errors.extend(_range_errors(field, where))
     return errors
 
@@ -675,6 +693,10 @@ def _typed_value_errors(
     elif field.type == "string":
         if not isinstance(value, str):
             errors.append(f"{where}: {label} {value!r} is not a string")
+        elif field.max_length is not None and len(value.encode("utf-8")) > field.max_length:
+            errors.append(
+                f"{where}: {label} {value!r} is longer than max_length {field.max_length}"
+            )
     elif field.type == "enum":
         if not isinstance(value, str) or value not in field.values:
             errors.append(
@@ -706,6 +728,7 @@ def _build_field(raw: Mapping[str, Any]) -> ValueField:
         minimum=raw.get("min"),
         maximum=raw.get("max"),
         required=bool(raw.get("required", False)),
+        max_length=raw.get("max_length"),
     )
 
 

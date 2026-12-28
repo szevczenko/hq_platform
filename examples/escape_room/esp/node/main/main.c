@@ -37,8 +37,7 @@ static uint8_t s_node_id = CONFIG_ER_NODE_ID;
 static canopen_context_t s_canopen;
 static hq_can_consumer_t s_heartbeat_consumer = HQ_CAN_CONSUMER_INVALID;
 static hq_entity_value_t
-	s_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
-		  HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+	s_storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT];
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out1", .pin = CONFIG_ER_NODE_OUT1_GPIO },

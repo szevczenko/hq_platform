@@ -49,11 +49,9 @@ static canopen_context_t s_canopen;
 static er_gateway_t s_gateway;
 static hq_entity_t s_gateway_entity;
 static hq_entity_value_t
-	s_node_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
-		       HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+	s_node_storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT];
 static hq_entity_value_t
-	s_gateway_storage[HQ_CONTRACT_ER_GATEWAY_STATE_COUNT +
-			  HQ_CONTRACT_ER_GATEWAY_PARAMETER_COUNT];
+	s_gateway_storage[HQ_CONTRACT_ER_GATEWAY_STORAGE_COUNT];
 static atomic_uint s_now_ms;
 static bool s_node_running;
 static bool s_gateway_running;
