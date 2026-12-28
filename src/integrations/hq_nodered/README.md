@@ -141,7 +141,11 @@ transport enforces. An `ACCEPTED` or `REJECTED` answer is published on
 `v`, `ts`, `corr_id` (the complete identifier of the request, bounded so the
 result still fits one MQTT message), `ok`, `code`, optional `error` and the
 handler's response as the nested `response` member - any JSON value it
-returned, not only an object; `UNHANDLED` publishes no result. The default
+returned, not only an object. A command whose handler answers `UNHANDLED`, a
+command that reaches the bridge with no handler registered for it and a command
+name longer than the handler can be given are answered with `ok: false` and
+`code: "unknown_command"`. Without any command subscription (neither handler
+registered) the bridge receives nothing and so answers nothing. The default
 codes are `ok` for an accepted command, `rejected` for a rejected one and
 `malformed` for an invalid envelope; a string `code` in the handler's response
 takes precedence, as does a string `error`. A non-empty handler response that
@@ -157,6 +161,12 @@ keeps the device id, command name, `command_id` and complete `corr_id` until
 then. A redelivery of a pending `command_id` is not delivered again; once the
 deferred result is published it enters the idempotency window like a
 synchronous result. Deinitialization discards pending tokens.
+
+A deferred command that is not completed within
+`CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS` (default 10000) is answered with
+`ok: false` and `code: "timeout"` and released. The answer enters the
+idempotency window. A later completion publishes nothing and returns
+`HQ_INTEGRATION_ERR_INVALID_ARGUMENT`.
 
 ### Idempotency window and expiry
 

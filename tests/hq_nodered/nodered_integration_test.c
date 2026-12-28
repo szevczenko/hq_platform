@@ -1306,7 +1306,7 @@ static void test_rejected_command_carries_the_reason_and_response(void)
 	cJSON_Delete(document);
 }
 
-static void test_unhandled_command_gets_no_result(void)
+static void test_unhandled_command_is_answered_unknown_command(void)
 {
 	int base;
 
@@ -1317,10 +1317,33 @@ static void test_unhandled_command_gets_no_result(void)
 							&s_command));
 
 	base = mock_publish_count;
-	deliver_command("unknown", command_envelope("cmd-3", "corr-3", "{}"));
+	deliver_command("out1.set", command_envelope("cmd-3", "corr-3", "{}"));
 
 	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
-	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-3", false,
+			      "unknown_command");
+}
+
+static void test_a_command_name_over_the_bound_is_answered_unknown_command(void)
+{
+	char name[HQ_INTEGRATION_COMMAND_NAME_MAX_LEN + 2u];
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	memset(name, 'a', sizeof(name) - 1u);
+	name[sizeof(name) - 1u] = '\0';
+
+	base = mock_publish_count;
+	deliver_command(name, command_envelope("cmd-4", "corr-4", "{}"));
+
+	TEST_ASSERT_EQUAL_UINT(0u, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	TEST_ASSERT_NOT_NULL(strstr(mock_publishes[base].message,
+				    "\"code\":\"unknown_command\""));
 }
 
 static void test_malformed_command_envelopes_are_rejected(void)
@@ -1699,6 +1722,9 @@ void nodered_integration_set_health_timer_delete_source(
 
 /* Period of the health document the configuration asks for: 30 s unless the
  * profile that builds the suite configured another one. */
+#ifndef CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS
+#define CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS 10000
+#endif
 #ifndef CONFIG_HQ_NODERED_HEALTH_PERIOD_S
 #define CONFIG_HQ_NODERED_HEALTH_PERIOD_S 30
 #endif
@@ -1841,8 +1867,8 @@ static void test_duplicate_of_an_invalid_response_repeats_the_error(void)
 			      "error");
 }
 
-/* A command the handler does not handle publishes no result; the duplicate
- * of it is not delivered to the handler either. */
+/* The duplicate of a command the handler does not handle repeats the answer
+ * and is not delivered to the handler again. */
 static void test_duplicate_of_an_unhandled_command_is_not_delivered(void)
 {
 	int base;
@@ -1860,7 +1886,9 @@ static void test_duplicate_of_an_unhandled_command_is_not_delivered(void)
 			command_envelope("cmd-unhandled", "corr-u", "{}"));
 
 	TEST_ASSERT_EQUAL_INT(1, s_command.calls);
-	TEST_ASSERT_EQUAL_INT(base, mock_publish_count);
+	TEST_ASSERT_EQUAL_INT(base + 2, mock_publish_count);
+	assert_command_result(&mock_publishes[base + 1], "corr-u", false,
+			      "unknown_command");
 }
 
 static void test_command_window_keeps_only_the_last_commands(void)
@@ -3412,6 +3440,115 @@ record_child_command(const char *device_id,
 	}
 
 	return recorder->result;
+}
+
+/* A gateway with no handler of its own still hears its commands through the
+ * wildcard of the children. */
+static void test_a_command_without_a_handler_is_answered_unknown_command(void)
+{
+	child_command_recorder_t child = { 0 };
+	int base;
+
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_on_child_command(record_child_command, &child));
+
+	base = mock_publish_count;
+	deliver_command("out1.set", command_envelope("cmd-5", "corr-5", "{}"));
+
+	TEST_ASSERT_EQUAL_UINT(0u, child.calls);
+	TEST_ASSERT_EQUAL_INT(base + 1, mock_publish_count);
+	assert_command_result(&mock_publishes[base], "corr-5", false,
+			      "unknown_command");
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_child_command(NULL, NULL));
+}
+
+/* Init a session whose handler defers, at uptime 1000, and deliver one
+ * command. Returns the number of publications before its result. */
+static int defer_one_command(void)
+{
+	int base;
+
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	s_command.result = HQ_INTEGRATION_COMMAND_DEFERRED;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_command(record_command,
+							&s_command));
+	base = mqtt_app_mock_publish_count();
+	deliver_command("out1.set",
+			command_envelope("cmd-slow", "corr-slow", "{}"));
+	TEST_ASSERT_NOT_NULL(s_command.defer_token);
+	TEST_ASSERT_EQUAL_INT(base, mqtt_app_mock_publish_count());
+	return base;
+}
+
+static void test_a_deferred_command_not_completed_in_time_is_answered_timeout(
+	void)
+{
+	mock_publish_record_t record;
+	void *late_token;
+	int base = defer_one_command();
+
+	late_token = s_command.defer_token;
+	use_uptime(1000u + CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS - 1u);
+	(void)osal_task_delay_ms(100u);
+	TEST_ASSERT_EQUAL_INT(base, mqtt_app_mock_publish_count());
+
+	/* No further call: the timer of the session answers. */
+	use_uptime(1000u + CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS);
+	for (unsigned waited = 0u;
+	     waited < 2000u && mqtt_app_mock_publish_count() == base;
+	     waited += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_EQUAL_INT(base + 1, mqtt_app_mock_publish_count());
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(base, &record));
+	assert_command_result(&record, "corr-slow", false, "timeout");
+
+	/* The redelivery repeats the answer instead of running the command. */
+	deliver_command("out1.set",
+			command_envelope("cmd-slow", "corr-again", "{}"));
+	TEST_ASSERT_EQUAL_UINT(1u, s_command.calls);
+	TEST_ASSERT_EQUAL_INT(base + 2, mqtt_app_mock_publish_count());
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(base + 1, &record));
+	assert_command_result(&record, "corr-again", false, "timeout");
+
+	/* The late completion is ignored, and does not complete the command
+	 * deferred after it. */
+	deliver_command("out1.set",
+			command_envelope("cmd-next", "corr-next", "{}"));
+	TEST_ASSERT_TRUE(late_token != s_command.defer_token);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_deferred_result(
+			late_token, HQ_INTEGRATION_COMMAND_ACCEPTED, "{}"));
+	TEST_ASSERT_EQUAL_INT(base + 2, mqtt_app_mock_publish_count());
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_deferred_result(
+			s_command.defer_token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+			"{}"));
+	TEST_ASSERT_EQUAL_INT(base + 3, mqtt_app_mock_publish_count());
+}
+
+/* The deadline holds at the completion itself, whether or not the timer ran. */
+static void test_a_completion_after_the_deadline_is_ignored(void)
+{
+	mock_publish_record_t record;
+	int base = defer_one_command();
+
+	use_uptime(1000u + CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_INVALID_ARGUMENT,
+		hq_integration_publish_deferred_result(
+			s_command.defer_token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+			"{}"));
+	TEST_ASSERT_EQUAL_INT(base + 1, mqtt_app_mock_publish_count());
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(base, &record));
+	assert_command_result(&record, "corr-slow", false, "timeout");
 }
 
 static void test_child_calls_require_initialization(void)
@@ -5094,7 +5231,11 @@ int main(int argc, char **argv)
 	RUN_TEST(test_deferred_command_result_preserves_correlation_and_idempotency);
 	RUN_TEST(test_command_without_params_delivers_an_empty_object);
 	RUN_TEST(test_rejected_command_carries_the_reason_and_response);
-	RUN_TEST(test_unhandled_command_gets_no_result);
+	RUN_TEST(test_unhandled_command_is_answered_unknown_command);
+	RUN_TEST(test_a_command_name_over_the_bound_is_answered_unknown_command);
+	RUN_TEST(test_a_command_without_a_handler_is_answered_unknown_command);
+	RUN_TEST(test_a_deferred_command_not_completed_in_time_is_answered_timeout);
+	RUN_TEST(test_a_completion_after_the_deadline_is_ignored);
 	RUN_TEST(test_malformed_command_envelopes_are_rejected);
 	RUN_TEST(test_command_with_an_embedded_nul_is_rejected);
 	RUN_TEST(test_command_echoes_a_long_corr_id_completely);

@@ -313,6 +313,30 @@ def test_nodered_command_window_needs_the_bridge(tmp_path):
     assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == ""
 
 
+def test_nodered_deferred_timeout_is_visible_and_bounded(tmp_path):
+    """The time a deferred command may take is a documented symbol of the bridge."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_DEFERRED_TIMEOUT_MS"]
+    assert is_prompted(symbol), "HQ_NODERED_DEFERRED_TIMEOUT_MS"
+    assert is_documented(symbol), "HQ_NODERED_DEFERRED_TIMEOUT_MS"
+    assert symbol.str_value == "10000"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    assert (low.str_value, high.str_value) == ("100", "600000")
+    assert "HQ_NODERED" in expression_names(condition)
+
+
+def test_nodered_deferred_timeout_needs_the_bridge(tmp_path):
+    """Without the Node-RED bridge there is no deferred command to time out."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_NODERED is not set\n")
+    assert tree.syms["HQ_NODERED_DEFERRED_TIMEOUT_MS"].str_value == ""
+
+
 def test_nodered_health_period_is_visible_and_bounded(tmp_path):
     """The health period is a documented, served symbol of the bridge; 0 turns it off."""
 

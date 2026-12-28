@@ -21,7 +21,9 @@
  *                      checked against the `command_payload` envelope, handed
  *                      to the registered handler with its `params` object and
  *                      answered on `.../cmd/<name>/res` with a
- *                      `command_result_payload`,
+ *                      `command_result_payload`; a command nothing handles is
+ *                      answered `unknown_command`, a deferred one that is not
+ *                      completed in time `timeout`,
  *   - deinit        -> `offline` (retained) and the MQTT DISCONNECT,
  *   - status        -> READY once `meta` has been published for the session.
  *
@@ -253,6 +255,16 @@
 #define CONFIG_HQ_NODERED_COMMAND_WINDOW 16
 #endif
 #define NODERED_COMMAND_WINDOW ((size_t)CONFIG_HQ_NODERED_COMMAND_WINDOW)
+
+/**
+ * Time a deferred command has to be completed before the bridge answers it
+ * with `timeout` itself (Kconfig HQ_NODERED_DEFERRED_TIMEOUT_MS).
+ */
+#ifndef CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS
+#define CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS 10000
+#endif
+#define NODERED_DEFERRED_TIMEOUT_MS \
+	((uint32_t)CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS)
 
 /**
  * Bound (without the NUL) of the command_id a record keeps inline. The
@@ -522,16 +534,18 @@ static void set_last_error(int32_t error)
  * publish_command_outcome()). A duplicate delivery is answered from here.
  */
 typedef enum nodered_command_outcome {
-	/** The handler answered UNHANDLED: no result was published. */
-	NODERED_COMMAND_OUTCOME_SILENT = 0,
-	NODERED_COMMAND_OUTCOME_OK,
+	NODERED_COMMAND_OUTCOME_OK = 0,
 	NODERED_COMMAND_OUTCOME_REJECTED,
 	/** The answer of the handler is not a JSON document. */
 	NODERED_COMMAND_OUTCOME_ERROR,
 	/** The command arrived after its `expires_at`. */
 	NODERED_COMMAND_OUTCOME_EXPIRED,
 	/** No memory was available to keep a deferred command context. */
-	NODERED_COMMAND_OUTCOME_NO_RESOURCE
+	NODERED_COMMAND_OUTCOME_NO_RESOURCE,
+	/** No handler is registered for the command, or it did not handle it. */
+	NODERED_COMMAND_OUTCOME_UNKNOWN_COMMAND,
+	/** The deferred command was not completed in time. */
+	NODERED_COMMAND_OUTCOME_TIMEOUT
 } nodered_command_outcome_t;
 
 typedef struct nodered_command_record {
@@ -575,6 +589,10 @@ static void command_window_forget(size_t index)
 /** A command whose handler returned DEFERRED, including its result envelope. */
 typedef struct nodered_pending_command {
 	struct nodered_pending_command *next;
+	/** Value of the `defer_token` the handler was given. */
+	uintptr_t token;
+	/** Uptime at which the command was deferred. */
+	uint32_t deferred_ms;
 	const char *device_id;
 	const char *name;
 	const char *corr_id;
@@ -582,8 +600,18 @@ typedef struct nodered_pending_command {
 	char storage[];
 } nodered_pending_command_t;
 
-/* The pump lock owns this list. A token is the address of its list entry. */
+/* The pump lock owns this list. */
 static nodered_pending_command_t *s_pending_commands;
+
+/**
+ * Token of the last command handed out for deferral. A token is a number that
+ * is never reused, not the address of its entry: the entry of a timed out
+ * command is released, and a late completion must not match the command that
+ * gets the same memory. It outlives the session for the same reason.
+ */
+static uintptr_t s_last_defer_token;
+
+static void expire_pending_commands_locked(void);
 
 static nodered_pending_command_t *pending_command_new(const char *device_id,
 						      const char *name,
@@ -613,6 +641,11 @@ static nodered_pending_command_t *pending_command_new(const char *device_id,
 		return NULL;
 	}
 	pending->next = NULL;
+	if (++s_last_defer_token == 0u) {
+		s_last_defer_token = 1u;
+	}
+	pending->token = s_last_defer_token;
+	pending->deferred_ms = 0u;
 	output = pending->storage;
 	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
 		size_t length = strlen(values[index]) + 1u;
@@ -1719,6 +1752,9 @@ static bool flush_pending_announcements_locked(void)
 		return !has_pending_work();
 	}
 
+	/* The retry of the timeouts on a platform without the retry timer. */
+	expire_pending_commands_locked();
+
 	state_lock();
 	connected = s_integration.connected;
 	meta_pending = s_integration.pending_gateway_meta;
@@ -1840,7 +1876,8 @@ static bool flush_pending_announcements(void)
  * its delete command - after the handle was already destroyed. The timer is
  * therefore periodic and runs for the whole session; a tick with nothing
  * pending costs the pending scan alone, and a disconnected session is left
- * alone (the next connect republishes everything anyway).
+ * alone (the next connect republishes everything anyway), except that the
+ * deferred commands keep timing out.
  */
 static void pending_retry_timer_callback(osal_timer_id_t timer_id)
 {
@@ -1852,6 +1889,7 @@ static void pending_retry_timer_callback(osal_timer_id_t timer_id)
 	 * operation: the timer never reads a child slot beside a removal or an
 	 * API update holding the pump lock. */
 	pump_lock();
+	expire_pending_commands_locked();
 	state_lock();
 	connected = s_integration.initialized && s_integration.connected;
 	state_unlock();
@@ -2514,7 +2552,7 @@ static bool match_command_topic(const char *topic, const char **name)
  * (`hq/v1/<site>/+/cmd/+`) and return the child id and the command name.
  *
  * The wildcard covers every child of the site (and the gateway device id,
- * which the caller ignores because it is not in the child table).
+ * which is not in the child table).
  */
 static bool match_child_command_topic(const char *topic, char *child_id,
 				      size_t child_id_size,
@@ -2850,11 +2888,16 @@ static void outcome_result(nodered_command_outcome_t outcome, bool *ok_out,
 		*code_out = "error";
 		*error_out = "command context unavailable";
 		break;
-	case NODERED_COMMAND_OUTCOME_SILENT:
+	case NODERED_COMMAND_OUTCOME_TIMEOUT:
+		*ok_out = false;
+		*code_out = "timeout";
+		*error_out = "timeout";
+		break;
+	case NODERED_COMMAND_OUTCOME_UNKNOWN_COMMAND:
 	default:
 		*ok_out = false;
-		*code_out = "";
-		*error_out = NULL;
+		*code_out = "unknown_command";
+		*error_out = "unknown command";
 		break;
 	}
 }
@@ -2873,7 +2916,7 @@ static void outcome_result(nodered_command_outcome_t outcome, bool *ok_out,
  * @return The outcome actually published: a handler answer that is not a JSON
  *         document turns an accepted or rejected command into
  *         #NODERED_COMMAND_OUTCOME_ERROR, so the window keeps what was
- *         answered. #NODERED_COMMAND_OUTCOME_SILENT publishes nothing.
+ *         answered.
  */
 static nodered_command_outcome_t
 publish_command_outcome(const char *device_id, const char *name,
@@ -2884,10 +2927,6 @@ publish_command_outcome(const char *device_id, const char *name,
 	bool ok;
 	const char *code;
 	const char *error;
-
-	if (outcome == NODERED_COMMAND_OUTCOME_SILENT) {
-		return outcome;
-	}
 
 	if (outcome_keeps_response(outcome) && response_text != NULL &&
 	    response_text[0] != '\0') {
@@ -2985,6 +3024,42 @@ static void command_window_store(const char *device_id,
 }
 
 /**
+ * Answer every deferred command that was not completed in time with `timeout`
+ * and release it. The answer enters the idempotency window like any result, so
+ * a redelivery does not execute the command again. The caller holds the pump
+ * lock.
+ */
+static void expire_pending_commands_locked(void)
+{
+	nodered_pending_command_t **link = &s_pending_commands;
+	uint32_t now_ms;
+
+	if (s_pending_commands == NULL) {
+		return;
+	}
+	now_ms = uptime_ms();
+	while (*link != NULL) {
+		nodered_pending_command_t *pending = *link;
+
+		if ((uint32_t)(now_ms - pending->deferred_ms) <
+		    NODERED_DEFERRED_TIMEOUT_MS) {
+			link = &pending->next;
+			continue;
+		}
+		*link = pending->next;
+		osal_log_warning("[nodered] command %s not completed in time",
+				 pending->command_id);
+		(void)publish_command_outcome(pending->device_id, pending->name,
+					      pending->corr_id,
+					      NODERED_COMMAND_OUTCOME_TIMEOUT,
+					      NULL);
+		command_window_store(pending->device_id, pending->command_id,
+				     NODERED_COMMAND_OUTCOME_TIMEOUT, NULL);
+		free(pending);
+	}
+}
+
+/**
  * Is the command of @p expires_at past its expiry?
  *
  * Before the first controller heartbeat the device has no wall clock, so the
@@ -3032,13 +3107,13 @@ static void handle_command_message(const char *device_id, const char *name,
 	char *params_printed = NULL;
 	size_t name_length;
 
+	/* A name longer than a handler can be given is an unknown command: it
+	 * is answered below, after the envelope that carries its corr_id. */
 	name_length = strlen(name);
-	if (name_length == 0u ||
-	    name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN) {
-		osal_log_warning("[nodered] command name rejected (len=%u)",
-				 (unsigned)name_length);
+	if (name_length == 0u) {
 		return;
 	}
+	expire_pending_commands_locked();
 
 	s_command_corr_id[0] = '\0';
 	/* See the heartbeat callback: an embedded NUL would make the JSON parser
@@ -3128,8 +3203,13 @@ static void handle_command_message(const char *device_id, const char *name,
 		params_json = params_printed;
 	}
 
-	if (child_owner ? s_integration.child_handler == NULL :
-			  s_integration.command_handler == NULL) {
+	if (name_length > HQ_INTEGRATION_COMMAND_NAME_MAX_LEN ||
+	    (child_owner ? s_integration.child_handler == NULL :
+			   s_integration.command_handler == NULL)) {
+		outcome = publish_command_outcome(
+			device_id, name, s_command_corr_id,
+			NODERED_COMMAND_OUTCOME_UNKNOWN_COMMAND, NULL);
+		command_window_store(device_id, command_id, outcome, NULL);
 		cJSON_free(params_printed);
 		cJSON_Delete(root);
 		return;
@@ -3141,7 +3221,8 @@ static void handle_command_message(const char *device_id, const char *name,
 	command.name = name;
 	command.payload_json = params_json;
 	command.request_id = 0;
-	command.defer_token = pending;
+	command.defer_token =
+		pending != NULL ? (void *)pending->token : NULL;
 	memset(response, 0, sizeof(response));
 
 	state_lock();
@@ -3158,12 +3239,13 @@ static void handle_command_message(const char *device_id, const char *name,
 	}
 
 	if (result == HQ_INTEGRATION_COMMAND_DEFERRED && pending != NULL) {
+		pending->deferred_ms = uptime_ms();
 		pending->next = s_pending_commands;
 		s_pending_commands = pending;
 	} else {
 		outcome = result == HQ_INTEGRATION_COMMAND_DEFERRED ?
 				  NODERED_COMMAND_OUTCOME_NO_RESOURCE :
-				  NODERED_COMMAND_OUTCOME_SILENT;
+				  NODERED_COMMAND_OUTCOME_UNKNOWN_COMMAND;
 		if (result == HQ_INTEGRATION_COMMAND_ACCEPTED ||
 		    result == HQ_INTEGRATION_COMMAND_REJECTED) {
 			outcome = result == HQ_INTEGRATION_COMMAND_ACCEPTED ?
@@ -3214,6 +3296,14 @@ static void nodered_integration_on_child_message(const char *topic,
 	pump_lock();
 	child = find_child(child_id);
 	if (child == NULL) {
+		/* The wildcard also carries the commands of the gateway. Without
+		 * a subscription of its own nothing else answers them. */
+		if (strcmp(child_id, s_integration.integration_id) == 0 &&
+		    !s_integration.command_subscribed) {
+			handle_command_message(s_integration.integration_id,
+					       name, false, message,
+					       message_len);
+		}
 		pump_unlock();
 		return;
 	}
@@ -3906,8 +3996,10 @@ hq_integration_result_t hq_integration_publish_deferred_result(
 		pump_unlock();
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
+	/* A completion that comes too late finds its command answered. */
+	expire_pending_commands_locked();
 	pending = s_pending_commands;
-	while (pending != NULL && pending != defer_token) {
+	while (pending != NULL && pending->token != (uintptr_t)defer_token) {
 		previous = pending;
 		pending = pending->next;
 	}
