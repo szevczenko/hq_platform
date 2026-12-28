@@ -777,7 +777,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L domain` passes, tools gate passes.
 
-## [ ] TASK-685 — Output block: fail-safe with a running pulse, reset
+## [x] TASK-685 — Output block: fail-safe with a running pulse, reset
 
 Requirements:
 - `src/domain/hq_entity_blocks/hq_entity_blocks.c`: on fail-safe with `failsafe: hold` while a pulse runs, the pulse is cancelled and the output returns to its state before the pulse (it does not stay energised); `on`/`off` as today,
