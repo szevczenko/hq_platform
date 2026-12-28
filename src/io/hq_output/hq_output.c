@@ -125,6 +125,10 @@ hal_status_t hq_output_pulse(hq_output_t *out, uint32_t ms, uint32_t now_ms)
 		return status;
 	}
 
+	/* A retriggered pulse keeps the state from before the first one. */
+	if (!out->pulse_active) {
+		out->on_before_pulse = out->on;
+	}
 	out->on = true;
 	out->pulse_active = true;
 	out->pulse_started_ms = now_ms;

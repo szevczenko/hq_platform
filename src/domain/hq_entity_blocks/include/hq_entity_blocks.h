@@ -39,7 +39,9 @@ hq_entity_status_t hq_block_input_attach(hq_entity_t *dev,
  * Attach an output to an output entity.  The current invert parameter and
  * output state are applied immediately.  The block handles set and pulse,
  * follows invert changes, and applies failsafe when the entity runtime enters
- * its fail-safe state.
+ * its fail-safe state.  Fail-safe cancels a running pulse; with failsafe "hold"
+ * the output returns to its state from before the pulse.  The reset command
+ * cancels a pulse and turns the output logically off.
  */
 hq_entity_status_t hq_block_output_attach(hq_entity_t *dev,
 					  const char *entity_id,

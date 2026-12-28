@@ -109,7 +109,7 @@ find_handler_slot(hq_entity_t *dev, const hq_entity_desc_t *entity)
 
 		if (slot->entity == entity &&
 		    (slot->fn != NULL || slot->on_param_changed != NULL ||
-		     slot->on_failsafe != NULL)) {
+		     slot->on_failsafe != NULL || slot->on_reset != NULL)) {
 			return slot;
 		}
 	}
@@ -129,7 +129,8 @@ static bool handler_slot_available(hq_entity_t *dev,
 	       (slot->on_param_changed == NULL ||
 		slot->on_param_changed_user == attachment) &&
 	       (slot->on_failsafe == NULL ||
-		slot->on_failsafe_user == attachment);
+		slot->on_failsafe_user == attachment) &&
+	       (slot->on_reset == NULL || slot->on_reset_user == attachment);
 }
 
 static const hq_entity_value_t *find_value(const hq_entity_value_t *values,
@@ -388,9 +389,23 @@ static void output_failsafe(hq_entity_t *dev, const hq_entity_desc_t *entity,
 		return;
 	}
 	output = attachment->io.output;
+	/* A running pulse is not a state to hold: it would stay energised. */
 	on = mode == HQ_BLOCK_FAILSAFE_ON ||
-	     (mode == HQ_BLOCK_FAILSAFE_HOLD && output->on);
+	     (mode == HQ_BLOCK_FAILSAFE_HOLD &&
+	      (output->pulse_active ? output->on_before_pulse : output->on));
 	(void)output_set(attachment, on, output->level);
+}
+
+static void output_reset(hq_entity_t *dev, const hq_entity_desc_t *entity,
+			 void *user)
+{
+	hq_block_attachment_t *attachment = user;
+
+	if (attachment == NULL || attachment->kind != HQ_BLOCK_OUTPUT ||
+	    attachment->dev != dev || attachment->entity != entity) {
+		return;
+	}
+	(void)output_set(attachment, false, attachment->io.output->level);
 }
 
 static hq_entity_status_t
@@ -526,6 +541,10 @@ hq_entity_status_t hq_block_output_attach(hq_entity_t *dev,
 					       attachment);
 	}
 	if (status == HQ_ENTITY_OK) {
+		status = hq_entity_on_reset(dev, entity_id, output_reset,
+					    attachment);
+	}
+	if (status == HQ_ENTITY_OK) {
 		status = output_apply_invert(attachment);
 	}
 	if (status == HQ_ENTITY_OK) {
@@ -535,6 +554,7 @@ hq_entity_status_t hq_block_output_attach(hq_entity_t *dev,
 		status = output_sync_state(attachment);
 	}
 	if (status != HQ_ENTITY_OK) {
+		(void)hq_entity_on_reset(dev, entity_id, NULL, NULL);
 		(void)hq_entity_on_failsafe(dev, entity_id, NULL, NULL);
 		(void)hq_entity_on_param_changed(dev, entity_id, NULL, NULL);
 		(void)hq_entity_register_handler(dev, entity_id, NULL, NULL);
@@ -605,7 +625,9 @@ static bool attachment_is_current(const hq_block_attachment_t *attachment)
 		       slot->on_param_changed == output_param_changed &&
 		       slot->on_param_changed_user == attachment &&
 		       slot->on_failsafe == output_failsafe &&
-		       slot->on_failsafe_user == attachment;
+		       slot->on_failsafe_user == attachment &&
+		       slot->on_reset == output_reset &&
+		       slot->on_reset_user == attachment;
 	}
 	if (attachment->kind == HQ_BLOCK_RFID) {
 		return slot->fn == rfid_command && slot->user == attachment;

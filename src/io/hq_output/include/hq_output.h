@@ -31,6 +31,8 @@ typedef struct hq_output {
 	bool on;
 	uint32_t level;
 	bool pulse_active;
+	/* Logical state before the running pulse; valid while pulse_active. */
+	bool on_before_pulse;
 	uint32_t pulse_started_ms;
 	uint32_t pulse_duration_ms;
 } hq_output_t;
