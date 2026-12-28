@@ -968,7 +968,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-700 — Gateway ends the game when the controller is lost, by default
+## [x] TASK-700 — Gateway ends the game when the controller is lost, by default
 
 Decision R8. Both escape-room gateway builds default to `gm_timeout_ms = 0`, so
 losing Node-RED never reaches the CAN nodes' fail-safe (owner decision in §5.4).
