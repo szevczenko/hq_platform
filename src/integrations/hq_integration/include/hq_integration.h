@@ -557,6 +557,10 @@ typedef struct hq_integration_child {
 	/** The gateway cannot decode this child's product; meta carries
 	 *  `"unsupported": true` and entities is empty. */
 	bool unsupported;
+	/** The gateway knows this child's product but not its contract
+	 *  revision: meta carries `"revision_mismatch": true` beside the entities
+	 *  of the gateway's contract; no state or events follow. */
+	bool revision_mismatch;
 } hq_integration_child_t;
 
 /**

@@ -444,6 +444,7 @@ def _render_device(
     row = [
         "\t{",
         f"\t\t.product_code = 0x{mapping.product_code:08X}u,",
+        f"\t\t.revision = 0x{mapping.revision_number:08X}u,",
         f"\t\t.device_type = {_c_string(device.id)},",
         f"\t\t.meta_entities_json = {_c_string(cheader.meta_entities_json(device))},",
         f"\t\t.tpdos = {tpdo_pointer},",

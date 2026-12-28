@@ -96,6 +96,7 @@ hq_integration_result_t hq_integration_add_child(const hq_integration_child_t *c
 	}
 	slot->entity_count = child->entity_count;
 	slot->unsupported = child->unsupported;
+	slot->revision_mismatch = child->revision_mismatch;
 	slot->used = true;
 	hq_integration_stub.child_count++;
 	return HQ_INTEGRATION_OK;

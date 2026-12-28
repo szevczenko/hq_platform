@@ -931,6 +931,12 @@ er_gateway_on_child_command(const char *device_id,
 		free(payload);
 		return HQ_INTEGRATION_COMMAND_UNHANDLED;
 	}
+	if (node->child_revision_mismatch) {
+		unlock_commands(gw);
+		free(payload);
+		return immediate_result(response_json, response_size,
+					"revision_mismatch");
+	}
 	device = node_device(node);
 	if (device == NULL) {
 		unlock_commands(gw);

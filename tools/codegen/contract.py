@@ -744,13 +744,13 @@ def _build_light(raw: Mapping[str, Any] | None) -> LightMapping | None:
 
 
 def _build_canopen(
-    raw: Mapping[str, Any] | None, revision: str
+    raw: Mapping[str, Any] | None,
 ) -> CanopenConfig | None:
     if raw is None:
         return None
     return CanopenConfig(
         vendor_id=raw.get("vendor_id", 0),
-        product_code=raw.get("product_code", int(revision, 16)),
+        product_code=raw.get("product_code"),
         extra_tpdo_cob_ids=tuple(raw.get("extra_tpdo_cob_ids", ())),
         tpdo_event_timer_ms=int(
             raw.get("tpdo_event_timer_ms", DEFAULT_TPDO_EVENT_TIMER_MS)
@@ -879,5 +879,5 @@ def _build_device(
         parameters=tuple(_build_field(item) for item in document["parameters"]),
         contract_rev=revision,
         source=source,
-        canopen=_build_canopen(document.get("canopen"), revision),
+        canopen=_build_canopen(document.get("canopen")),
     )

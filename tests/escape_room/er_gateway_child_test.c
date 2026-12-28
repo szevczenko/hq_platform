@@ -110,6 +110,7 @@ static const hq_can_gateway_parameter_t s_parameters[] = {
 static const hq_can_gateway_device_t s_devices[] = {
 	{
 		.product_code = PRODUCT_CODE,
+		.revision = REVISION,
 		.device_type = "er_test_node",
 		.meta_entities_json = "[{\"id\":\"out1\",\"type\":\"output\"},"
 				      "{\"id\":\"reader\",\"type\":\"rfid_reader\"}]",
@@ -713,6 +714,7 @@ static void test_identification_discovery_heartbeat_state_and_timeout(void)
 	TEST_ASSERT_EQUAL_STRING(s_devices[0].meta_entities_json,
 				 child->meta_entities_json);
 	TEST_ASSERT_FALSE(child->unsupported);
+	TEST_ASSERT_FALSE(child->revision_mismatch);
 	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_nmt_starts));
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":false,\"level\":0}}",
@@ -749,6 +751,7 @@ static void test_unknown_product_is_an_unsupported_empty_child(void)
 	identify_node();
 	child = integration_stub_find_child(CHILD_ID);
 	TEST_ASSERT_TRUE(child->unsupported);
+	TEST_ASSERT_FALSE(child->revision_mismatch);
 	TEST_ASSERT_EQUAL_UINT(0u, child->entity_count);
 	TEST_ASSERT_EQUAL_STRING("[]", child->meta_entities_json);
 	TEST_ASSERT_EQUAL_STRING("", child->device_type);
@@ -759,6 +762,58 @@ static void test_unknown_product_is_an_unsupported_empty_child(void)
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
 	send_heartbeat(ER_NMT_OPERATIONAL);
 	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+}
+
+static void test_other_revision_is_a_child_that_is_not_decoded(void)
+{
+	static const char *const commands[][2] = {
+		{ "out1.set", "{\"on\":true}" },
+		{ "configure",
+		  "{\"entity\":\"out1\",\"id\":\"invert\",\"value\":\"true\"}" },
+		{ "reset", "{}" },
+	};
+	hq_integration_stub_child_t *child;
+	size_t index;
+
+	s_identity[3] = REVISION + 1u;
+	identify_node();
+	child = integration_stub_find_child(CHILD_ID);
+	TEST_ASSERT_TRUE(child->revision_mismatch);
+	TEST_ASSERT_FALSE(child->unsupported);
+	TEST_ASSERT_EQUAL_STRING("er_test_node", child->device_type);
+	TEST_ASSERT_EQUAL_STRING("00000103", child->contract_rev);
+	TEST_ASSERT_EQUAL_STRING(s_devices[0].meta_entities_json,
+				 child->meta_entities_json);
+
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
+	send_state();
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+	TEST_ASSERT_EQUAL_UINT(0u, atomic_load(&s_state_sdo_reads[1]));
+
+	for (index = 0u; index < ARRAY_SIZE(commands); index++) {
+		TEST_ASSERT_EQUAL_INT(
+			HQ_INTEGRATION_COMMAND_REJECTED,
+			integration_stub_deliver_child_command(
+				CHILD_ID, commands[index][0], commands[index][1]));
+		TEST_ASSERT_EQUAL_STRING("{\"code\":\"revision_mismatch\"}",
+					 hq_integration_stub.callback_response);
+	}
+	pump(30u);
+	TEST_ASSERT_EQUAL_UINT(0u, atomic_load(&s_command_write_count));
+	TEST_ASSERT_NOT_NULL(er_gateway_find_node(&s_gateway, NODE_ID));
+
+	/* New firmware with the expected revision is decoded again. */
+	s_identity[3] = REVISION;
+	send_heartbeat(ER_NMT_BOOTUP);
+	pump(10u);
+	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(child_ready, 1000u));
+	TEST_ASSERT_FALSE(integration_stub_find_child(CHILD_ID)->revision_mismatch);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 }
 
 static void test_truncated_state_frame_is_ignored(void)
@@ -875,6 +930,7 @@ static void test_generated_empty_uid_accepts_short_sdo_read(void)
 	s_gateway.config.devices = hq_can_gateway_table;
 	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
 	s_identity[2] = device->product_code;
+	s_identity[3] = device->revision;
 	atomic_store(&s_initial_uid_empty, true);
 	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
@@ -899,6 +955,7 @@ static void test_generated_state_entity_reads_event_record_over_sdo(void)
 	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
 	s_gateway.config.node_timeout_ms = 1000u;
 	s_identity[2] = device->product_code;
+	s_identity[3] = device->revision;
 	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
@@ -1550,7 +1607,8 @@ static void test_oversize_child_state_is_counted_once_per_node(void)
 	};
 	static const hq_can_gateway_tpdo_t *const tpdos[] = { &tpdo };
 	static const hq_can_gateway_device_t device = {
-		.product_code = PRODUCT_CODE, .device_type = "er_wide_node",
+		.product_code = PRODUCT_CODE, .revision = REVISION,
+		.device_type = "er_wide_node",
 		.meta_entities_json = "[]", .tpdos = tpdos, .tpdo_count = 1u,
 	};
 	static const uint8_t on[] = { 1u };
@@ -1815,6 +1873,7 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_identification_discovery_heartbeat_state_and_timeout);
 	RUN_TEST(test_unknown_product_is_an_unsupported_empty_child);
+	RUN_TEST(test_other_revision_is_a_child_that_is_not_decoded);
 	RUN_TEST(test_truncated_state_frame_is_ignored);
 	RUN_TEST(test_sdo_response_frame_is_not_decoded_as_state);
 	RUN_TEST(test_event_record_seq_change_publishes_child_events);

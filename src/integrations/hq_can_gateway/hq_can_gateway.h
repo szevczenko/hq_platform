@@ -78,6 +78,8 @@ typedef struct hq_can_gateway_parameter {
 
 typedef struct hq_can_gateway_device {
 	uint32_t product_code;
+	/** Contract revision the tables were generated from (0x1018:3). */
+	uint32_t revision;
 	const char *device_type;
 	const char *meta_entities_json;
 	const hq_can_gateway_tpdo_t *const *tpdos;

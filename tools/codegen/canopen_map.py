@@ -8,6 +8,7 @@ object dictionary indices are needed.  The rules are documented in
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -367,6 +368,16 @@ def _fixed_object(
     )
 
 
+def default_product_code(device_id: str) -> int:
+    """Product code of a contract without an override: a hash of its identifier.
+
+    It names the product, so it stays the same when the contract is edited; the
+    revision number tells the versions of one product apart.
+    """
+
+    return int(hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:8], 16)
+
+
 def map_device(device: DeviceContract) -> CanopenMapping:
     """Map ``device`` or raise :class:`ContractError` with every fitting violation.
 
@@ -378,13 +389,12 @@ def map_device(device: DeviceContract) -> CanopenMapping:
     if errors:
         raise ContractError("\n".join(errors))
 
-    revision_number = int(device.contract_rev, 16)
     config = device.canopen
     vendor_id = config.vendor_id if config is not None else 0
     product_code = (
         config.product_code
         if config is not None and config.product_code is not None
-        else revision_number
+        else default_product_code(device.id)
     )
     objects: list[ObjectEntry] = [
         _fixed_object(IDENTITY_INDEX, "vendor_id", "uint32", 4, "ro", "identity"),
