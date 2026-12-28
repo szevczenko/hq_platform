@@ -101,10 +101,13 @@ static bool find_entity_index(const hq_entity_t *dev, const char *id,
 	return false;
 }
 
-static bool is_configure_command(const hq_entity_command_desc_t *command)
+/* Implicit device commands have no command record in the dictionary. */
+static bool is_implicit_command(const hq_entity_command_desc_t *command)
 {
 	return command->wire_name != NULL &&
-	       strcmp(command->wire_name, "configure") == 0;
+	       (strcmp(command->wire_name, "configure") == 0 ||
+		strcmp(command->wire_name, "game") == 0 ||
+		strcmp(command->wire_name, "reset") == 0);
 }
 
 static size_t count_commands(const hq_entity_device_desc_t *desc)
@@ -113,7 +116,7 @@ static size_t count_commands(const hq_entity_device_desc_t *desc)
 	size_t index;
 
 	for (index = 0; index < desc->command_count; index++) {
-		if (!is_configure_command(&desc->commands[index])) {
+		if (!is_implicit_command(&desc->commands[index])) {
 			count++;
 		}
 	}
@@ -1048,7 +1051,7 @@ static hq_entity_canopen_result_t initialize_bindings(
 	for (index = 0; index < desc->command_count; index++) {
 		const hq_entity_command_desc_t *command = &desc->commands[index];
 
-		if (is_configure_command(command)) {
+		if (is_implicit_command(command)) {
 			continue;
 		}
 		result = bind_command(adapter, &adapter->commands[command_index],

@@ -134,8 +134,11 @@ channels:
       Command addressed to one command of the device contract. `name` is the
       wire name of the command: `<entity>.<command>` for a command of an entity
       instance (`out1.set`, `reader.start`), the plain identifier for a
-      device-level command (`configure`, `reboot`, `identify`). Commands are
-      idempotent and carry `command_id`, `corr_id` and `expires_at`.
+      device-level command. Every device has the implicit device-level commands
+      `configure` (`entity`, `id`, `value`), `game` (`active`: bool, required)
+      and `reset` (no params). Commands are idempotent and carry `command_id`,
+      `corr_id` and `expires_at`.
+    x-hq-implicit-commands: [configure, game, reset]
     parameters:
       site_id:
         $ref: '#/components/parameters/site_id'

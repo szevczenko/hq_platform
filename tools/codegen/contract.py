@@ -43,8 +43,11 @@ DEVICE_SCHEMA_VERSION = 2
 
 #: Maximum length of a command wire name (HQ_INTEGRATION_COMMAND_NAME_MAX_LEN).
 COMMAND_NAME_MAX_LEN = 48
-#: Device-level command every device has; a contract may not declare it.
+#: Device-level commands every device has; a contract may not declare them.
 CONFIGURE_COMMAND_ID = "configure"
+GAME_COMMAND_ID = "game"
+RESET_COMMAND_ID = "reset"
+IMPLICIT_COMMAND_IDS = (CONFIGURE_COMMAND_ID, GAME_COMMAND_ID, RESET_COMMAND_ID)
 
 #: Default of ``canopen.tpdo_event_timer_ms``: the period after which a TPDO is
 #: repeated without a change.
@@ -449,7 +452,7 @@ def _scope_errors(
     source: Path,
     entity_types: Mapping[str, Any],
 ) -> list[str]:
-    """Check command wire names, the implicit configure command and duplicates."""
+    """Check command wire names, the implicit device commands and duplicates."""
 
     errors: list[str] = []
     commands: list[tuple[str, str, str]] = []
@@ -458,18 +461,18 @@ def _scope_errors(
     for command in document["commands"]:
         command_id = command["id"]
         where = f"{source}: command '{command_id}'"
-        if command_id == CONFIGURE_COMMAND_ID:
+        if command_id in IMPLICIT_COMMAND_IDS:
             errors.append(
-                f"{where}: duplicate command identifier '{CONFIGURE_COMMAND_ID}': "
+                f"{where}: duplicate command identifier '{command_id}': "
                 f"every device has an implicit device-level "
-                f"'{CONFIGURE_COMMAND_ID}' command"
+                f"'{command_id}' command"
             )
         commands.append((command_id, f"CMD_{_c_ident(command_id)}", where))
 
-    configure = configure_command()
-    commands.append(
-        (configure.id, f"CMD_{_c_ident(configure.id)}", f"{source}: command '{configure.id}'")
-    )
+    for implicit in implicit_commands():
+        commands.append(
+            (implicit.id, f"CMD_{_c_ident(implicit.id)}", f"{source}: command '{implicit.id}'")
+        )
 
     for param in document["parameters"]:
         param_id = param["id"]
@@ -746,6 +749,28 @@ def configure_command() -> Command:
     )
 
 
+def game_command() -> Command:
+    """Device-level command every device has: set whether the game is active."""
+
+    return Command(
+        id=GAME_COMMAND_ID,
+        description="Set whether the game is active.",
+        params=(ValueField(id="active", type="bool", required=True),),
+    )
+
+
+def reset_command() -> Command:
+    """Device-level command every device has: clear the fail-safe state."""
+
+    return Command(id=RESET_COMMAND_ID, description="Clear the fail-safe state.")
+
+
+def implicit_commands() -> tuple[Command, ...]:
+    """The device-level commands of every device, in generated order."""
+
+    return (configure_command(), game_command(), reset_command())
+
+
 def contract_rev(
     device_document: Mapping[str, Any],
     entity_type_documents: Mapping[str, Mapping[str, Any]],
@@ -827,7 +852,7 @@ def _build_device(
             )
             for command in document["commands"]
         )
-        + (configure_command(),),
+        + implicit_commands(),
         parameters=tuple(_build_field(item) for item in document["parameters"]),
         contract_rev=revision,
         source=source,

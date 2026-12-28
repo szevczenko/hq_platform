@@ -13,8 +13,8 @@ from typing import Mapping, Sequence
 
 import canopen_map
 from contract import (
-    CONFIGURE_COMMAND_ID,
     ContractError,
+    IMPLICIT_COMMAND_IDS,
     DeviceContract,
     ValueField,
 )
@@ -356,7 +356,7 @@ def _contract_fields(device: DeviceContract) -> dict[tuple[str, str, str], Value
     commands = [
         command
         for command in device.commands
-        if command.entity or command.id != CONFIGURE_COMMAND_ID
+        if command.entity or command.id not in IMPLICIT_COMMAND_IDS
     ] + [command for entity in device.entities for command in entity.commands]
     for command in commands:
         for parameter in command.params:

@@ -231,10 +231,18 @@ its wire name is `<entity>.<command>` (`out1.set`, `out1.pulse`). A command
 declared by the device keeps the plain identifier. No wire name may be longer
 than 48 characters (`HQ_INTEGRATION_COMMAND_NAME_MAX_LEN`).
 
-Every device implicitly has the device-level command `configure` with the
-parameters `entity` (string, optional), `id` (string, required) and `value`
-(string, required); the application uses it to write a configuration parameter.
-A contract that declares its own `configure` is rejected.
+Every device implicitly has three device-level commands:
+
+| Command | Parameters | Meaning |
+| --- | --- | --- |
+| `configure` | `entity` (string, optional), `id` (string, required), `value` (string, required) | write a configuration parameter |
+| `game` | `active` (bool, required) | set whether the game is active |
+| `reset` | none | clear the fail-safe state |
+
+A contract that declares its own `configure`, `game` or `reset` at device level
+is rejected. An entity type may declare `reset` or `game`: its wire name is
+`<entity>.<command>`. The commands are part of every generated header and are
+listed under `device_commands` of the catalogue.
 
 ```yaml
 commands:
@@ -366,7 +374,8 @@ loading and hot reload are planned separately (TASK-653).
    * `device.id` equals the file name;
    * entity, command and parameter identifiers are unique in their scope, the
      scoped command wire name is at most 48 characters and neither the device
-     nor an entity type declares its own `configure`;
+     nor an entity type declares its own `configure`; the device does not
+     declare `game` or `reset`;
    * the `integration` block of a referenced type fits the state fields of
      that type and the commands of the device;
    * a `default` matches the declared type and lies inside `min`/`max`;
@@ -521,7 +530,7 @@ message:
 
 A command of an entity instance is addressed as `<entity>.<command>` on
 `hq/v1/<site_id>/<device_id>/cmd/<name>` (`out1.set`, `out1.pulse`); a
-device-level command (`configure`, `reboot`, `identify`) keeps the plain
+device-level command (`configure`, `game`, `reset`) keeps the plain
 identifier. The result topic carries the same `<name>`.
 
 #### 4.3.4 Availability: birth message and broker last will

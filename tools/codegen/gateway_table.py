@@ -264,8 +264,21 @@ def _render_device(
         for obj in mapping.objects
         if obj.kind == "command" and obj.member == "trigger"
     ]
+    # The implicit commands with a device object come after the command
+    # records; their parameter, if any, is the object itself.
+    implicit: list[tuple[contract.Command, canopen_map.ObjectEntry]] = []
+    for command in device.commands:
+        index = canopen_map.IMPLICIT_COMMAND_INDICES.get(command.id)
+        if command.entity or index is None:
+            continue
+        implicit.extend(
+            (command, obj)
+            for obj in mapping.objects
+            if obj.kind == "device" and obj.index == index
+        )
+    command_count = len(commands) + len(implicit)
     command_array = f"hq_can_gateway_d{device_index}_commands"
-    if commands:
+    if command_count:
         command_rows: list[str] = []
         for command_index, obj in enumerate(commands):
             prefix = f"hq_can_gateway_d{device_index}_c{command_index}"
@@ -338,6 +351,39 @@ def _render_device(
                     "\t},",
                 ]
             )
+        for position, (command, obj) in enumerate(implicit, start=len(commands)):
+            field_name = f"hq_can_gateway_d{device_index}_c{position}_params"
+            param_pointer = "NULL"
+            if command.params:
+                definitions.append(
+                    f"static const hq_can_gateway_field_t {field_name}[] = {{"
+                )
+                for field in command.params:
+                    definitions.extend(
+                        [
+                            "\t{",
+                            f"\t\t.name = {_c_string(field.id)},",
+                            f"\t\t.type = {_type_name(field)},",
+                            f"\t\t.size = {_sdo_size(obj)}u,",
+                            f"\t\t.subindex = {obj.subindex}u,",
+                            f"\t\t.required = {'true' if field.required else 'false'},",
+                            "\t\t.enum_values = NULL,",
+                            "\t\t.enum_value_count = 0u,",
+                            "\t},",
+                        ]
+                    )
+                definitions.extend(["};", ""])
+                param_pointer = field_name
+            command_rows.extend(
+                [
+                    "\t{",
+                    f"\t\t.wire_name = {_c_string(command.wire_name)},",
+                    f"\t\t.index = 0x{obj.index:X}u,",
+                    f"\t\t.params = {param_pointer},",
+                    f"\t\t.param_count = {len(command.params)}u,",
+                    "\t},",
+                ]
+            )
         definitions.append(
             f"static const hq_can_gateway_command_t {command_array}[] = {{"
         )
@@ -403,7 +449,7 @@ def _render_device(
         f"\t\t.tpdos = {tpdo_pointer},",
         f"\t\t.tpdo_count = {len(mapping.tpdos)}u,",
         f"\t\t.commands = {command_pointer},",
-        f"\t\t.command_count = {len(commands)}u,",
+        f"\t\t.command_count = {command_count}u,",
         f"\t\t.parameters = {parameter_pointer},",
         f"\t\t.parameter_count = {len(parameters)}u,",
         f"\t\t.events = {event_pointer},",

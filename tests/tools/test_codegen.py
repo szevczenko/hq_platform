@@ -708,7 +708,7 @@ def test_generated_header_compiles_in_the_example(tmp_path):
 
 
 def test_generated_header_compiles_with_empty_metadata_tables(tmp_path):
-    """A contract without state, events or parameters still compiles (only configure)."""
+    """A contract without state, events or parameters still compiles (only the implicit commands)."""
 
     bare_type = base_entity_type()
     bare_type["type"]["id"] = "bare_type"
@@ -744,7 +744,7 @@ def test_generated_header_compiles_with_empty_metadata_tables(tmp_path):
         "{\n"
         "\tconst hq_contract_demo_device_meta_t *meta = hq_contract_demo_device_meta();\n"
         "\n"
-        "\treturn (meta->command_count == 1u && meta->state_count == 0u &&\n"
+        "\treturn (meta->command_count == 3u && meta->state_count == 0u &&\n"
         "\t\tmeta->state == NULL) ? 0 : 1;\n"
         "}\n",
         encoding="utf-8",
@@ -1197,7 +1197,7 @@ def test_entity_commands_and_parameters_are_scoped_to_the_instance(tmp_path):
     )
 
     text = (out_dir / "hq_contract_demo_device.h").read_text(encoding="utf-8")
-    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER = 2" in text
+    assert "HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER = 4" in text
     assert '#define HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER_ID "light.set_power"' in text
     assert '#define HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER_PARAM_POWER_ID "power"' in text
     assert "HQ_CONTRACT_DEMO_DEVICE_CMD_LIGHT_SET_POWER_PARAM_POWER_REQUIRED true" in text
@@ -1263,6 +1263,56 @@ def test_contract_declaring_configure_is_rejected(tmp_path):
     assert "duplicate command identifier 'configure'" in invalid_entity_type(
         entity_document, tmp_path
     )
+
+
+@pytest.mark.parametrize("command_id", ["game", "reset"])
+def test_contract_declaring_an_implicit_command_is_rejected(tmp_path, command_id):
+    document = base_device()
+    document["commands"].append(
+        {"id": command_id, "description": "Conflict with the implicit command."}
+    )
+
+    message = invalid(document, tmp_path)
+
+    assert f"duplicate command identifier '{command_id}'" in message
+
+
+def test_implicit_commands_are_in_every_header_and_in_the_catalogue(tmp_path):
+    paths = sorted(DEVICES_DIR.glob("*.yaml"))
+    catalog_path = tmp_path / "catalog.json"
+    out_dir = tmp_path / "gen"
+    assert generate.main([*map(str, paths), "--out", str(out_dir)]) == 0
+    assert generate.main(["--catalog", str(catalog_path)]) == 0
+
+    assert paths
+    for path in paths:
+        text = (out_dir / f"hq_contract_{path.stem}.h").read_text(encoding="utf-8")
+        prefix = f"HQ_CONTRACT_{path.stem.upper()}_CMD"
+        for name in ("configure", "game", "reset"):
+            assert f'#define {prefix}_{name.upper()}_ID "{name}"' in text
+        assert f"{prefix}_GAME_PARAM_ACTIVE_REQUIRED true" in text
+        assert f"{prefix}_RESET_PARAM_COUNT 0u" in text
+
+    commands = json.loads(catalog_path.read_text(encoding="utf-8"))["device_commands"]
+    assert [command["id"] for command in commands] == ["configure", "game", "reset"]
+    assert commands[1]["params"] == [{"id": "active", "type": "bool", "required": True}]
+    assert "params" not in commands[2]
+
+    document = yaml.safe_load(contract.MQTT_CONTRACT_PATH.read_text(encoding="utf-8"))
+    assert document["channels"]["device_command"]["x-hq-implicit-commands"] == [
+        command["id"] for command in commands
+    ]
+
+
+def test_reset_object_is_write_only_in_the_object_dictionary(tmp_path):
+    od_source, index_header, _table = _generate_od_and_table(
+        tmp_path / "out", DEVICES_DIR / "er_multi_io.yaml"
+    )
+
+    assert "HQ_CONTRACT_ER_MULTI_IO_CANOPEN_RESET_INDEX 0x2003u" in index_header
+    block = re.search(r"\.o_2003_reset = \{\n(.*?)\n    \},", od_source, re.DOTALL)
+    assert block is not None
+    assert ".subIndex = 1,\n            .attribute = ODA_SDO_W," in block.group(1)
 
 
 def test_command_wire_name_is_limited_to_48_characters(tmp_path):
@@ -2227,9 +2277,13 @@ def test_entity_table_compiles_and_describes_all_eight_instances(tmp_path):
         "\tif (in->event_count != 2u || strcmp(in->events[0], \"activated\")) return 10;\n"
         "\tif (in->parameters[1].default_value.as.uint_value != 50u ||\n"
         "\t    in->parameters[1].max.as.uint_value != 5000u) return 11;\n"
-        "\tif (device->command_count != 1u ||\n"
+        "\tif (device->command_count != 3u ||\n"
         "\t    strcmp(device->commands[0].wire_name, \"configure\") ||\n"
-        "\t    device->commands[0].param_count != 3u) return 12;\n"
+        "\t    device->commands[0].param_count != 3u ||\n"
+        "\t    strcmp(device->commands[1].wire_name, \"game\") ||\n"
+        "\t    device->commands[1].param_count != 1u ||\n"
+        "\t    strcmp(device->commands[2].wire_name, \"reset\") ||\n"
+        "\t    device->commands[2].param_count != 0u) return 12;\n"
         "\treturn 0;\n"
         "}\n",
         encoding="utf-8",
@@ -2528,6 +2582,8 @@ def test_canopen_mapping_derives_all_indices_from_declaration_order(tmp_path):
     assert _canopen_entry(mapping, 0x2000).name == "liveness_timeout"
     assert _canopen_entry(mapping, 0x2001).name == "game_active"
     assert _canopen_entry(mapping, 0x2002).name == "failsafe"
+    assert _canopen_entry(mapping, 0x2003).name == "reset"
+    assert _canopen_entry(mapping, 0x2003).access == "wo"
     assert _canopen_entry(mapping, 0x2100).wire_name == "light.power"
     assert _canopen_entry(mapping, 0x2100, 2).wire_name == "light.mode"
 
@@ -3276,6 +3332,32 @@ def _unquote(value: str) -> str:
     return json.loads(value)
 
 
+def _implicit_command_errors(od_source, constants, prefix, table, rows) -> list[str]:
+    """``game`` and ``reset`` are device objects with one value at subindex 1."""
+
+    errors: list[str] = []
+    expected = {"game": ("GAME_ACTIVE", 1), "reset": ("RESET", 0)}
+    if set(rows) != set(expected):
+        return [f"implicit commands of the gateway table are {sorted(rows)}"]
+    blocks = _od_blocks(od_source, 0x20)
+    for wire, (position, row) in rows.items():
+        name, param_count = expected[wire]
+        index = _int(row["index"])
+        if constants.get(f"{prefix}_{name}_INDEX") != index:
+            errors.append(f"command {wire}: index header disagrees with the gateway")
+        if blocks.get(index, {}).get(1) != 1:
+            errors.append(f"command {wire}: OD has no one-byte value at subindex 1")
+        if _int(row["param_count"]) != param_count:
+            errors.append(f"command {wire}: {_int(row['param_count'])} gateway parameters")
+        elif param_count:
+            (param,) = _gateway_rows(
+                _gateway_array(table, f"hq_can_gateway_d0_c{position}_params")
+            )
+            if (_int(param["subindex"]), _int(param["size"])) != (1, 1):
+                errors.append(f"command {wire}: parameter disagrees with the OD")
+    return errors
+
+
 def _agreement_errors(od_source: str, index_header: str, table: str) -> list[str]:
     errors: list[str] = []
     constants = {
@@ -3338,10 +3420,17 @@ def _agreement_errors(od_source: str, index_header: str, table: str) -> list[str
 
     od_commands = _od_blocks(od_source, 0x22)
     gateway_commands = {}
+    implicit_commands = {}
     if "hq_can_gateway_d0_commands[]" in table:
         rows = _gateway_rows(_gateway_array(table, "hq_can_gateway_d0_commands"))
         for position, row in enumerate(rows):
-            gateway_commands[_int(row["index"])] = (position, row)
+            if _int(row["index"]) >> 8 == 0x20:
+                implicit_commands[_unquote(row["wire_name"])] = (position, row)
+            else:
+                gateway_commands[_int(row["index"])] = (position, row)
+    errors.extend(
+        _implicit_command_errors(od_source, constants, prefix, table, implicit_commands)
+    )
     if set(od_commands) != set(gateway_commands):
         errors.append("command objects differ between the OD and the gateway")
     for index, (position, row) in sorted(gateway_commands.items()):

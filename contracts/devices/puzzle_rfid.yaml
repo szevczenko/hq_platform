@@ -30,8 +30,6 @@ commands:
     description: Arm the puzzle and accept player input.
   - id: stop
     description: Stop the puzzle; the progress is preserved.
-  - id: reset
-    description: Return the puzzle to its initial state.
   - id: solve
     description: Solve the puzzle on behalf of the game controller.
     params:

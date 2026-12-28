@@ -288,6 +288,18 @@ def collect_profiles(
 # --------------------------------------------------------------------------
 
 
+def _command_document(command: contract.Command) -> dict:
+    """A command in the shape entity type documents declare commands in."""
+
+    document: dict[str, Any] = {"id": command.id, "description": command.description}
+    if command.params:
+        document["params"] = [
+            {"id": param.id, "type": param.type, "required": param.required}
+            for param in command.params
+        ]
+    return document
+
+
 def build_catalog(entities_dirs: Sequence[Path] | Path | None = None) -> dict:
     """Build the catalogue document from every entity directory."""
 
@@ -296,6 +308,9 @@ def build_catalog(entities_dirs: Sequence[Path] | Path | None = None) -> dict:
     profiles = collect_profiles(dirs, types)
     document = {
         "catalog_version": CATALOG_VERSION,
+        "device_commands": [
+            _command_document(command) for command in contract.implicit_commands()
+        ],
         "entity_types": {
             type_id: declared.document for type_id, declared in types.items()
         },

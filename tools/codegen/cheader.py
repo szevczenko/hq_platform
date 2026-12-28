@@ -568,7 +568,7 @@ def _render_state_fields(device: DeviceContract, prefix: str) -> list[str]:
 
 
 def _device_commands(device: DeviceContract) -> list:
-    """Device-level commands (including the implicit configure) and entity commands."""
+    """Device-level commands (including the implicit ones) and entity commands."""
 
     commands = list(device.commands)
     for entity in device.entities:

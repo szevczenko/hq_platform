@@ -131,14 +131,17 @@ vendor ID (subindex 1), product code (2), revision number (3, the numeric
 | `0x2000` | liveness timeout | read/write `uint32`, subindex 1 |
 | `0x2001` | game active | read/write boolean, subindex 1 |
 | `0x2002` | fail-safe flag | read-only boolean, subindex 1 |
+| `0x2003` | reset | write-only `uint8`, subindex 1; any value triggers |
 | `0x2100 + k` | state record of zero-based entity `k` | read-only fields at subindices 1..N |
 | `0x2200 + k` | command `k` | write-only trigger at subindex 1, parameters at 2..N |
 | `0x2300 + k` | parameter `k` | read/write value at subindex 1 |
 | `0x2400 + k` | event record of zero-based entity `k` | `seq` at 1, `code` at 2, 6-byte `data` at 3 |
 
 Commands are numbered in device declaration order followed by each entity's
-commands in entity declaration order. The implicit `configure` command has no
-command object: it writes the selected parameter object directly. Parameters
+commands in entity declaration order. The implicit commands have no command
+record: `configure` writes the selected parameter object directly, `game` writes
+`active` to `0x2001` and `reset` writes `0x2003`. The gateway table lists `game`
+and `reset` as commands of every node. Parameters
 are numbered in the same device-then-entity order. Commands and parameters are
 SDO-only and never appear in a TPDO. A command is invoked by writing its
 parameters and then its trigger.

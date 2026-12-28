@@ -12,13 +12,15 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from contract import (
-    CONFIGURE_COMMAND_ID,
     DEFAULT_TPDO_EVENT_TIMER_MS,
     Command,
     ContractError,
     DeviceContract,
     Entity,
     Event,
+    GAME_COMMAND_ID,
+    IMPLICIT_COMMAND_IDS,
+    RESET_COMMAND_ID,
     ValueField,
 )
 
@@ -30,6 +32,13 @@ IDENTITY_INDEX = 0x1018
 LIVENESS_TIMEOUT_INDEX = 0x2000
 GAME_ACTIVE_INDEX = 0x2001
 FAILSAFE_INDEX = 0x2002
+RESET_INDEX = 0x2003
+#: Implicit device commands that are invoked through a device object instead of
+#: a command record. ``configure`` has neither: it writes a parameter object.
+IMPLICIT_COMMAND_INDICES = {
+    GAME_COMMAND_ID: GAME_ACTIVE_INDEX,
+    RESET_COMMAND_ID: RESET_INDEX,
+}
 
 TPDO_COMMUNICATION_BASE = 0x1800
 TPDO_MAPPING_BASE = 0x1A00
@@ -136,7 +145,7 @@ def _commands(device: DeviceContract) -> tuple[Command, ...]:
     device_commands = tuple(
         command
         for command in device.commands
-        if command.entity or command.id != CONFIGURE_COMMAND_ID
+        if command.entity or command.id not in IMPLICIT_COMMAND_IDS
     )
     return device_commands + tuple(
         command for entity in device.entities for command in entity.commands
@@ -393,6 +402,7 @@ def map_device(device: DeviceContract) -> CanopenMapping:
         ),
         _fixed_object(GAME_ACTIVE_INDEX, "game_active", "boolean", 1, "rw", "device"),
         _fixed_object(FAILSAFE_INDEX, "failsafe", "boolean", 1, "ro", "device"),
+        _fixed_object(RESET_INDEX, "reset", "uint8", 1, "wo", "device"),
     ]
     events: list[EventMapping] = []
     tpdos: list[TPDO] = []
