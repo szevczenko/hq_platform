@@ -866,7 +866,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes in `posix` and `posix_nodered`.
 
-## [ ] TASK-692 — Per-child command subscriptions and SUBACK results
+## [x] TASK-692 — Per-child command subscriptions and SUBACK results
 
 The gateway subscribes to `hq/v1/<site>/+/cmd/+`, which a broker ACL limited to
 the gateway and its children (§5.5) refuses; the refusal is not detected
