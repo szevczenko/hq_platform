@@ -129,8 +129,7 @@ static hq_can_consumer_t s_fake2_consumer;
 static er_gateway_t s_gateway;
 static hq_entity_t s_entity;
 static hq_entity_value_t
-	s_entity_storage[HQ_CONTRACT_ER_GATEWAY_STATE_COUNT +
-			 HQ_CONTRACT_ER_GATEWAY_PARAMETER_COUNT];
+	s_entity_storage[HQ_CONTRACT_ER_GATEWAY_STORAGE_COUNT];
 static uint32_t s_identity[5];
 static uint32_t s_identity2[5];
 static atomic_uint s_now_ms;

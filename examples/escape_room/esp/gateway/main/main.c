@@ -36,8 +36,7 @@ static er_device_t s_device;
 static er_gateway_t s_gateway;
 static char s_device_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 static hq_entity_value_t
-	s_storage[HQ_CONTRACT_ER_GATEWAY_STATE_COUNT +
-		  HQ_CONTRACT_ER_GATEWAY_PARAMETER_COUNT];
+	s_storage[HQ_CONTRACT_ER_GATEWAY_STORAGE_COUNT];
 
 static bool rfid_poll(void *context, uint8_t *uid, size_t *len)
 {

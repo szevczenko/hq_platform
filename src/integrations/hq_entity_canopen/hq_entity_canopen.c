@@ -38,9 +38,9 @@ typedef struct {
 	const hq_entity_field_desc_t *field;
 	OD_entry_t *entry;
 	OD_extension_t extension;
-	char *string_data[2];
+	/* Scratch for one SDO write; the entity runtime keeps its own copy. */
+	char *string_data;
 	size_t string_capacity;
-	unsigned int active_string;
 } hq_entity_canopen_parameter_binding_t;
 
 typedef struct {
@@ -549,9 +549,7 @@ static ODR_t parameter_write(OD_stream_t *stream, const void *buf,
 		return result;
 	}
 	if (binding->field->type == HQ_ENTITY_VALUE_STRING) {
-		unsigned int candidate_index = 1u - binding->active_string;
-
-		candidate = binding->string_data[candidate_index];
+		candidate = binding->string_data;
 		candidate_capacity = binding->string_capacity;
 	}
 	result = load_original(binding->entry, 1u, binding->field, candidate,
@@ -560,15 +558,6 @@ static ODR_t parameter_write(OD_stream_t *stream, const void *buf,
 		status = hq_entity_param_set(binding->adapter->dev, entity_id,
 					     binding->field->id, &value);
 		if (status == HQ_ENTITY_OK) {
-			if (candidate != NULL) {
-				hq_entity_value_t current;
-
-				if (hq_entity_param_get(binding->adapter->dev, entity_id,
-							binding->field->id, &current) == HQ_ENTITY_OK &&
-				    current.as.string == candidate) {
-					binding->active_string = 1u - binding->active_string;
-				}
-			}
 			result = sync_parameter(binding);
 			return result;
 		}
@@ -846,27 +835,14 @@ static ODR_t bind_parameter(hq_entity_canopen_context_t *adapter,
 		return ODR_IDX_NOT_EXIST;
 	}
 	if (field->type == HQ_ENTITY_VALUE_STRING) {
-		hq_entity_value_t current;
-		const char *entity_id = entity != NULL ? entity->id : NULL;
-		size_t length;
-
 		result = OD_getSub(binding->entry, 1u, &io, true);
 		if (result != ODR_OK) {
 			return result;
 		}
 		binding->string_capacity = io.stream.dataLength + 1u;
-		binding->string_data[0] = calloc(binding->string_capacity, 1u);
-		binding->string_data[1] = calloc(binding->string_capacity, 1u);
-		if (binding->string_data[0] == NULL || binding->string_data[1] == NULL) {
+		binding->string_data = calloc(binding->string_capacity, 1u);
+		if (binding->string_data == NULL) {
 			return ODR_OUT_OF_MEM;
-		}
-		if (hq_entity_param_get(adapter->dev, entity_id, field->id, &current) ==
-		    HQ_ENTITY_OK) {
-			length = strlen(current.as.string);
-			if (length >= binding->string_capacity) {
-				return ODR_DATA_LONG;
-			}
-			memcpy(binding->string_data[0], current.as.string, length + 1u);
 		}
 	}
 	binding->extension.object = binding;
@@ -913,55 +889,6 @@ static int allocate_command_queue(hq_entity_canopen_context_t *adapter)
 	return 0;
 }
 
-static bool string_pointer_in_binding(
-	const hq_entity_canopen_parameter_binding_t *binding, const char *value)
-{
-	return value == binding->string_data[0] || value == binding->string_data[1];
-}
-
-static bool detach_string_parameter(hq_entity_canopen_parameter_binding_t *binding)
-{
-	static const char empty[] = "";
-	static const char probe[] = " ";
-	const char *entity_id = binding->entity != NULL ? binding->entity->id : NULL;
-	hq_entity_value_t current;
-	hq_entity_value_t replacement = { .id = binding->field->id,
-					  .type = HQ_ENTITY_VALUE_STRING,
-					  .as.string = empty };
-
-	if (hq_entity_param_get(binding->adapter->dev, entity_id,
-				binding->field->id, &current) != HQ_ENTITY_OK) {
-		return false;
-	}
-	if (!string_pointer_in_binding(binding, current.as.string)) {
-		return true;
-	}
-	if (hq_entity_param_set(binding->adapter->dev, entity_id,
-				binding->field->id, &replacement) != HQ_ENTITY_OK ||
-	    hq_entity_param_get(binding->adapter->dev, entity_id,
-				binding->field->id, &current) != HQ_ENTITY_OK) {
-		return false;
-	}
-	if (!string_pointer_in_binding(binding, current.as.string)) {
-		return true;
-	}
-
-	/* An unchanged empty value did not adopt the static pointer. */
-	replacement.as.string = probe;
-	if (hq_entity_param_set(binding->adapter->dev, entity_id,
-				binding->field->id, &replacement) != HQ_ENTITY_OK) {
-		return false;
-	}
-	replacement.as.string = empty;
-	if (hq_entity_param_set(binding->adapter->dev, entity_id,
-				binding->field->id, &replacement) != HQ_ENTITY_OK ||
-	    hq_entity_param_get(binding->adapter->dev, entity_id,
-				binding->field->id, &current) != HQ_ENTITY_OK) {
-		return false;
-	}
-	return !string_pointer_in_binding(binding, current.as.string);
-}
-
 static void release(hq_entity_canopen_context_t *adapter)
 {
 	size_t index;
@@ -996,14 +923,7 @@ static void release(hq_entity_canopen_context_t *adapter)
 			if (binding->entry != NULL) {
 				(void)OD_extension_init(binding->entry, NULL);
 			}
-			if (binding->field != NULL &&
-			    binding->field->type == HQ_ENTITY_VALUE_STRING &&
-			    !detach_string_parameter(binding)) {
-				/* Retain the allocation rather than leave a dangling pointer. */
-				continue;
-			}
-			free(binding->string_data[0]);
-			free(binding->string_data[1]);
+free(binding->string_data);
 		}
 	}
 	if (adapter->slots != NULL) {

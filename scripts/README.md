@@ -43,6 +43,9 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
   (`posix_nodered`, `escape_room_gateway`, `escape_room_node`,
   `escape_room_node_mqtt`); a failing test fails the profile. To test another
   profile, add its defconfig name to that variable.
+- Builds the domain components and their tests of the profiles listed in
+  `ASAN_PROFILES` with `-DHQ_SANITIZE=address`; without the AddressSanitizer
+  runtime the gate reports that as skipped and builds them without it.
 - Runs every defconfig in `tests/config_negative/` through the CMake configure
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).

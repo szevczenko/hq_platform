@@ -42,6 +42,12 @@ typedef struct hq_entity_field_desc {
 	hq_entity_value_t max;
 	const char *const *enum_values;
 	size_t enum_value_count;
+	/*
+	 * Longest string value in bytes, without the terminator. 0 selects
+	 * HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH for a state field or parameter and
+	 * means no limit for a command parameter or event field.
+	 */
+	size_t max_length;
 } hq_entity_field_desc_t;
 
 typedef struct hq_entity_command_desc {
@@ -158,8 +164,8 @@ typedef void (*hq_entity_failsafe_fn_t)(hq_entity_t *dev,
  * entity parameter and <param> for a device parameter.  load returns
  * HQ_ENTITY_ERR_NOT_FOUND when key has no stored value.  On success it fills
  * value with the stored type and contents, which the runtime validates against
- * the contract.  String values loaded by the callback must remain valid until
- * replaced or reinitialized.
+ * the contract.  A string loaded by the callback must stay valid only until the
+ * next call of the store; the runtime copies it.
  */
 typedef struct hq_entity_param_store {
 	void *context;
@@ -168,6 +174,16 @@ typedef struct hq_entity_param_store {
 	hq_entity_status_t (*save)(void *context, const char *key,
 				   const hq_entity_value_t *value);
 } hq_entity_param_store_t;
+
+#define HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH 32u
+
+/*
+ * Array elements of hq_entity_init() storage that hold bytes of string data.
+ * bytes is the sum of max_length + 1 over all string state fields and
+ * parameters.
+ */
+#define HQ_ENTITY_STRING_SLOTS(bytes)                                          \
+	(((bytes) + sizeof(hq_entity_value_t) - 1u) / sizeof(hq_entity_value_t))
 
 #define HQ_ENTITY_MAX_HANDLERS 8u
 /* Two contract-maximum 40-character IDs, a dot and the terminating null. */
@@ -212,16 +228,18 @@ struct hq_entity {
  *
  * Storage is a caller-owned array of hq_entity_value_t.  It contains all state
  * fields in entity descriptor order, followed by device parameters and then
- * entity parameters in descriptor order.  Capacity is the total number of
+ * entity parameters in descriptor order, followed by the bytes of the string
+ * values (HQ_ENTITY_STRING_SLOTS elements).  Capacity is the total number of
  * array elements, not the number of entities.  The runtime performs no
- * allocation and never writes beyond the required fields.  Contract-generated
- * STATE_COUNT and PARAMETER_COUNT constants can size the array.
+ * allocation and never writes beyond the required elements.  The
+ * contract-generated STORAGE_COUNT constant sizes the array.
  *
  * Each value starts at its contract default.  A missing default means false,
- * zero, or an empty string.  String values are pointer-based: default strings
- * must be static, and strings passed to hq_entity_set_string() or
- * hq_entity_param_set() (including through configure) must remain valid until
- * replaced or until the device is reinitialized.
+ * zero, or an empty string.  The runtime owns string and enum values: a string
+ * is copied into the storage and an enum value refers to the matching string of
+ * the descriptor, so the caller's text may be released as soon as a call
+ * returns.  A string pointer read from the runtime refers to the storage and
+ * its content changes with the value.
  *
  * @return HQ_ENTITY_OK, HQ_ENTITY_ERR_INVALID_ARGUMENT or
  *         HQ_ENTITY_ERR_INSUFFICIENT_STORAGE.  A failed call leaves dev
@@ -246,7 +264,7 @@ hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
 /**
  * Set one device parameter (entity NULL) or entity parameter.  value->id is
  * optional, but must match param when present.  Types, numeric ranges, finite
- * floats and enum domains are validated before storage or callbacks are
+ * floats, string lengths and enum domains are validated before storage or callbacks are
  * touched.  A real change is saved first, then committed and reported through
  * on_param_changed; an unchanged value does neither.
  */
@@ -332,7 +350,9 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 /**
  * Set a typed state field.  The callback is invoked only if the new value is
  * different; string comparison is by content.  Invalid IDs, types and NULL
- * string values leave the state unchanged.
+ * string values leave the state unchanged.  hq_entity_set_string() writes
+ * STRING and ENUM fields; a string longer than the field's maximum or a value
+ * outside the enum domain returns HQ_ENTITY_ERR_INVALID_PARAM.
  */
 hq_entity_status_t hq_entity_set_bool(hq_entity_t *dev, const char *entity,
 				      const char *field, bool value);
@@ -345,8 +365,8 @@ hq_entity_status_t hq_entity_set_string(hq_entity_t *dev, const char *entity,
 
 /**
  * Get a typed state field into value.  On error, the output is not modified.
- * A returned string remains owned by the runtime storage or its original
- * caller and must not be freed or modified by the getter's caller.
+ * A returned string is owned by the runtime and must not be freed or modified by
+ * the getter's caller.
  */
 hq_entity_status_t hq_entity_get_bool(const hq_entity_t *dev, const char *entity,
 				      const char *field, bool *value);

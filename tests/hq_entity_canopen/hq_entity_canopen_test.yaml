@@ -38,3 +38,4 @@ parameters:
   - id: label
     type: string
     default: node
+    max_length: 64

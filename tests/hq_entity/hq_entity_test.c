@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "hq_entity.h"
@@ -8,8 +9,12 @@
 
 enum {
 	TEST_STATE_COUNT = 6,
-	TEST_STORAGE_CAPACITY = TEST_STATE_COUNT + 1,
+	TEST_STRING_BYTES = 2 * (HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH + 1),
 };
+
+#define TEST_VALUE_CAPACITY                                                    \
+	(TEST_STATE_COUNT + HQ_ENTITY_STRING_SLOTS(TEST_STRING_BYTES))
+#define TEST_STORAGE_CAPACITY (TEST_VALUE_CAPACITY + 1)
 
 static const hq_entity_field_desc_t lamp_state[] = {
 	{
@@ -245,10 +250,12 @@ static const hq_entity_device_desc_t parameter_device_desc = {
 	.parameter_count = sizeof(device_parameters) / sizeof(device_parameters[0]),
 };
 
+/* The only string field is the parameter lamp.label. */
 #define TEST_PARAM_STORAGE_COUNT                                               \
 	(sizeof(parameter_state) / sizeof(parameter_state[0]) +                  \
 	 sizeof(device_parameters) / sizeof(device_parameters[0]) +              \
-	 sizeof(lamp_parameters) / sizeof(lamp_parameters[0]))
+	 sizeof(lamp_parameters) / sizeof(lamp_parameters[0]) +                  \
+	 HQ_ENTITY_STRING_SLOTS(HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH + 1u))
 
 typedef struct {
 	unsigned calls;
@@ -505,12 +512,12 @@ static void record_failsafe(hq_entity_t *dev, const hq_entity_desc_t *entity,
 static void test_game_active_and_failsafe(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	failsafe_recorder_t lamp_recorder = { 0 };
 	failsafe_recorder_t meter_recorder = { 0 };
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
 	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
@@ -568,7 +575,7 @@ static void test_defaults_and_caller_storage_layout(void)
 	sentinel.id = "sentinel";
 	sentinel.type = HQ_ENTITY_VALUE_UINT;
 	sentinel.as.uint_value = 0xA5A5A5A5u;
-	storage[TEST_STATE_COUNT] = sentinel;
+	storage[TEST_VALUE_CAPACITY] = sentinel;
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      init_device(&dev, storage, TEST_STORAGE_CAPACITY));
@@ -576,9 +583,9 @@ static void test_defaults_and_caller_storage_layout(void)
 	TEST_ASSERT_EQUAL_STRING("on", storage[0].id);
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_VALUE_BOOL, storage[0].type);
 	TEST_ASSERT_EQUAL_STRING("count", storage[4].id);
-	TEST_ASSERT_EQUAL_STRING("sentinel", storage[TEST_STATE_COUNT].id);
-	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_VALUE_UINT, storage[TEST_STATE_COUNT].type);
-	TEST_ASSERT_EQUAL_UINT32(0xA5A5A5A5u, storage[TEST_STATE_COUNT].as.uint_value);
+	TEST_ASSERT_EQUAL_STRING("sentinel", storage[TEST_VALUE_CAPACITY].id);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_VALUE_UINT, storage[TEST_VALUE_CAPACITY].type);
+	TEST_ASSERT_EQUAL_UINT32(0xA5A5A5A5u, storage[TEST_VALUE_CAPACITY].as.uint_value);
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_get_bool(&dev, "lamp", "on", &bool_value));
@@ -604,14 +611,14 @@ static void test_defaults_and_caller_storage_layout(void)
 static void test_typed_setters_and_getters(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	bool bool_value = false;
 	uint32_t uint_value = 0u;
 	int32_t int_value = 0;
 	const char *string_value = NULL;
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_set_bool(&dev, "lamp", "on", true));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
@@ -638,12 +645,12 @@ static void test_typed_setters_and_getters(void)
 static void test_callback_only_for_real_changes(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	change_recorder_t recorder = { 0 };
 	char same_red[] = "red";
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_on_state_change(&dev, record_change, &recorder));
 
@@ -697,14 +704,14 @@ static void test_callback_only_for_real_changes(void)
 static void test_invalid_ids_types_and_arguments(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	change_recorder_t recorder = { 0 };
 	uint32_t uint_value = 1234u;
 	bool bool_value = true;
 	const char *string_value = "unchanged";
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_on_state_change(&dev, record_change, &recorder));
 
@@ -742,7 +749,7 @@ static void test_invalid_ids_types_and_arguments(void)
 static void test_initialization_validation(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	bool value;
 	static const hq_entity_device_desc_t empty_desc = {
 		.id = "empty",
@@ -750,13 +757,13 @@ static void test_initialization_validation(void)
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_ARGUMENT,
 			      hq_entity_init(NULL, &device_desc, storage,
-					     TEST_STATE_COUNT));
+					     TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_ARGUMENT,
-			      hq_entity_init(&dev, NULL, storage, TEST_STATE_COUNT));
+			      hq_entity_init(&dev, NULL, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_ARGUMENT,
-			      hq_entity_init(&dev, &device_desc, NULL, TEST_STATE_COUNT));
+			      hq_entity_init(&dev, &device_desc, NULL, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INSUFFICIENT_STORAGE,
-			      init_device(&dev, storage, TEST_STATE_COUNT - 1u));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY - 1u));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_NOT_INITIALIZED,
 			      hq_entity_get_bool(&dev, "lamp", "on", &value));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_NOT_INITIALIZED,
@@ -787,7 +794,7 @@ static void assert_invalid_param(hq_entity_t *dev,
 static void test_event_emit_callback(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	event_recorder_t recorder = { 0 };
 	hq_entity_value_t data[] = {
 		{ .id = "level", .type = HQ_ENTITY_VALUE_UINT, .as.uint_value = 42u },
@@ -795,7 +802,7 @@ static void test_event_emit_callback(void)
 	};
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&dev, "lamp", "alarm", NULL, 0u));
 	TEST_ASSERT_EQUAL_UINT(0u, recorder.calls);
@@ -836,7 +843,7 @@ static void test_event_emit_callback(void)
 static void test_dispatch_accepts_typed_params(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	command_recorder_t recorder = { 0 };
 	hq_entity_command_result_t result = { 0 };
 	hq_entity_value_t params[] = {
@@ -852,7 +859,7 @@ static void test_dispatch_accepts_typed_params(void)
 	};
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_register_handler(&dev, "lamp", record_command,
 							 &recorder));
@@ -888,12 +895,12 @@ static void test_dispatch_accepts_typed_params(void)
 static void test_dispatch_unknown_command(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	command_recorder_t recorder = { 0 };
 	hq_entity_command_result_t result = { 0 };
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_register_handler(&dev, "lamp", record_command,
 							 &recorder));
@@ -911,11 +918,11 @@ static void test_dispatch_unknown_command(void)
 static void test_dispatch_invalid_params(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	command_recorder_t recorder = { 0 };
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_register_handler(&dev, "lamp", record_command,
 							 &recorder));
@@ -993,7 +1000,7 @@ static void test_dispatch_invalid_params(void)
 static void test_dispatch_rejected(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	command_recorder_t recorder = { 0 };
 	hq_entity_command_result_t result = { 0 };
 	hq_entity_value_t params[] = {
@@ -1001,7 +1008,7 @@ static void test_dispatch_rejected(void)
 	};
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_REJECTED,
 			      hq_entity_dispatch(&dev, "lamp.pulse", NULL, 0u,
 						 &result));
@@ -1023,12 +1030,12 @@ static void test_dispatch_rejected(void)
 static void test_device_command_handler(void)
 {
 	hq_entity_t dev;
-	hq_entity_value_t storage[TEST_STATE_COUNT];
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
 	command_recorder_t recorder = { 0 };
 	hq_entity_command_result_t result = { 0 };
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
-			      init_device(&dev, storage, TEST_STATE_COUNT));
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_NOT_FOUND,
 			      hq_entity_register_handler(&dev, "missing", record_command,
 							 &recorder));
@@ -1264,6 +1271,180 @@ static void test_configure_scalar_conversions(void)
 	TEST_ASSERT_EQUAL_FLOAT(0.25f, value.as.float_value);
 }
 
+/* The transport frees its payload as soon as configure returns. */
+static void configure_from_temporary_buffer(hq_entity_t *dev, const char *param,
+					    const char *text)
+{
+	hq_entity_command_result_t result = { 0 };
+	size_t size = strlen(text) + 1u;
+	char *buffer = malloc(size);
+
+	TEST_ASSERT_TRUE(buffer != NULL);
+	memcpy(buffer, text, size);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(dev, "lamp", param, buffer, &result));
+	memset(buffer, 'x', size - 1u);
+	free(buffer);
+}
+
+static void test_configured_text_outlives_the_caller_buffer(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_PARAM_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&dev, &parameter_device_desc, storage,
+					     TEST_PARAM_STORAGE_COUNT));
+	configure_from_temporary_buffer(&dev, "mode", "hold");
+	configure_from_temporary_buffer(&dev, "label", "front door");
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "mode", &value));
+	TEST_ASSERT_EQUAL_STRING("hold", value.as.string);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "label", &value));
+	TEST_ASSERT_EQUAL_STRING("front door", value.as.string);
+}
+
+static const char *const text_modes[] = { "idle", "busy" };
+
+static const hq_entity_field_desc_t text_state[] = {
+	{
+		.id = "mode",
+		.type = HQ_ENTITY_VALUE_ENUM,
+		.enum_values = text_modes,
+		.enum_value_count = sizeof(text_modes) / sizeof(text_modes[0]),
+	},
+	{
+		.id = "code",
+		.type = HQ_ENTITY_VALUE_STRING,
+		.max_length = 4u,
+	},
+	{
+		.id = "note",
+		.type = HQ_ENTITY_VALUE_STRING,
+	},
+};
+
+static const hq_entity_desc_t text_entities[] = {
+	{
+		.id = "text",
+		.state = text_state,
+		.state_count = sizeof(text_state) / sizeof(text_state[0]),
+	},
+};
+
+static const hq_entity_device_desc_t text_device_desc = {
+	.id = "text_demo",
+	.entities = text_entities,
+	.entity_count = sizeof(text_entities) / sizeof(text_entities[0]),
+};
+
+#define TEST_TEXT_STORAGE_COUNT                                                \
+	(sizeof(text_state) / sizeof(text_state[0]) +                            \
+	 HQ_ENTITY_STRING_SLOTS(4u + 1u +                                        \
+				HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH + 1u))
+
+static void set_from_temporary_buffer(hq_entity_t *dev, const char *field,
+				      const char *text)
+{
+	size_t size = strlen(text) + 1u;
+	char *buffer = malloc(size);
+
+	TEST_ASSERT_TRUE(buffer != NULL);
+	memcpy(buffer, text, size);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(dev, "text", field, buffer));
+	memset(buffer, 'x', size - 1u);
+	free(buffer);
+}
+
+static void test_state_text_outlives_the_caller_buffer(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_TEXT_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+	const char *text = NULL;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&dev, &text_device_desc, storage,
+					     TEST_TEXT_STORAGE_COUNT));
+	set_from_temporary_buffer(&dev, "mode", "busy");
+	set_from_temporary_buffer(&dev, "code", "ab12");
+	set_from_temporary_buffer(&dev, "note", "open the door");
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_state(&dev, "text", "mode", &value));
+	TEST_ASSERT_TRUE(value.as.string == text_modes[1]);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_string(&dev, "text", "code", &text));
+	TEST_ASSERT_EQUAL_STRING("ab12", text);
+	/* A value may be derived from the one it replaces. */
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(&dev, "text", "code", text + 1));
+	TEST_ASSERT_EQUAL_STRING("b12", text);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_string(&dev, "text", "note", &text));
+	TEST_ASSERT_EQUAL_STRING("open the door", text);
+}
+
+static void test_state_text_limits(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_TEXT_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+	const char *text = NULL;
+	char longest[HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH + 2u];
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INSUFFICIENT_STORAGE,
+			      hq_entity_init(&dev, &text_device_desc, storage,
+					     TEST_TEXT_STORAGE_COUNT - 1u));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&dev, &text_device_desc, storage,
+					     TEST_TEXT_STORAGE_COUNT));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_set_string(&dev, "text", "code", "12345"));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_set_string(&dev, "text", "mode", "other"));
+	memset(longest, 'a', sizeof(longest) - 1u);
+	longest[sizeof(longest) - 1u] = '\0';
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_set_string(&dev, "text", "note", longest));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_string(&dev, "text", "code", &text));
+	TEST_ASSERT_EQUAL_STRING("", text);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_state(&dev, "text", "mode", &value));
+	TEST_ASSERT_EQUAL_STRING("", value.as.string);
+	longest[sizeof(longest) - 2u] = '\0';
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_string(&dev, "text", "note", longest));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_get_string(&dev, "text", "note", &text));
+	TEST_ASSERT_EQUAL_STRING(longest, text);
+}
+
+static void test_configure_rejects_a_string_that_does_not_fit(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_PARAM_STORAGE_COUNT];
+	hq_entity_value_t value = { 0 };
+	hq_entity_command_result_t result = { 0 };
+	char text[HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH + 2u];
+
+	memset(text, 'a', sizeof(text) - 1u);
+	text[sizeof(text) - 1u] = '\0';
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&dev, &parameter_device_desc, storage,
+					     TEST_PARAM_STORAGE_COUNT));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      dispatch_configure(&dev, "lamp", "label", text, &result));
+	TEST_ASSERT_EQUAL_STRING("invalid_param", result.code);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&dev, "lamp", "label", &value));
+	TEST_ASSERT_EQUAL_STRING("lamp", value.as.string);
+}
+
 void setUp(void)
 {
 }
@@ -1290,5 +1471,9 @@ int main(void)
 	RUN_TEST(test_param_defaults_set_reload_and_invalid);
 	RUN_TEST(test_configure_persists_without_command_handler);
 	RUN_TEST(test_configure_scalar_conversions);
+	RUN_TEST(test_configured_text_outlives_the_caller_buffer);
+	RUN_TEST(test_state_text_outlives_the_caller_buffer);
+	RUN_TEST(test_state_text_limits);
+	RUN_TEST(test_configure_rejects_a_string_that_does_not_fit);
 	return UNITY_END();
 }

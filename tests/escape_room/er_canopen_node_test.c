@@ -59,8 +59,7 @@ static rx_log_t s_log;
 static er_device_t s_device;
 static canopen_context_t s_canopen;
 static hq_entity_value_t
-	s_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
-		  HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+	s_storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT];
 static uint32_t s_now_ms;
 
 static const er_device_channel_t s_channels[] = {

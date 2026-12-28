@@ -289,6 +289,7 @@ parameters share one definition:
 | `values` | enum only | Allowed values, in declaration order; required for `enum`, forbidden otherwise |
 | `default` | no | Default value; its type must match `type` and it must lie inside `min`/`max` |
 | `min`, `max` | no | Inclusive range of a numeric value, within the C type of `type` (`uint32_t`, `int32_t`, finite float); forbidden for `bool`, `string` and `enum` |
+| `max_length` | no | `string` only: longest value in bytes, 1..255. A state field or configuration parameter without it holds 32 bytes; a command parameter or event field without it is not limited. A longer value is rejected (`invalid_param`), and a default must fit |
 | `required` | command parameters only | The parameter must be present in the command payload |
 
 ### 3.5 Profiles and the catalogue
@@ -695,6 +696,8 @@ and profile document of the entity directories, and the MQTT contract.
 | `hq_contract_<id>_meta_t`, `hq_contract_<id>_meta()` | Device metadata and its accessor |
 | `hq_contract_<id>_value_type_name()` | Printable name of a value type |
 | `hq_contract_<id>_integration_entities*` (under `HQ_CONTRACT_INTEGRATION_ENTITIES`) | Home Assistant integration entity table |
+| `hq_contract_<id>_entity_table` (under `HQ_CONTRACT_ENTITY_TABLE`) | `hq_entity` descriptor table |
+| `HQ_CONTRACT_<ID>_{STORAGE_COUNT,STRING_BYTES}` (under `HQ_CONTRACT_ENTITY_TABLE`) | Size of the `hq_entity_init()` storage array and the string bytes it includes |
 
 The `<ENTITY>`, `<FIELD>`, `<COMMAND>` and `<PARAM>` fragments are the
 identifiers of the contract, upper-cased. Enum values are emitted as a

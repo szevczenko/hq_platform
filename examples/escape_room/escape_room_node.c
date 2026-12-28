@@ -36,8 +36,7 @@ static er_device_t s_device;
 static canopen_context_t s_canopen;
 static hq_can_consumer_t s_heartbeat_consumer = HQ_CAN_CONSUMER_INVALID;
 static hq_entity_value_t
-	s_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
-		  HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+	s_storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT];
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out1", .pin = 2u },

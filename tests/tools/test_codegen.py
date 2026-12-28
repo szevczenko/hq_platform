@@ -3559,3 +3559,52 @@ def test_a_changed_mapping_in_one_generator_is_detected(tmp_path, monkeypatch, m
     monkeypatch.setattr(gateway_table, "canopen_map", _gateway_view(mutate))
     changed = _generate_od_and_table(tmp_path / "changed", path)
     assert _agreement_errors(*changed) != []
+
+
+# --------------------------------------------------------------------------
+# String lengths and the entity storage
+# --------------------------------------------------------------------------
+
+
+def test_string_max_length_is_emitted_and_sizes_the_storage(tmp_path):
+    document = base_device()
+    document["parameters"] += [
+        {"id": "title", "type": "string"},
+        {"id": "note", "type": "string", "max_length": 40, "default": "x" * 40},
+    ]
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    path = write_device(tmp_path, document)
+    device = contract.load_device(path, entities_dirs=[entity_dir])
+    header = cheader.render_device_header(device, asyncapi.load_mqtt_contract(MQTT_CONTRACT))
+
+    stored = [field for entity in device.entities for field in entity.state]
+    stored += list(device.parameters)
+    stored += [field for entity in device.entities for field in entity.parameters]
+    string_bytes = sum(
+        (field.max_length or 32) + 1 for field in stored if field.type == "string"
+    )
+    assert "\t\t.max_length = 32u,\n" in header
+    assert "\t\t.max_length = 40u,\n" in header
+    assert f"#define HQ_CONTRACT_DEMO_DEVICE_STRING_BYTES {string_bytes}u\n" in header
+    assert (
+        f"\t({len(stored)}u + HQ_ENTITY_STRING_SLOTS(HQ_CONTRACT_DEMO_DEVICE_STRING_BYTES))\n"
+        in header
+    )
+
+
+@pytest.mark.parametrize(
+    "parameter, expected",
+    [
+        ({"id": "title", "type": "uint", "max_length": 4}, "max_length"),
+        ({"id": "title", "type": "string", "max_length": 256}, "max_length"),
+        ({"id": "title", "type": "string", "default": "x" * 33}, "set max_length"),
+        (
+            {"id": "title", "type": "string", "max_length": 3, "default": "four"},
+            "longer than max_length 3",
+        ),
+    ],
+)
+def test_invalid_string_lengths_are_rejected(tmp_path, parameter, expected):
+    document = base_device()
+    document["parameters"].append(parameter)
+    assert expected in invalid(document, tmp_path)

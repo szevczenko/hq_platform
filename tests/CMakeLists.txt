@@ -180,10 +180,11 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building hq_puzzle domain test application (hq_puzzle_tests)")
   endif()
 
-  # Optional focused sanitizer build for the race regression
-  # executable.  Accepted values: ""/none (default), "address" (ASan + UBSan),
+  # Optional focused sanitizer build for the race regression executable and,
+  # with "address", for the domain components and their tests (see the end of
+  # this file).  Accepted values: ""/none (default), "address" (ASan + UBSan),
   # "thread" (clang TSan data-race detector where supported).
-  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for race tests: none|address|thread")
+  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for race and domain tests: none|address|thread")
 
   # Optional directory containing the sanitizer runtime shared libraries that
   # belongs with the active toolchain (libasan.so, libubsan.so, libtsan.so and
@@ -2202,6 +2203,41 @@ if(NOT ESP_PLATFORM)
   unset(_hq_tools_python)
   unset(_hq_candidate)
   unset(_hq_pytest_available)
+
+  # HQ_SANITIZE=address also instruments the domain components and their tests,
+  # where the toolchain can build and run an AddressSanitizer program.
+  if(HQ_SANITIZE STREQUAL "address")
+    include(CheckCSourceRuns)
+    set(CMAKE_REQUIRED_FLAGS "-fsanitize=address")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=address")
+    if(HQ_SANITIZE_RUNTIME_DIR)
+      list(APPEND CMAKE_REQUIRED_LINK_OPTIONS "-L${HQ_SANITIZE_RUNTIME_DIR}")
+    endif()
+    check_c_source_runs("int main(void) { return 0; }"
+                        HQ_HAS_ADDRESS_SANITIZER)
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_LINK_OPTIONS)
+
+    if(HQ_HAS_ADDRESS_SANITIZER)
+      foreach(domain hq_liveness hq_entity hq_entity_blocks hq_puzzle)
+        foreach(target ${domain} ${domain}_tests)
+          if(TARGET ${target})
+            target_compile_options(${target} PRIVATE
+              -fsanitize=address -fno-omit-frame-pointer)
+            # PUBLIC: whatever links the component needs the runtime too.
+            target_link_options(${target} PUBLIC -fsanitize=address)
+            if(HQ_SANITIZE_RUNTIME_DIR)
+              target_link_options(${target} PUBLIC
+                "-L${HQ_SANITIZE_RUNTIME_DIR}")
+            endif()
+          endif()
+        endforeach()
+      endforeach()
+    else()
+      message(WARNING "AddressSanitizer is not available: "
+                      "the domain tests are built without it")
+    endif()
+  endif()
 
 else()
   message(STATUS "Tests: ESP-IDF tests are built as separate projects")

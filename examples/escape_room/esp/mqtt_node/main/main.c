@@ -28,8 +28,7 @@
 static er_device_t s_device;
 static char s_device_id[HQ_INTEGRATION_ID_MAX_LEN + 1u];
 static hq_entity_value_t
-	s_storage[HQ_CONTRACT_ER_MULTI_IO_STATE_COUNT +
-		  HQ_CONTRACT_ER_MULTI_IO_PARAMETER_COUNT];
+	s_storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT];
 
 static const er_device_channel_t s_channels[] = {
 	{ .entity_id = "out1", .pin = CONFIG_ER_NODE_OUT1_GPIO },

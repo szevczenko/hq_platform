@@ -144,6 +144,12 @@
         "max": {
           "type": "number"
         },
+        "max_length": {
+          "description": "String only: longest value in bytes. A state field or parameter without it holds 32 bytes.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255
+        },
         "required": {
           "description": "Command parameters only: the parameter must be present in the command payload.",
           "type": "boolean"
@@ -157,6 +163,13 @@
           },
           "then": {"required": ["values"]},
           "else": {"not": {"required": ["values"]}}
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {"type": {"const": "string"}}
+          },
+          "else": {"not": {"required": ["max_length"]}}
         },
         {
           "if": {

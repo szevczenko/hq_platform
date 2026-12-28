@@ -10,7 +10,9 @@
 #define TEST_INPUT_PIN 10u
 #define TEST_OUTPUT_PIN 20u
 #define TEST_PIN_COUNT 64u
-#define TEST_STORAGE_CAPACITY 9u
+/* Nine values and the bytes of the one string field, the reader's uid. */
+#define TEST_STORAGE_CAPACITY                                                  \
+	(9u + HQ_ENTITY_STRING_SLOTS(HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH + 1u))
 
 static const hq_entity_field_desc_t input_state[] = {
 	{

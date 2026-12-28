@@ -27,7 +27,14 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from asyncapi import TOPIC_PREFIX, MqttContract, Topic
-from contract import Command, ContractError, DeviceContract, Event, ValueField
+from contract import (
+    STRING_DEFAULT_MAX_LENGTH,
+    Command,
+    ContractError,
+    DeviceContract,
+    Event,
+    ValueField,
+)
 
 TOPICS_HEADER_NAME = "hq_mqtt_topics.h"
 TOPICS_HEADER_GUARD = "HQ_MQTT_TOPICS_H"
@@ -357,6 +364,7 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
         '#include "hq_entity.h"',
         "",
     ]
+    out.extend(_render_entity_storage(device, prefix))
     entities = []
     for index, entity in enumerate(device.entities):
         base = f"{lower}_entity_{index}_{_ident(entity.id).lower()}"
@@ -367,13 +375,13 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
             "commands": f"{base}_commands",
             "parameters": f"{base}_parameters",
         }
-        out.extend(_render_entity_fields(names["state"], entity.state))
+        out.extend(_render_entity_fields(names["state"], entity.state, stored=True))
         event_definitions = entity.event_definitions
         if len(event_definitions) != len(entity.events):
             event_definitions = tuple(Event(id=event_id) for event_id in entity.events)
         out.extend(_render_entity_events(names["events"], event_definitions))
         out.extend(_render_entity_commands(names["commands"], entity.commands))
-        out.extend(_render_entity_fields(names["parameters"], entity.parameters))
+        out.extend(_render_entity_fields(names["parameters"], entity.parameters, stored=True))
         entities.append((entity, names))
 
     entities_name = f"{lower}_entities"
@@ -410,7 +418,7 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
     commands_name = f"{lower}_commands"
     parameters_name = f"{lower}_parameters"
     out.extend(_render_entity_commands(commands_name, device.commands))
-    out.extend(_render_entity_fields(parameters_name, device.parameters))
+    out.extend(_render_entity_fields(parameters_name, device.parameters, stored=True))
     out.append(f"static const hq_entity_device_desc_t {lower}_entity_table = {{")
     out.append(f"\t.id = {_c_string(device.id)},")
     out.append(f"\t.name = {_c_string(device.name)},")
@@ -428,7 +436,30 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
     return out
 
 
-def _render_entity_fields(name: str, fields: Sequence[ValueField]) -> list[str]:
+def _string_max_length(field: ValueField) -> int:
+    return field.max_length or STRING_DEFAULT_MAX_LENGTH
+
+
+def _render_entity_storage(device: DeviceContract, prefix: str) -> list[str]:
+    """Constants that size the storage array of hq_entity_init()."""
+
+    fields = [field for entity in device.entities for field in entity.state]
+    fields += device.parameters
+    fields += [field for entity in device.entities for field in entity.parameters]
+    string_bytes = sum(
+        _string_max_length(field) + 1 for field in fields if field.type == "string"
+    )
+    return [
+        f"#define {prefix}_STRING_BYTES {string_bytes}u",
+        f"#define {prefix}_STORAGE_COUNT \\",
+        f"\t({len(fields)}u + HQ_ENTITY_STRING_SLOTS({prefix}_STRING_BYTES))",
+        "",
+    ]
+
+
+def _render_entity_fields(
+    name: str, fields: Sequence[ValueField], *, stored: bool = False
+) -> list[str]:
     out: list[str] = []
     for field in fields:
         if not field.values:
@@ -461,6 +492,8 @@ def _render_entity_fields(name: str, fields: Sequence[ValueField]) -> list[str]:
         values_name = _entity_enum_values_name(name, field)
         out.append(f"\t\t.enum_values = {_table_pointer(values_name, len(field.values))},")
         out.append(f"\t\t.enum_value_count = {len(field.values)}u,")
+        if field.type == "string" and (stored or field.max_length is not None):
+            out.append(f"\t\t.max_length = {_string_max_length(field)}u,")
         out.append("\t},")
     out.append("};")
     out.append("")

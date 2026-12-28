@@ -157,7 +157,9 @@ static bool hq_entity_valid_value(const hq_entity_field_desc_t *field,
 		       hq_entity_numeric_bound(field, &field->min, value, true) &&
 		       hq_entity_numeric_bound(field, &field->max, value, false);
 	case HQ_ENTITY_VALUE_STRING:
-		return value->as.string != NULL;
+		return value->as.string != NULL &&
+		       (field->max_length == 0u ||
+			strlen(value->as.string) <= field->max_length);
 	case HQ_ENTITY_VALUE_ENUM:
 		if (value->as.string == NULL || field->enum_values == NULL) {
 			return false;
@@ -173,6 +175,21 @@ static bool hq_entity_valid_value(const hq_entity_field_desc_t *field,
 	default:
 		return false;
 	}
+}
+
+static size_t hq_entity_string_max_length(const hq_entity_field_desc_t *field)
+{
+	return field->max_length != 0u ? field->max_length
+				       : HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH;
+}
+
+/* A value the runtime is about to keep: a string has to fit its storage. */
+static bool hq_entity_valid_stored(const hq_entity_field_desc_t *field,
+				   const hq_entity_value_t *value)
+{
+	return hq_entity_valid_value(field, value) &&
+	       (field->type != HQ_ENTITY_VALUE_STRING ||
+		strlen(value->as.string) <= hq_entity_string_max_length(field));
 }
 
 static bool hq_entity_valid_param(const hq_entity_field_desc_t *field,
@@ -406,6 +423,42 @@ static bool hq_entity_value_equal(enum hq_entity_value_type type,
 	}
 }
 
+/* The descriptor's own string for a value that is inside the enum domain. */
+static const char *hq_entity_enum_value(const hq_entity_field_desc_t *field,
+					const char *text)
+{
+	size_t index;
+
+	for (index = 0; index < field->enum_value_count; index++) {
+		if (field->enum_values[index] != NULL &&
+		    strcmp(text, field->enum_values[index]) == 0) {
+			return field->enum_values[index];
+		}
+	}
+	return "";
+}
+
+/* Takes over a validated value without keeping a pointer of the caller. */
+static void hq_entity_store(hq_entity_value_t *current,
+			    const hq_entity_field_desc_t *field,
+			    const hq_entity_value_t *new_value)
+{
+	switch (field->type) {
+	case HQ_ENTITY_VALUE_STRING:
+		/* current points at the field's own bytes in the storage. */
+		memmove((char *)current->as.string, new_value->as.string,
+			strlen(new_value->as.string) + 1u);
+		break;
+	case HQ_ENTITY_VALUE_ENUM:
+		current->as.string =
+			hq_entity_enum_value(field, new_value->as.string);
+		break;
+	default:
+		current->as = new_value->as;
+		break;
+	}
+}
+
 static hq_entity_status_t hq_entity_commit(hq_entity_t *dev,
 					   const hq_entity_field_ref_t *ref,
 					   const hq_entity_value_t *new_value)
@@ -428,8 +481,7 @@ static hq_entity_status_t hq_entity_commit(hq_entity_t *dev,
 		break;
 	case HQ_ENTITY_VALUE_STRING:
 	case HQ_ENTITY_VALUE_ENUM:
-		changed = current->as.string == NULL ||
-			  strcmp(current->as.string, new_value->as.string) != 0;
+		changed = strcmp(current->as.string, new_value->as.string) != 0;
 		break;
 	case HQ_ENTITY_VALUE_NONE:
 	default:
@@ -440,7 +492,7 @@ static hq_entity_status_t hq_entity_commit(hq_entity_t *dev,
 		return HQ_ENTITY_OK;
 	}
 
-	current->as = new_value->as;
+	hq_entity_store(current, ref->field, new_value);
 	if (dev->on_state_change != NULL) {
 		dev->on_state_change(dev, ref->entity->id, ref->field->id, current,
 				     dev->on_state_change_user);
@@ -460,7 +512,8 @@ static bool hq_entity_valid_field_desc(const hq_entity_field_desc_t *field)
 	}
 	default_value = field->default_value;
 	default_value.id = field->id;
-	return hq_entity_valid_param(field, &default_value);
+	return hq_entity_valid_param(field, &default_value) &&
+	       hq_entity_valid_stored(field, &default_value);
 }
 
 static bool hq_entity_valid_field_descs(const hq_entity_field_desc_t *fields,
@@ -479,8 +532,31 @@ static bool hq_entity_valid_field_descs(const hq_entity_field_desc_t *fields,
 	return true;
 }
 
+/* Adds the string bytes of fields; false when the sum does not fit size_t. */
+static bool hq_entity_add_string_bytes(const hq_entity_field_desc_t *fields,
+				       size_t count, size_t *bytes)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		size_t length;
+
+		if (fields[index].type != HQ_ENTITY_VALUE_STRING) {
+			continue;
+		}
+		length = hq_entity_string_max_length(&fields[index]);
+		/* Leave room for the rounding of HQ_ENTITY_STRING_SLOTS(). */
+		if (length >= SIZE_MAX - sizeof(hq_entity_value_t) - *bytes) {
+			return false;
+		}
+		*bytes += length + 1u;
+	}
+	return true;
+}
+
 static void hq_entity_init_field(hq_entity_value_t *value,
-				 const hq_entity_field_desc_t *field)
+				 const hq_entity_field_desc_t *field,
+				 char **strings)
 {
 	memset(value, 0, sizeof(*value));
 	value->id = field->id;
@@ -488,20 +564,33 @@ static void hq_entity_init_field(hq_entity_value_t *value,
 	if (field->default_value.type == field->type) {
 		value->as = field->default_value.as;
 	}
-	if ((field->type == HQ_ENTITY_VALUE_STRING ||
-	     field->type == HQ_ENTITY_VALUE_ENUM) && value->as.string == NULL) {
-		value->as.string = "";
+	if (field->type == HQ_ENTITY_VALUE_STRING) {
+		size_t size = hq_entity_string_max_length(field) + 1u;
+
+		memset(*strings, 0, size);
+		if (value->as.string != NULL) {
+			memcpy(*strings, value->as.string,
+			       strlen(value->as.string));
+		}
+		value->as.string = *strings;
+		*strings += size;
+	} else if (field->type == HQ_ENTITY_VALUE_ENUM) {
+		value->as.string =
+			value->as.string == NULL
+				? ""
+				: hq_entity_enum_value(field, value->as.string);
 	}
 }
 
 static void hq_entity_init_fields(const hq_entity_field_desc_t *fields,
 				  size_t count, hq_entity_value_t *storage,
-				  size_t *output_index)
+				  size_t *output_index, char **strings)
 {
 	size_t index;
 
 	for (index = 0; index < count; index++) {
-		hq_entity_init_field(&storage[(*output_index)++], &fields[index]);
+		hq_entity_init_field(&storage[(*output_index)++], &fields[index],
+				     strings);
 	}
 }
 
@@ -515,6 +604,8 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 	size_t total;
 	size_t entity_index;
 	size_t output_index = 0;
+	size_t string_bytes = 0;
+	char *strings;
 
 	if (dev == NULL) {
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
@@ -526,6 +617,10 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 	}
 	parameter_total = desc->parameter_count;
+	if (!hq_entity_add_string_bytes(desc->parameters, desc->parameter_count,
+					&string_bytes)) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
 
 	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
 		const hq_entity_desc_t *entity = &desc->entities[entity_index];
@@ -535,7 +630,12 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 		    !hq_entity_valid_field_descs(entity->parameters,
 						 entity->parameter_count) ||
 		    entity->state_count > SIZE_MAX - state_total ||
-		    entity->parameter_count > SIZE_MAX - parameter_total) {
+		    entity->parameter_count > SIZE_MAX - parameter_total ||
+		    !hq_entity_add_string_bytes(entity->state, entity->state_count,
+						&string_bytes) ||
+		    !hq_entity_add_string_bytes(entity->parameters,
+						entity->parameter_count,
+						&string_bytes)) {
 			return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 		}
 		state_total += entity->state_count;
@@ -549,23 +649,26 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
 	if (total > 0u && storage == NULL) {
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 	}
-	if (capacity < total) {
+	if (capacity < total ||
+	    capacity - total < HQ_ENTITY_STRING_SLOTS(string_bytes)) {
 		return HQ_ENTITY_ERR_INSUFFICIENT_STORAGE;
 	}
+	/* The string bytes follow the value elements. */
+	strings = total > 0u ? (char *)&storage[total] : NULL;
 
 	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
 		const hq_entity_desc_t *entity = &desc->entities[entity_index];
 
 		hq_entity_init_fields(entity->state, entity->state_count, storage,
-				      &output_index);
+				      &output_index, &strings);
 	}
 	hq_entity_init_fields(desc->parameters, desc->parameter_count, storage,
-			      &output_index);
+			      &output_index, &strings);
 	for (entity_index = 0; entity_index < desc->entity_count; entity_index++) {
 		const hq_entity_desc_t *entity = &desc->entities[entity_index];
 
 		hq_entity_init_fields(entity->parameters, entity->parameter_count,
-				      storage, &output_index);
+				      storage, &output_index, &strings);
 	}
 
 	dev->desc = desc;
@@ -600,7 +703,7 @@ static hq_entity_status_t hq_entity_commit_param(
 		}
 	}
 
-	current->as = new_value->as;
+	hq_entity_store(current, ref->field, new_value);
 	slot = hq_entity_find_handler_slot(dev, ref->entity);
 	if (slot != NULL && slot->on_param_changed != NULL) {
 		slot->on_param_changed(dev, ref->entity, ref->field, current,
@@ -631,7 +734,7 @@ hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
 	}
 	normalized = *value;
 	normalized.id = ref.field->id;
-	if (!hq_entity_valid_value(ref.field, &normalized)) {
+	if (!hq_entity_valid_stored(ref.field, &normalized)) {
 		return HQ_ENTITY_ERR_INVALID_PARAM;
 	}
 	return hq_entity_commit_param(dev, &ref, &normalized, true);
@@ -683,7 +786,7 @@ static hq_entity_status_t hq_entity_load_fields(
 			return HQ_ENTITY_ERR_STORE;
 		}
 		loaded.id = ref.field->id;
-		if (!hq_entity_valid_value(ref.field, &loaded)) {
+		if (!hq_entity_valid_stored(ref.field, &loaded)) {
 			return HQ_ENTITY_ERR_INVALID_PARAM;
 		}
 		status = hq_entity_commit_param(dev, &ref, &loaded, false);
@@ -1243,11 +1346,19 @@ hq_entity_status_t hq_entity_set_string(hq_entity_t *dev, const char *entity,
 	if (value == NULL) {
 		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
 	}
-	status = hq_entity_resolve(dev, entity, field, HQ_ENTITY_VALUE_STRING, &ref);
+	status = hq_entity_find_field(dev, entity, field, &ref);
 	if (status != HQ_ENTITY_OK) {
 		return status;
 	}
+	if (ref.field->type != HQ_ENTITY_VALUE_STRING &&
+	    ref.field->type != HQ_ENTITY_VALUE_ENUM) {
+		return HQ_ENTITY_ERR_TYPE_MISMATCH;
+	}
+	new_value.type = ref.field->type;
 	new_value.as.string = value;
+	if (!hq_entity_valid_stored(ref.field, &new_value)) {
+		return HQ_ENTITY_ERR_INVALID_PARAM;
+	}
 	return hq_entity_commit(dev, &ref, &new_value);
 }
 

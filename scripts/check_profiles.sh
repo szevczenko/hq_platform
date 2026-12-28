@@ -83,6 +83,11 @@ ESP_TARGET="${IDF_TARGET:-esp32}"
 TEST_PROFILES="posix_nodered.defconfig escape_room_gateway.defconfig escape_room_node.defconfig escape_room_node_mqtt.defconfig"
 TEST_PROFILE_LABELS="unit|escape_room|nodered|domain"
 
+# Profiles whose domain components and tests are built with AddressSanitizer
+# (HQ_SANITIZE=address) when the host has its runtime. posix_core_only holds no
+# entity runtime, so the escape-room MQTT node covers that one.
+ASAN_PROFILES="posix_core_only.defconfig escape_room_node_mqtt.defconfig"
+
 PASSED=0
 FAILED=0
 SKIPPED=0
@@ -218,19 +223,40 @@ run_core_tests() {
   fi
 }
 
+# True when the host toolchain can build and run an AddressSanitizer program.
+asan_available() {
+  local probe="${BUILD_ROOT}/asan_probe"
+  mkdir -p "$BUILD_ROOT"
+  printf 'int main(void) { return 0; }\n' |
+    "${CC:-cc}" -fsanitize=address -x c - -o "$probe" >/dev/null 2>&1 &&
+    "$probe" >/dev/null 2>&1
+}
+
 build_posix_profile() {
   local defconfig=$1
   local build_dir log
+  local sanitize=""
   build_dir="$(build_dir_for "$defconfig")"
   log="${build_dir}.log"
 
   rm -rf "$build_dir"
   mkdir -p "$BUILD_ROOT"
 
+  case " $ASAN_PROFILES " in
+    *" $(basename "$defconfig") "*)
+      if asan_available; then
+        sanitize="address"
+      else
+        skip "AddressSanitizer for $(basename "$defconfig") (no runtime)"
+      fi
+      ;;
+  esac
+
   if ! cmake -S "$PROJECT_DIR" -B "$build_dir" \
       -DHQ_DEFCONFIG="$defconfig" \
       -DHQ_BUILD_TESTS=ON \
       -DHQ_BUILD_EXAMPLES=ON \
+      -DHQ_SANITIZE="$sanitize" \
       -DPYTHON="$HQ_PYTHON" >"$log" 2>&1; then
     failed "configure $(basename "$defconfig")"
     show_log "$log"
