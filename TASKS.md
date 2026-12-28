@@ -813,7 +813,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes; ESP projects build or are reported skipped.
 
-## [ ] TASK-688 — One watchdog in the application, the same recovery on both transports
+## [x] TASK-688 — One watchdog in the application, the same recovery on both transports
 
 The MQTT adapter runs its own heartbeat timeout next to the application's
 `hq_liveness`, and any new heartbeat sequence makes the game active (contradicts
