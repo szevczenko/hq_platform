@@ -39,6 +39,13 @@ mqtt_config_validation_callback_t mock_config_validator = NULL;
 static bool s_will_failure_enabled = false;
 static char s_refused_topic[MOCK_MAX_TOPIC_LEN];
 static int s_publish_budget = -1;
+static bool s_link_dropping;
+static bool s_hold_pubacks;
+/* States of the tracked publications; the ticket is the index plus one. */
+#define MOCK_MAX_TICKETS 256
+static mqtt_publish_state_t s_tickets[MOCK_MAX_TICKETS];
+static int s_ticket_count;
+
 
 /* Publish park: a test that must observe a publication in flight arms a park
  * on one topic, and the next successful publish of that topic blocks (after
@@ -104,6 +111,17 @@ static void park_publish_if_armed(const char *topic)
  * publishes it, under the same mutex a reader takes, so no reader sees a
  * half-written record. */
 static pthread_mutex_t s_publish_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void lose_pending_tickets(void)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    for (int i = 0; i < s_ticket_count; i++) {
+        if (s_tickets[i] == MQTT_PUBLISH_PENDING) {
+            s_tickets[i] = MQTT_PUBLISH_LOST;
+        }
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+}
 
 static mqtt_connect_callback_t s_connect_cb = NULL;
 static mqtt_disconnect_callback_t s_disconnect_cb = NULL;
@@ -199,6 +217,48 @@ static void replay_subscriptions_if_enabled(void)
     }
 }
 
+void mqtt_app_mock_set_link_dropping(bool dropping)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    s_link_dropping = dropping;
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
+void mqtt_app_mock_set_hold_pubacks(bool hold)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    s_hold_pubacks = hold;
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
+bool mqtt_app_publish_tracked(const char *topic, const char *message,
+                              bool retain, mqtt_publish_ticket_t *out_ticket)
+{
+    if (out_ticket == NULL || s_ticket_count >= MOCK_MAX_TICKETS ||
+        !mqtt_app_publish(topic, message, 1, retain)) {
+        return false;
+    }
+    pthread_mutex_lock(&s_publish_lock);
+    s_tickets[s_ticket_count] = s_link_dropping || s_hold_pubacks
+                                    ? MQTT_PUBLISH_PENDING
+                                    : MQTT_PUBLISH_DELIVERED;
+    *out_ticket = (mqtt_publish_ticket_t)++s_ticket_count;
+    pthread_mutex_unlock(&s_publish_lock);
+    return true;
+}
+
+mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket)
+{
+    mqtt_publish_state_t state = MQTT_PUBLISH_LOST;
+
+    pthread_mutex_lock(&s_publish_lock);
+    if (ticket != 0 && ticket <= (mqtt_publish_ticket_t)s_ticket_count) {
+        state = s_tickets[ticket - 1];
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+    return state;
+}
+
 void mqtt_app_mock_reset(void)
 {
     pthread_mutex_lock(&s_publish_lock);
@@ -229,6 +289,9 @@ void mqtt_app_mock_reset(void)
     s_refused_topic[0] = '\0';
     pthread_mutex_lock(&s_publish_lock);
     s_publish_budget = -1;
+    s_link_dropping = false;
+    s_hold_pubacks = false;
+    s_ticket_count = 0;
     pthread_mutex_unlock(&s_publish_lock);
     /* A park that is still armed or held would block the next test's
      * publications, so it is disarmed and a parked one is released. */
@@ -307,6 +370,7 @@ void mqtt_app_deinit(void)
     bool was_connected = mock_connected;
     mock_deinit_count++;
     mock_connected = false;
+    lose_pending_tickets();
     if (was_connected && s_disconnect_cb) {
         s_disconnect_cb(MQTT_DISCONNECT_REASON_EXPLICIT);
     }
@@ -631,6 +695,7 @@ void mqtt_app_mock_simulate_remote_disconnect(void)
 {
     bool was_connected = mock_connected;
     mock_connected = false;
+    lose_pending_tickets();
     if (was_connected && s_disconnect_cb) {
         s_disconnect_cb(MQTT_DISCONNECT_REASON_REMOTE_CLOSE);
     }
@@ -640,6 +705,7 @@ void mqtt_app_mock_simulate_error_disconnect(void)
 {
     bool was_connected = mock_connected;
     mock_connected = false;
+    lose_pending_tickets();
     if (was_connected && s_disconnect_cb) {
         s_disconnect_cb(MQTT_DISCONNECT_REASON_ERROR);
     }

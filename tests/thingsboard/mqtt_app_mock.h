@@ -140,6 +140,15 @@ void mqtt_app_mock_set_refused_topic(const char *topic);
  * real transport when a callback cannot drain it. */
 void mqtt_app_mock_set_publish_budget(int budget);
 
+/* Model a session that is dropping: publications are accepted and recorded,
+ * but the transport thread discards them, so the broker never gets them. A
+ * tracked one stays pending until the disconnect reports it lost. */
+void mqtt_app_mock_set_link_dropping(bool dropping);
+
+/* Withhold the PUBACK of tracked publications: they stay pending until a
+ * disconnect. Otherwise a tracked publication is delivered at once. */
+void mqtt_app_mock_set_hold_pubacks(bool hold);
+
 /* Park the next successful publication of @p topic: the publish blocks after
  * its record was written (so a reader sees it) and before it returns, until
  * mqtt_app_mock_release_publish_park() is called. A test uses this to hold a

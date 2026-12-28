@@ -31,6 +31,9 @@ static int s_broker_port;
 static volatile bool s_broker_stop;
 static volatile bool s_broker_drop;
 static volatile bool s_broker_grant_all;
+/* The broker stops reading, and says when it has. */
+static volatile bool s_broker_pause;
+static volatile bool s_broker_paused;
 /* SUBSCRIBE packets the broker received per topic. */
 static volatile int s_granted_requests;
 static volatile int s_refused_requests;
@@ -89,7 +92,11 @@ static void *broker_thread_fn(void *arg)
 			s_broker_client->is_closing = 1;
 			s_broker_drop = false;
 		}
-		mg_mgr_poll(&s_broker_mgr, 10);
+		s_broker_paused = s_broker_pause;
+		if (s_broker_paused)
+			(void)osal_task_delay_ms(WAIT_STEP_MS);
+		else
+			mg_mgr_poll(&s_broker_mgr, 10);
 	}
 	mg_mgr_free(&s_broker_mgr);
 	return NULL;
@@ -125,6 +132,19 @@ static bool wait_for_state(const char *topic, mqtt_subscription_state_t state)
 	return false;
 }
 
+static mqtt_publish_state_t wait_for_publish(mqtt_publish_ticket_t ticket)
+{
+	mqtt_publish_state_t state = MQTT_PUBLISH_PENDING;
+
+	for (uint32_t waited = 0;
+	     waited < WAIT_TOTAL_MS && state == MQTT_PUBLISH_PENDING;
+	     waited += WAIT_STEP_MS) {
+		(void)osal_task_delay_ms(WAIT_STEP_MS);
+		state = mqtt_app_publish_state(ticket);
+	}
+	return state;
+}
+
 static void start_client(void)
 {
 	mqtt_connection_policy_t policy = {
@@ -150,6 +170,8 @@ void setUp(void)
 	s_broker_stop = false;
 	s_broker_drop = false;
 	s_broker_grant_all = false;
+	s_broker_pause = false;
+	s_broker_paused = false;
 	s_broker_client = NULL;
 	s_granted_requests = 0;
 	s_refused_requests = 0;
@@ -233,11 +255,54 @@ static void test_subscribe_not_sent_on_reconnect_is_retried(void)
 		wait_for_state(GRANTED_TOPIC, MQTT_SUBSCRIPTION_ACTIVE));
 }
 
+/* A successful publish only queued the message: a tracked one tells whether
+ * the broker acknowledged it or the session ended first. */
+static void test_a_tracked_publication_reports_delivery_or_loss(void)
+{
+	mqtt_publish_ticket_t ticket = 0;
+
+	TEST_ASSERT_TRUE(mqtt_app_subscribe_persistent(GRANTED_TOPIC, 1,
+						       on_message));
+	start_client();
+	TEST_ASSERT_TRUE(
+		wait_for_state(GRANTED_TOPIC, MQTT_SUBSCRIPTION_ACTIVE));
+
+	TEST_ASSERT_TRUE(mqtt_app_publish_tracked("hq/test/pub", "a", false,
+						  &ticket));
+	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_DELIVERED, wait_for_publish(ticket));
+	/* Reported once. */
+	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_LOST,
+			      mqtt_app_publish_state(ticket));
+
+	/* Sent, never read: the session drops with the PUBACK outstanding. */
+	s_broker_pause = true;
+	while (!s_broker_paused)
+		(void)osal_task_delay_ms(1);
+	TEST_ASSERT_TRUE(mqtt_app_publish_tracked("hq/test/pub", "b", false,
+						  &ticket));
+	(void)osal_task_delay_ms(100);
+	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_PENDING,
+			      mqtt_app_publish_state(ticket));
+	s_broker_drop = true;
+	s_broker_pause = false;
+	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_LOST, wait_for_publish(ticket));
+
+	/* Accepted without a session: the transport thread discards it. */
+	for (uint32_t waited = 0;
+	     waited < WAIT_TOTAL_MS && mqtt_app_is_connected();
+	     waited += WAIT_STEP_MS)
+		(void)osal_task_delay_ms(WAIT_STEP_MS);
+	TEST_ASSERT_TRUE(mqtt_app_publish_tracked("hq/test/pub", "c", false,
+						  &ticket));
+	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_LOST, wait_for_publish(ticket));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
 	RUN_TEST(test_refusal_is_reported_and_retried_on_reconnect);
 	RUN_TEST(test_refused_blocking_subscribe_fails);
 	RUN_TEST(test_subscribe_not_sent_on_reconnect_is_retried);
+	RUN_TEST(test_a_tracked_publication_reports_delivery_or_loss);
 	return UNITY_END();
 }

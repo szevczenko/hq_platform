@@ -2111,6 +2111,9 @@ if(NOT ESP_PLATFORM)
 
     target_compile_options(hq_nodered_tests PRIVATE
       -Wall -Wextra -Werror -Wpedantic)
+    # The suite observes the timer callbacks of the bridge.
+    target_link_options(hq_nodered_tests PRIVATE
+      -Wl,--wrap=osal_timer_create)
 
     target_link_libraries(hq_nodered_tests
       hq_osal

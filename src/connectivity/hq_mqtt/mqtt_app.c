@@ -180,6 +180,19 @@ static osal_mutex_id_t mqtt_registry_lock = NULL;
 static volatile uint8_t mqtt_registry_lock_state =
 	0; /* 0=uninit,1=creating,2=ready */
 
+/* A publication of mqtt_app_publish_tracked(). */
+typedef struct {
+	/* 0 marks a free entry. */
+	mqtt_publish_ticket_t ticket;
+	/* Packet ID the PUBACK will carry, 0 while it is not sent. */
+	uint16_t packet_id;
+	/* mqtt_publish_state_t. */
+	uint8_t state;
+} mqtt_tracked_publish_t;
+
+/* Guarded by mqtt_sub_lock, like the sequence its tickets are taken from. */
+static mqtt_tracked_publish_t mqtt_tracked[MQTT_APP_TRACKED_PUBLISHES_MAX];
+
 static mqtt_state_t mqtt_state = { 0 };
 static mqtt_timers_t mqtt_timers = { 0 };
 static mqtt_sync_t mqtt_sync = { 0 };
@@ -1008,6 +1021,78 @@ static void unsuback_timer_callback(osal_timer_id_t timer_id)
 	mqtt_queue_cmd_wakeup(MQTT_CMD_TYPE_UNSUBACK_TIMEOUT);
 }
 
+/* ---------- Tracked publications ------------------------------------------ */
+
+static mqtt_tracked_publish_t *find_tracked(mqtt_publish_ticket_t ticket)
+{
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		if (mqtt_tracked[i].ticket == ticket)
+			return &mqtt_tracked[i];
+	}
+	return NULL;
+}
+
+/* A free entry, else the oldest finished one; NULL while all are pending.
+ * The caller holds mqtt_sub_lock. */
+static mqtt_tracked_publish_t *tracked_room(void)
+{
+	mqtt_tracked_publish_t *room = find_tracked(0);
+
+	if (room != NULL)
+		return room;
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		mqtt_tracked_publish_t *entry = &mqtt_tracked[i];
+
+		if (entry->state != MQTT_PUBLISH_PENDING &&
+		    (room == NULL || entry->ticket < room->ticket))
+			room = entry;
+	}
+	return room;
+}
+
+static void note_publish_sent(mqtt_publish_ticket_t ticket, bool sent,
+			      uint16_t packet_id)
+{
+	mqtt_tracked_publish_t *entry;
+
+	if (ticket == 0 || !mqtt_sub_lock_take())
+		return;
+	entry = find_tracked(ticket);
+	if (entry != NULL) {
+		entry->packet_id = packet_id;
+		entry->state = sent ? MQTT_PUBLISH_PENDING : MQTT_PUBLISH_LOST;
+	}
+	mqtt_sub_lock_give();
+}
+
+static void note_puback(uint16_t packet_id)
+{
+	if (packet_id == 0 || !mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		mqtt_tracked_publish_t *entry = &mqtt_tracked[i];
+
+		if (entry->ticket != 0 && entry->packet_id == packet_id &&
+		    entry->state == MQTT_PUBLISH_PENDING)
+			entry->state = MQTT_PUBLISH_DELIVERED;
+	}
+	mqtt_sub_lock_give();
+}
+
+/* The session ended: nothing unacknowledged is known to have arrived. */
+static void lose_pending_publishes(void)
+{
+	if (!mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		if (mqtt_tracked[i].state == MQTT_PUBLISH_PENDING) {
+			mqtt_tracked[i].packet_id = 0;
+			mqtt_tracked[i].state = MQTT_PUBLISH_LOST;
+		}
+	}
+	mqtt_sub_lock_give();
+}
+
 /* ---------- Queue and wakeup helpers -------------------------------------- */
 
 static void mqtt_queue_cmd(mqtt_cmd_type_t type)
@@ -1177,6 +1262,7 @@ static void mqtt_disconnected(mqtt_disconnect_reason_t reason)
 	mqtt_acks.unsuback_packet_id = 0;
 	discard_pending_unsubs();
 	forget_subscription_acks();
+	lose_pending_publishes();
 	osal_log_warning("MQTT disconnected");
 
 	(void)osal_timer_stop(mqtt_timers.reconnect, 0);
@@ -1233,6 +1319,7 @@ static void mqtt_disconnect_internal(bool preserve_pending_candidate)
 	mqtt_acks.unsuback_packet_id = 0;
 	discard_pending_unsubs();
 	forget_subscription_acks();
+	lose_pending_publishes();
 
 	if (was_connected)
 		mqtt_notify_disconnect(MQTT_DISCONNECT_REASON_EXPLICIT);
@@ -1296,8 +1383,11 @@ static void handle_cmd_apply_config(void)
 
 static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 {
+	uint16_t packet_id = 0;
+
 	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT publish skipped: disconnected");
+		note_publish_sent(cmd->order, false, 0);
 		return;
 	}
 
@@ -1313,10 +1403,12 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 
 	mqtt_state.retries = 0;
 
-	(void)hq_mqtt_backend_publish(mqtt_state.session,
-				      mqtt_state.publish_topic,
-				      mqtt_state.publish_message, cmd->qos,
-				      cmd->retain);
+	bool sent = hq_mqtt_backend_publish(mqtt_state.session,
+					    mqtt_state.publish_topic,
+					    mqtt_state.publish_message,
+					    cmd->qos, cmd->retain, &packet_id);
+
+	note_publish_sent(cmd->order, sent, packet_id);
 
 	if (cmd->qos == 1)
 		(void)osal_timer_start(mqtt_timers.puback, 0);
@@ -1708,6 +1800,7 @@ static void mqtt_backend_event_cb(const hq_mqtt_backend_event_t *event,
 		break;
 
 	case HQ_MQTT_BACKEND_EVENT_PUBACK:
+		note_puback(event->packet_id);
 		mqtt_acks.puback_received = true;
 		(void)osal_timer_stop(mqtt_timers.puback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.puback);
@@ -1948,6 +2041,10 @@ void mqtt_app_deinit(void)
 	 * ones are consumer ownership state and survive for the next connect. */
 	clear_nonpersistent_subscriptions();
 	discard_pending_unsubs();
+	if (mqtt_sub_lock_take()) {
+		memset(mqtt_tracked, 0, sizeof(mqtt_tracked));
+		mqtt_sub_lock_give();
+	}
 
 	/* Reset the state BEFORE the synchronization objects go away: a close
 	 * reported from here on finds closing_session cleared and is dropped as
@@ -2221,9 +2318,12 @@ mqtt_subscription_state_t mqtt_app_subscription_state(const char *topic)
 	return state;
 }
 
-bool mqtt_app_publish(const char *topic, const char *message, int qos,
-		      bool retain)
+/* Queue one publication; a non-NULL @p out_ticket tracks it. */
+static bool queue_publish(const char *topic, const char *message, int qos,
+			  bool retain, mqtt_publish_ticket_t *out_ticket)
 {
+	mqtt_tracked_publish_t *tracked = NULL;
+
 	if (!mqtt_state.initialized || !topic || !message)
 		return false;
 
@@ -2239,6 +2339,14 @@ bool mqtt_app_publish(const char *topic, const char *message, int qos,
 	if (!mqtt_sub_lock_take())
 		return false;
 
+	if (out_ticket != NULL) {
+		tracked = tracked_room();
+		if (tracked == NULL) {
+			mqtt_sub_lock_give();
+			return false;
+		}
+	}
+
 	cmd.type = MQTT_CMD_TYPE_PUBLISH;
 	cmd.order = ++mqtt_sub_generation;
 	strncpy(cmd.topic, topic, sizeof(cmd.topic) - 1);
@@ -2252,10 +2360,47 @@ bool mqtt_app_publish(const char *topic, const char *message, int qos,
 		mqtt_sub_lock_give();
 		return false;
 	}
+	if (tracked != NULL) {
+		tracked->ticket = cmd.order;
+		tracked->packet_id = 0;
+		tracked->state = MQTT_PUBLISH_PENDING;
+		*out_ticket = cmd.order;
+	}
 	mqtt_sub_lock_give();
 
 	hq_mqtt_backend_wakeup();
 	return true;
+}
+
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+		      bool retain)
+{
+	return queue_publish(topic, message, qos, retain, NULL);
+}
+
+bool mqtt_app_publish_tracked(const char *topic, const char *message,
+			      bool retain, mqtt_publish_ticket_t *out_ticket)
+{
+	if (out_ticket == NULL)
+		return false;
+	return queue_publish(topic, message, 1, retain, out_ticket);
+}
+
+mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket)
+{
+	mqtt_publish_state_t state = MQTT_PUBLISH_LOST;
+	mqtt_tracked_publish_t *entry;
+
+	if (ticket == 0 || !mqtt_sub_lock_take())
+		return state;
+	entry = find_tracked(ticket);
+	if (entry != NULL) {
+		state = (mqtt_publish_state_t)entry->state;
+		if (state != MQTT_PUBLISH_PENDING)
+			memset(entry, 0, sizeof(*entry));
+	}
+	mqtt_sub_lock_give();
+	return state;
 }
 
 bool mqtt_app_post_data(const char *topic, const char *message, int qos)

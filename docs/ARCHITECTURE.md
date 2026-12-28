@@ -123,7 +123,10 @@ Consequences visible in the current tree:
   subscription with the `command_payload` envelope and its result on
   `.../cmd/<name>/res`, and `READY` once `meta` is published. Each child has
   its own command subscription, and a subscription the broker refuses is
-  counted in the integration status. A command is
+  counted in the integration status. A removed child keeps its slot until the
+  broker acknowledged the clears of its retained topics
+  (`mqtt_app_publish_tracked()`), and retries run on a task of the component
+  that its timer only wakes. A command is
   idempotent: the last `HQ_NODERED_COMMAND_WINDOW` `command_id` values (default
   16) are kept with their results and a duplicate is answered from the window,
   and a command whose `expires_at` lies in the past is rejected with code
