@@ -933,7 +933,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes.
 
-## [ ] TASK-697 — Restore the escape-room tests dropped in TASK-643
+## [x] TASK-697 — Restore the escape-room tests dropped in TASK-643
 
 TASK-643 required every case to be ported; 11 of 17 were removed.
 
