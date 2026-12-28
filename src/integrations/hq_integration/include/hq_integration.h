@@ -808,7 +808,15 @@ hq_integration_result_t
 hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 				       void *user_data);
 
-/** Remove only the listener with the given handler/user-data pair. */
+/**
+ * @brief Remove only the listener with the given handler/user-data pair.
+ *
+ * The Node-RED integration returns only when no call of the removed listener
+ * is running, so @p user_data may be released afterwards; the caller must
+ * therefore not hold a lock the listener takes. The same holds for removing
+ * all listeners with a NULL handler. A removal made from within a heartbeat
+ * listener does not wait.
+ */
 hq_integration_result_t
 hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 					void *user_data);

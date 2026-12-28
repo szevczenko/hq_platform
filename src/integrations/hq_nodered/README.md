@@ -113,7 +113,9 @@ The heartbeat subscription belongs to the room: when `room_id` is configured,
 `hq/v1/<site_id>/<room_id>/gm/heartbeat` (QoS 0); without a `room_id` no
 heartbeat subscription is made. Every message is validated as a
 `heartbeat_payload` of `contracts/mqtt.asyncapi.yaml` (`v` = 1, integer `ts` and
-`seq`, optional string `gm_id`, no unknown members). A valid heartbeat moves the
+`seq`, optional string `gm_id`, no unknown members).
+`hq_integration_off_controller_heartbeat()` returns only when no call of the
+removed handler is running (except when a handler removes a listener itself). A valid heartbeat moves the
 wall clock and is delivered to the handler registered with
 `hq_integration_on_controller_heartbeat()`; a malformed message is ignored and
 neither moves the clock nor reaches the handler.
@@ -214,10 +216,11 @@ on `hq/v1/<site_id>/<device_id>/event`, QoS 1 and never retained:
   `4294967295` is the last one of a boot and the next publication is refused
   with `HQ_INTEGRATION_ERR_NO_RESOURCE`, because an `event_id` numbered 1 again
   would be taken for the first event of this boot and dropped as a duplicate;
-* `event_id` is `<boot id>-<seq>`. The boot id is the uptime in milliseconds at
-  `hq_integration_init()` in eight hex digits, the rule `examples/escape_room`
-  keeps for its events: it is the half that keeps the first event of a restart
-  from being de-duplicated as the last event of the previous boot.
+* `event_id` is `<boot id>-<seq>`. The boot id is a random 32-bit number drawn
+  at `hq_integration_init()` (`esp_random()` on ESP, `getrandom()` on POSIX) in
+  eight hex digits: it is the half that keeps the first event of a restart from
+  being de-duplicated as an event of the previous boot;
+* events may be published from several threads: each gets its own `seq`.
 
 A missing or unusable `entity` or `name`, a `data` document that is not a JSON
 object and a document larger than one MQTT message are rejected with
