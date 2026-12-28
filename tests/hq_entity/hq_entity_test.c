@@ -106,12 +106,14 @@ static const hq_entity_command_desc_t lamp_commands[] = {
 	{
 		.id = "set",
 		.wire_name = "lamp.set",
+		.drives_output = true,
 		.params = lamp_set_params,
 		.param_count = sizeof(lamp_set_params) / sizeof(lamp_set_params[0]),
 	},
 	{
 		.id = "pulse",
 		.wire_name = "lamp.pulse",
+		.drives_output = true,
 	},
 };
 
@@ -558,6 +560,253 @@ static void test_game_active_and_failsafe(void)
 	TEST_ASSERT_EQUAL_UINT(2u, meter_recorder.calls);
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_clear_failsafe(&dev));
 	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
+}
+
+static hq_entity_status_t dispatch_game(hq_entity_t *dev, bool active,
+					hq_entity_command_result_t *result)
+{
+	hq_entity_value_t param = {
+		.id = "active",
+		.type = HQ_ENTITY_VALUE_BOOL,
+		.as.boolean = active,
+	};
+
+	return hq_entity_dispatch(dev, "game", &param, 1u, result);
+}
+
+static void test_game_command_sets_the_flag_and_keeps_the_latch(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
+	hq_entity_command_result_t result = { 0 };
+	hq_entity_value_t wrong = {
+		.id = "active",
+		.type = HQ_ENTITY_VALUE_UINT,
+		.as.uint_value = 1u,
+	};
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, dispatch_game(&dev, true, &result));
+	TEST_ASSERT_EQUAL_STRING("ok", result.code);
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, dispatch_game(&dev, false, &result));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_dispatch(&dev, "game", NULL, 0u, &result));
+	TEST_ASSERT_EQUAL_STRING("invalid_param", result.code);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_dispatch(&dev, "game", &wrong, 1u, &result));
+	TEST_ASSERT_FALSE(hq_entity_is_game_active(&dev));
+}
+
+static void test_game_command_is_offered_to_the_device_handler_first(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
+	command_recorder_t recorder = { 0 };
+	hq_entity_command_result_t result = { 0 };
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&dev, NULL, record_command,
+							 &recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, dispatch_game(&dev, true, &result));
+	TEST_ASSERT_EQUAL_UINT(1u, recorder.calls);
+	TEST_ASSERT_EQUAL_STRING("game", recorder.command->wire_name);
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
+
+	recorder.status = HQ_ENTITY_ERR_REJECTED;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_REJECTED,
+			      dispatch_game(&dev, false, &result));
+	TEST_ASSERT_EQUAL_STRING("rejected", result.code);
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
+}
+
+typedef struct {
+	failsafe_recorder_t reset;
+	unsigned state_reports;
+} reset_recorder_t;
+
+static void count_state_report(hq_entity_t *dev, const char *entity,
+			       const char *field,
+			       const hq_entity_value_t *value, void *user)
+{
+	reset_recorder_t *recorder = user;
+
+	(void)dev;
+	(void)entity;
+	(void)field;
+	(void)value;
+	recorder->state_reports++;
+}
+
+static void test_reset_clears_the_latch_calls_hooks_and_reports_state(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
+	failsafe_recorder_t failsafe = { 0 };
+	reset_recorder_t recorder = { 0 };
+	command_recorder_t handler = { 0 };
+	hq_entity_command_result_t result = { 0 };
+	hq_entity_value_t unexpected = {
+		.id = "active",
+		.type = HQ_ENTITY_VALUE_BOOL,
+	};
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&dev, NULL, record_command,
+							 &handler));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_reset(&dev, "meter", record_failsafe,
+						 &recorder.reset));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_failsafe(&dev, "lamp", record_failsafe,
+						    &failsafe));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_state_change(&dev, count_state_report,
+							&recorder));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_set_game_active(&dev, true));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_INVALID_PARAM,
+			      hq_entity_dispatch(&dev, "reset", &unexpected, 1u,
+						 &result));
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&dev));
+
+	/* Clearing by the application calls no hook. */
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_clear_failsafe(&dev));
+	TEST_ASSERT_EQUAL_UINT(0u, recorder.reset.calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&dev, "reset", NULL, 0u, &result));
+	TEST_ASSERT_EQUAL_STRING("ok", result.code);
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&dev));
+	TEST_ASSERT_EQUAL_UINT(1u, recorder.reset.calls);
+	TEST_ASSERT_EQUAL_STRING("meter", recorder.reset.entity->id);
+	TEST_ASSERT_FALSE(recorder.reset.flag_during_call);
+	TEST_ASSERT_EQUAL_UINT(2u, failsafe.calls);
+	TEST_ASSERT_EQUAL_UINT(TEST_STATE_COUNT, recorder.state_reports);
+	TEST_ASSERT_EQUAL_UINT(0u, handler.calls);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_reset(&dev, "meter", NULL, NULL));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&dev, "reset", NULL, 0u, &result));
+	TEST_ASSERT_EQUAL_UINT(1u, recorder.reset.calls);
+}
+
+static void test_latch_rejects_commands_that_drive_an_output(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_VALUE_CAPACITY];
+	command_recorder_t lamp = { 0 };
+	command_recorder_t device = { 0 };
+	hq_entity_command_result_t result = { 0 };
+	hq_entity_value_t on = {
+		.id = "on", .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = true,
+	};
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      init_device(&dev, storage, TEST_VALUE_CAPACITY));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&dev, "lamp", record_command,
+							 &lamp));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_register_handler(&dev, NULL, record_command,
+							 &device));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_REJECTED,
+			      hq_entity_dispatch(&dev, "lamp.set", &on, 1u, &result));
+	TEST_ASSERT_EQUAL_STRING("failsafe", result.code);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_ERR_REJECTED,
+			      hq_entity_dispatch(&dev, "lamp.pulse", NULL, 0u,
+						 &result));
+	TEST_ASSERT_EQUAL_STRING("failsafe", result.code);
+	TEST_ASSERT_EQUAL_UINT(0u, lamp.calls);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&dev, "identify", NULL, 0u, &result));
+	TEST_ASSERT_EQUAL_UINT(1u, device.calls);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&dev, "reset", NULL, 0u, &result));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&dev, "lamp.set", &on, 1u, &result));
+	TEST_ASSERT_EQUAL_UINT(1u, lamp.calls);
+}
+
+typedef struct {
+	char order[8];
+	size_t length;
+} hook_order_t;
+
+static void record_param_hook(hq_entity_t *dev, const hq_entity_desc_t *entity,
+			      const hq_entity_field_desc_t *param,
+			      const hq_entity_value_t *value, void *user)
+{
+	hook_order_t *order = user;
+
+	(void)dev;
+	(void)entity;
+	(void)param;
+	(void)value;
+	order->order[order->length++] = 'p';
+}
+
+static void record_failsafe_hook(hq_entity_t *dev,
+				 const hq_entity_desc_t *entity, void *user)
+{
+	hook_order_t *order = user;
+
+	(void)dev;
+	(void)entity;
+	order->order[order->length++] = 'f';
+}
+
+static void test_configure_while_latched_reapplies_the_failsafe_hook(void)
+{
+	hq_entity_t dev;
+	hq_entity_value_t storage[TEST_PARAM_STORAGE_COUNT];
+	hook_order_t order = { 0 };
+	hq_entity_command_result_t result = { 0 };
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_init(&dev, &parameter_device_desc, storage,
+					     TEST_PARAM_STORAGE_COUNT));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_param_changed(&dev, "lamp",
+							 record_param_hook,
+							 &order));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_on_failsafe(&dev, "lamp",
+						    record_failsafe_hook, &order));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "mode", "on",
+						 &result));
+	TEST_ASSERT_EQUAL_STRING("p", order.order);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&dev));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "mode", "hold",
+						 &result));
+	TEST_ASSERT_EQUAL_STRING("ok", result.code);
+	TEST_ASSERT_EQUAL_STRING("pfpf", order.order);
+
+	/* An unchanged value reaches neither hook. */
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      dispatch_configure(&dev, "lamp", "mode", "hold",
+						 &result));
+	TEST_ASSERT_EQUAL_STRING("pfpf", order.order);
 }
 
 static void test_defaults_and_caller_storage_layout(void)
@@ -1457,6 +1706,11 @@ int main(void)
 {
 	UNITY_BEGIN();
 	RUN_TEST(test_game_active_and_failsafe);
+	RUN_TEST(test_game_command_sets_the_flag_and_keeps_the_latch);
+	RUN_TEST(test_game_command_is_offered_to_the_device_handler_first);
+	RUN_TEST(test_reset_clears_the_latch_calls_hooks_and_reports_state);
+	RUN_TEST(test_latch_rejects_commands_that_drive_an_output);
+	RUN_TEST(test_configure_while_latched_reapplies_the_failsafe_hook);
 	RUN_TEST(test_defaults_and_caller_storage_layout);
 	RUN_TEST(test_typed_setters_and_getters);
 	RUN_TEST(test_callback_only_for_real_changes);

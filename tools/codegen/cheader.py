@@ -380,7 +380,9 @@ def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
         if len(event_definitions) != len(entity.events):
             event_definitions = tuple(Event(id=event_id) for event_id in entity.events)
         out.extend(_render_entity_events(names["events"], event_definitions))
-        out.extend(_render_entity_commands(names["commands"], entity.commands))
+        out.extend(
+            _render_entity_commands(names["commands"], entity.commands, entity.type)
+        )
         out.extend(_render_entity_fields(names["parameters"], entity.parameters, stored=True))
         entities.append((entity, names))
 
@@ -522,7 +524,13 @@ def _render_entity_events(name: str, events: Sequence[Event]) -> list[str]:
     return out
 
 
-def _render_entity_commands(name: str, commands: Sequence[Command]) -> list[str]:
+#: Commands, by entity type, that move an output.
+_OUTPUT_DRIVING_COMMANDS = {"output": ("set", "pulse")}
+
+
+def _render_entity_commands(
+    name: str, commands: Sequence[Command], entity_type: str = ""
+) -> list[str]:
     out: list[str] = []
     for command in commands:
         out.extend(_render_entity_fields(_entity_params_name(name, command), command.params))
@@ -537,6 +545,8 @@ def _render_entity_commands(name: str, commands: Sequence[Command]) -> list[str]
         out.append(f"\t\t.description = {_c_string(command.description)},")
         out.append(f"\t\t.params = {_table_pointer(params_name, len(command.params))},")
         out.append(f"\t\t.param_count = {len(command.params)}u,")
+        if command.id in _OUTPUT_DRIVING_COMMANDS.get(entity_type, ()):
+            out.append("\t\t.drives_output = true,")
         out.append("\t},")
     out.append("};")
     out.append("")

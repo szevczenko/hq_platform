@@ -551,6 +551,19 @@ static void test_failsafe_hold_preserves_either_state(void)
 	assert_output_state(false, 70u);
 }
 
+static void test_failsafe_parameter_change_while_latched_moves_the_output(void)
+{
+	init_output();
+	dispatch_set(true, true, 60u);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	assert_output_state(false, 60u);
+
+	set_failsafe("on");
+	assert_output_state(true, 60u);
+	set_failsafe("off");
+	assert_output_state(false, 60u);
+}
+
 static void test_input_emits_events_only_after_debounced_edges(void)
 {
 	bool active = true;
@@ -707,6 +720,7 @@ int main(void)
 	RUN_TEST(test_failsafe_off_turns_output_off);
 	RUN_TEST(test_failsafe_on_turns_output_on);
 	RUN_TEST(test_failsafe_hold_preserves_either_state);
+	RUN_TEST(test_failsafe_parameter_change_while_latched_moves_the_output);
 	RUN_TEST(test_input_emits_events_only_after_debounced_edges);
 	RUN_TEST(test_rfid_emits_once_per_presentation_and_on_removal);
 	RUN_TEST(test_rfid_ignores_invalid_uid_lengths);

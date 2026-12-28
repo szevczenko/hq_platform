@@ -96,15 +96,19 @@ static bool hq_entity_find_command(const hq_entity_t *dev, const char *wire_name
 	return false;
 }
 
+static bool hq_entity_slot_used(const hq_entity_handler_slot_t *slot)
+{
+	return slot->fn != NULL || slot->on_param_changed != NULL ||
+	       slot->on_failsafe != NULL || slot->on_reset != NULL;
+}
+
 static hq_entity_handler_slot_t *
 hq_entity_find_handler_slot(hq_entity_t *dev, const hq_entity_desc_t *entity)
 {
 	size_t index;
 
 	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
-		if ((dev->handlers[index].fn != NULL ||
-		     dev->handlers[index].on_param_changed != NULL ||
-		     dev->handlers[index].on_failsafe != NULL) &&
+		if (hq_entity_slot_used(&dev->handlers[index]) &&
 		    dev->handlers[index].entity == entity) {
 			return &dev->handlers[index];
 		}
@@ -709,6 +713,10 @@ static hq_entity_status_t hq_entity_commit_param(
 		slot->on_param_changed(dev, ref->entity, ref->field, current,
 				       slot->on_param_changed_user);
 	}
+	if (dev->failsafe && slot != NULL && ref->entity != NULL &&
+	    slot->on_failsafe != NULL) {
+		slot->on_failsafe(dev, ref->entity, slot->on_failsafe_user);
+	}
 	return HQ_ENTITY_OK;
 }
 
@@ -859,9 +867,7 @@ hq_entity_status_t hq_entity_on_param_changed(
 			return HQ_ENTITY_OK;
 		}
 		for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
-			if (dev->handlers[index].fn == NULL &&
-			    dev->handlers[index].on_param_changed == NULL &&
-			    dev->handlers[index].on_failsafe == NULL) {
+			if (!hq_entity_slot_used(&dev->handlers[index])) {
 				free_slot = &dev->handlers[index];
 				break;
 			}
@@ -874,8 +880,7 @@ hq_entity_status_t hq_entity_on_param_changed(
 	}
 	slot->on_param_changed = fn;
 	slot->on_param_changed_user = fn != NULL ? user : NULL;
-	if (slot->fn == NULL && slot->on_param_changed == NULL &&
-	    slot->on_failsafe == NULL) {
+	if (!hq_entity_slot_used(slot)) {
 		memset(slot, 0, sizeof(*slot));
 	}
 	return HQ_ENTITY_OK;
@@ -906,9 +911,7 @@ hq_entity_status_t hq_entity_on_failsafe(hq_entity_t *dev, const char *entity,
 			return HQ_ENTITY_OK;
 		}
 		for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
-			if (dev->handlers[index].fn == NULL &&
-			    dev->handlers[index].on_param_changed == NULL &&
-			    dev->handlers[index].on_failsafe == NULL) {
+			if (!hq_entity_slot_used(&dev->handlers[index])) {
 				free_slot = &dev->handlers[index];
 				break;
 			}
@@ -921,8 +924,49 @@ hq_entity_status_t hq_entity_on_failsafe(hq_entity_t *dev, const char *entity,
 	}
 	slot->on_failsafe = fn;
 	slot->on_failsafe_user = fn != NULL ? user : NULL;
-	if (slot->fn == NULL && slot->on_param_changed == NULL &&
-	    slot->on_failsafe == NULL) {
+	if (!hq_entity_slot_used(slot)) {
+		memset(slot, 0, sizeof(*slot));
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t hq_entity_on_reset(hq_entity_t *dev, const char *entity,
+				      hq_entity_reset_fn_t fn, void *user)
+{
+	const hq_entity_desc_t *desc;
+	hq_entity_handler_slot_t *slot;
+	hq_entity_status_t status;
+	size_t index;
+
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (entity == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = hq_entity_find_entity(dev, entity, &desc);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	slot = hq_entity_find_handler_slot(dev, desc);
+	if (slot == NULL) {
+		if (fn == NULL) {
+			return HQ_ENTITY_OK;
+		}
+		for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
+			if (!hq_entity_slot_used(&dev->handlers[index])) {
+				slot = &dev->handlers[index];
+				break;
+			}
+		}
+		if (slot == NULL) {
+			return HQ_ENTITY_ERR_INSUFFICIENT_STORAGE;
+		}
+		slot->entity = desc;
+	}
+	slot->on_reset = fn;
+	slot->on_reset_user = fn != NULL ? user : NULL;
+	if (!hq_entity_slot_used(slot)) {
 		memset(slot, 0, sizeof(*slot));
 	}
 	return HQ_ENTITY_OK;
@@ -1055,8 +1099,7 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 	if (slot != NULL) {
 		slot->fn = fn;
 		slot->user = fn != NULL ? user : NULL;
-		if (slot->fn == NULL && slot->on_param_changed == NULL &&
-		    slot->on_failsafe == NULL) {
+		if (!hq_entity_slot_used(slot)) {
 			memset(slot, 0, sizeof(*slot));
 		}
 		return HQ_ENTITY_OK;
@@ -1065,9 +1108,7 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
 		return HQ_ENTITY_OK;
 	}
 	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
-		if (dev->handlers[index].fn == NULL &&
-		    dev->handlers[index].on_param_changed == NULL &&
-		    dev->handlers[index].on_failsafe == NULL) {
+		if (!hq_entity_slot_used(&dev->handlers[index])) {
 			free_slot = &dev->handlers[index];
 			break;
 		}
@@ -1227,6 +1268,93 @@ static hq_entity_status_t hq_entity_configure(
 				       "invalid_param");
 }
 
+static const hq_entity_field_desc_t hq_entity_game_params[] = {
+	{ .id = "active", .type = HQ_ENTITY_VALUE_BOOL, .required = true },
+};
+
+static const hq_entity_command_desc_t hq_entity_game_command = {
+	.id = "game",
+	.wire_name = "game",
+	.params = hq_entity_game_params,
+	.param_count = 1u,
+};
+
+static hq_entity_status_t hq_entity_game(hq_entity_t *dev,
+					 const hq_entity_value_t *params,
+					 size_t count,
+					 hq_entity_command_result_t *result)
+{
+	hq_entity_handler_slot_t *slot;
+
+	if ((count > 0u && params == NULL) ||
+	    !hq_entity_valid_params(&hq_entity_game_command, params, count)) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+					       "invalid_param");
+	}
+	slot = hq_entity_find_handler_slot(dev, NULL);
+	if (slot != NULL && slot->fn != NULL) {
+		result->code = "ok";
+		if (slot->fn(dev, NULL, &hq_entity_game_command, params, count,
+			     result, slot->user) != HQ_ENTITY_OK) {
+			result->code = "rejected";
+			return HQ_ENTITY_ERR_REJECTED;
+		}
+	}
+	dev->game_active = params[0].as.boolean;
+	result->code = "ok";
+	result->error = NULL;
+	return HQ_ENTITY_OK;
+}
+
+/* Tells the state-change callback the current value of every state field. */
+static void hq_entity_report_state(hq_entity_t *dev)
+{
+	size_t offset = 0;
+	size_t entity_index;
+
+	for (entity_index = 0; entity_index < dev->desc->entity_count;
+	     entity_index++) {
+		const hq_entity_desc_t *entity = &dev->desc->entities[entity_index];
+		size_t field_index;
+
+		for (field_index = 0; field_index < entity->state_count;
+		     field_index++) {
+			if (dev->on_state_change != NULL) {
+				dev->on_state_change(
+					dev, entity->id,
+					entity->state[field_index].id,
+					&dev->storage[offset + field_index],
+					dev->on_state_change_user);
+			}
+		}
+		offset += entity->state_count;
+	}
+}
+
+static hq_entity_status_t hq_entity_reset_device(
+	hq_entity_t *dev, size_t count, hq_entity_command_result_t *result)
+{
+	size_t index;
+
+	if (count != 0u) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+					       "invalid_param");
+	}
+	/* Cleared first: a reset hook may move its output. */
+	dev->failsafe = false;
+	for (index = 0; index < HQ_ENTITY_MAX_HANDLERS; index++) {
+		hq_entity_handler_slot_t *slot = &dev->handlers[index];
+
+		if (slot->entity != NULL && slot->on_reset != NULL) {
+			slot->on_reset(dev, slot->entity, slot->on_reset_user);
+		}
+	}
+	hq_entity_report_state(dev);
+	result->code = "ok";
+	result->error = NULL;
+	return HQ_ENTITY_OK;
+}
+
 hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 				      const hq_entity_value_t *params, size_t count,
 				      hq_entity_command_result_t *result)
@@ -1249,6 +1377,12 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 	if (strcmp(wire_name, "configure") == 0) {
 		return hq_entity_configure(dev, params, count, result);
 	}
+	if (strcmp(wire_name, "game") == 0) {
+		return hq_entity_game(dev, params, count, result);
+	}
+	if (strcmp(wire_name, "reset") == 0) {
+		return hq_entity_reset_device(dev, count, result);
+	}
 	if (!hq_entity_find_command(dev, wire_name, &entity, &command)) {
 		return hq_entity_command_error(result, HQ_ENTITY_ERR_UNKNOWN_COMMAND,
 					       "unknown_command");
@@ -1257,6 +1391,10 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 	    !hq_entity_valid_params(command, params, count)) {
 		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
 					       "invalid_param");
+	}
+	if (dev->failsafe && command->drives_output) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_REJECTED,
+					       "failsafe");
 	}
 	slot = hq_entity_find_handler_slot(dev, entity);
 	if (slot == NULL || slot->fn == NULL) {

@@ -57,6 +57,8 @@ typedef struct hq_entity_command_desc {
 	const char *description;
 	const hq_entity_field_desc_t *params;
 	size_t param_count;
+	/* The command moves an output; it is rejected while fail-safe is latched. */
+	bool drives_output;
 } hq_entity_command_desc_t;
 
 typedef struct hq_entity_event_desc {
@@ -110,7 +112,8 @@ typedef enum hq_entity_status {
 
 /**
  * Command outcome for a transport adapter.  code is one of the static strings
- * "ok", "unknown_command", "invalid_param" or "rejected".  A handler may set
+ * "ok", "unknown_command", "invalid_param", "rejected" or "failsafe".  A
+ * handler may set
  * error to a short lived string when it rejects a command; dispatch never
  * frees or modifies that string.
  */
@@ -159,6 +162,10 @@ typedef void (*hq_entity_param_change_fn_t)(
 typedef void (*hq_entity_failsafe_fn_t)(hq_entity_t *dev,
 					const hq_entity_desc_t *entity, void *user);
 
+/** Reset hook belonging to an entity handler slot. */
+typedef void (*hq_entity_reset_fn_t)(hq_entity_t *dev,
+				     const hq_entity_desc_t *entity, void *user);
+
 /**
  * Injected persistent parameter storage.  Keys are <entity>.<param> for an
  * entity parameter and <param> for a device parameter.  load returns
@@ -197,6 +204,8 @@ typedef struct hq_entity_handler_slot {
 	void *on_param_changed_user;
 	hq_entity_failsafe_fn_t on_failsafe;
 	void *on_failsafe_user;
+	hq_entity_reset_fn_t on_reset;
+	void *on_reset_user;
 } hq_entity_handler_slot_t;
 
 /**
@@ -266,7 +275,9 @@ hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
  * optional, but must match param when present.  Types, numeric ranges, finite
  * floats, string lengths and enum domains are validated before storage or callbacks are
  * touched.  A real change is saved first, then committed and reported through
- * on_param_changed; an unchanged value does neither.
+ * on_param_changed; an unchanged value does neither.  While fail-safe is
+ * latched, a changed entity parameter then calls that entity's fail-safe hook
+ * again, so the new value takes effect at once.
  */
 hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
 					const char *param,
@@ -286,6 +297,13 @@ hq_entity_status_t hq_entity_on_param_changed(
 hq_entity_status_t hq_entity_on_failsafe(hq_entity_t *dev, const char *entity,
 					 hq_entity_failsafe_fn_t fn, void *user);
 
+/**
+ * Register or clear the reset hook for one entity.  The reset command calls it
+ * after it has cleared the fail-safe latch.
+ */
+hq_entity_status_t hq_entity_on_reset(hq_entity_t *dev, const char *entity,
+				      hq_entity_reset_fn_t fn, void *user);
+
 /** Set whether the application considers the game active. */
 hq_entity_status_t hq_entity_set_game_active(hq_entity_t *dev, bool active);
 
@@ -296,7 +314,12 @@ hq_entity_status_t hq_entity_set_game_active(hq_entity_t *dev, bool active);
  */
 hq_entity_status_t hq_entity_enter_failsafe(hq_entity_t *dev);
 
-/** Clear the device fail-safe flag without invoking entity hooks. */
+/**
+ * Clear the device fail-safe latch without invoking entity hooks and without
+ * changing any output or the game-active flag.  The reset command does this;
+ * the application may also call it, for example when the controller heartbeat
+ * returns while the game is still active.  Transport adapters do not.
+ */
 hq_entity_status_t hq_entity_clear_failsafe(hq_entity_t *dev);
 
 /** Return the current device game-active and fail-safe flags. */
@@ -335,7 +358,21 @@ hq_entity_status_t hq_entity_register_handler(hq_entity_t *dev,
  * Validate and synchronously dispatch a command by its descriptor wire_name.
  * The device-wide configure command is handled internally: its string value is
  * converted to the selected parameter's declared type, validated and persisted;
- * it is not passed to a device command handler.  For other commands, unknown or
+ * it is not passed to a device command handler.
+ *
+ * The device-wide game and reset commands are handled internally too, with or
+ * without a descriptor in the device table.  game takes the required bool
+ * "active" and sets the game-active flag.  A registered device-level handler is
+ * called first, so an application can forward the change; if it rejects, the
+ * flag is not set by the runtime.  reset takes no parameters and is not passed
+ * to a handler: it clears the fail-safe latch, calls every entity's reset hook
+ * and then reports every state field through the state-change callback.
+ *
+ * While fail-safe is latched, a valid command whose descriptor has
+ * drives_output set returns HQ_ENTITY_ERR_REJECTED with code "failsafe" and no
+ * handler is called.
+ *
+ * For other commands, unknown or
  * duplicate parameters, missing required parameters, type mismatches,
  * out-of-range numbers and values outside an enum domain return
  * HQ_ENTITY_ERR_INVALID_PARAM without calling the handler.  An unknown wire name

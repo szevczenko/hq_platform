@@ -2287,6 +2287,11 @@ def test_entity_table_compiles_and_describes_all_eight_instances(tmp_path):
         "\t    device->commands[1].param_count != 1u ||\n"
         "\t    strcmp(device->commands[2].wire_name, \"reset\") ||\n"
         "\t    device->commands[2].param_count != 0u) return 12;\n"
+        "\tif (!out->commands[0].drives_output ||\n"
+        "\t    !out->commands[1].drives_output ||\n"
+        "\t    device->commands[0].drives_output ||\n"
+        "\t    device->commands[1].drives_output ||\n"
+        "\t    device->commands[2].drives_output) return 13;\n"
         "\treturn 0;\n"
         "}\n",
         encoding="utf-8",
