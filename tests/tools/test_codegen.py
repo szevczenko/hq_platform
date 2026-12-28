@@ -2623,6 +2623,53 @@ def test_both_generators_give_the_same_error_for_a_bad_cob_id_base(tmp_path):
         assert str(table_error.value) == str(map_error.value)
 
 
+def _event_timer_device(tmp_path, canopen=None):
+    document = base_device()
+    if canopen is not None:
+        document["canopen"] = canopen
+    return _canopen_device(tmp_path, document)
+
+
+def _od_tpdo_timers(device):
+    source = canopen_od.render_object_dictionary(device)["OD.c"]
+    records = re.findall(
+        r"\.COB_IDUsedByTPDO = .*?\.inhibitTime = (\w+),\s*\.eventTimer = (\w+)",
+        source,
+        flags=re.DOTALL,
+    )
+    assert records
+    return set(records)
+
+
+@pytest.mark.parametrize(
+    ("canopen", "expected"),
+    (
+        (None, 1000),
+        ({}, 1000),
+        ({"tpdo_event_timer_ms": 0}, 0),
+        ({"tpdo_event_timer_ms": 250}, 250),
+        ({"tpdo_event_timer_ms": 65535}, 65535),
+    ),
+)
+def test_canopen_od_writes_the_tpdo_event_timer(tmp_path, canopen, expected):
+    device = _event_timer_device(tmp_path, canopen)
+
+    assert _od_tpdo_timers(device) == {("0u", f"{expected}u")}
+
+
+@pytest.mark.parametrize("value", (-1, 65536, 1.5, "1000"))
+def test_canopen_tpdo_event_timer_out_of_range_is_rejected(tmp_path, value):
+    with pytest.raises(contract.ContractError) as error:
+        _event_timer_device(tmp_path, {"tpdo_event_timer_ms": value})
+    assert "tpdo_event_timer_ms" in str(error.value)
+
+
+def test_canopen_tpdo_event_timer_is_part_of_the_contract_revision(tmp_path):
+    first = _event_timer_device(tmp_path / "a", {"tpdo_event_timer_ms": 500})
+    second = _event_timer_device(tmp_path / "b", {"tpdo_event_timer_ms": 600})
+    assert first.contract_rev != second.contract_rev
+
+
 # --------------------------------------------------------------------------
 # CANopen object dictionary generation
 # --------------------------------------------------------------------------

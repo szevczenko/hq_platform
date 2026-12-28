@@ -318,7 +318,14 @@ def _communication_objects(
                     ),
                     _Field("transmissionType", "uint8_t", 1, "ODA_SDO_RW", 2, "0xFEu"),
                     _Field("inhibitTime", "uint16_t", 2, "ODA_SDO_RW | ODA_MB", 3, "0u"),
-                    _Field("eventTimer", "uint16_t", 2, "ODA_SDO_RW | ODA_MB", 5, "0u"),
+                    _Field(
+                        "eventTimer",
+                        "uint16_t",
+                        2,
+                        "ODA_SDO_RW | ODA_MB",
+                        5,
+                        f"{mapping.tpdo_event_timer_ms}u",
+                    ),
                     _Field("SYNCStartValue", "uint8_t", 1, "ODA_SDO_RW", 6, "0u"),
                 ],
             )

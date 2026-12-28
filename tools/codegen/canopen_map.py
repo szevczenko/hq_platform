@@ -13,6 +13,7 @@ from typing import Sequence
 
 from contract import (
     CONFIGURE_COMMAND_ID,
+    DEFAULT_TPDO_EVENT_TIMER_MS,
     Command,
     ContractError,
     DeviceContract,
@@ -121,6 +122,7 @@ class CanopenMapping:
     contract_rev: str
     vendor_id: int
     product_code: int
+    tpdo_event_timer_ms: int
     objects: tuple[ObjectEntry, ...]
     events: tuple[EventMapping, ...]
     tpdos: tuple[TPDO, ...]
@@ -538,6 +540,11 @@ def map_device(device: DeviceContract) -> CanopenMapping:
         contract_rev=device.contract_rev,
         vendor_id=vendor_id,
         product_code=product_code,
+        tpdo_event_timer_ms=(
+            config.tpdo_event_timer_ms
+            if config is not None
+            else DEFAULT_TPDO_EVENT_TIMER_MS
+        ),
         objects=tuple(objects),
         events=tuple(events),
         tpdos=tuple(tpdos),

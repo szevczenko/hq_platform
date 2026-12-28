@@ -39,7 +39,7 @@
   },
   "$defs": {
     "canopen": {
-      "description": "Optional CANopen identity and TPDO5+ COB-ID bases. The product code defaults to the numeric contract revision.",
+      "description": "Optional CANopen identity, TPDO5+ COB-ID bases and TPDO event timer. The product code defaults to the numeric contract revision.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -61,6 +61,13 @@
             "minimum": 0,
             "maximum": 2047
           }
+        },
+        "tpdo_event_timer_ms": {
+          "description": "Period after which every TPDO is repeated without a change, in milliseconds; 0 turns the event timer off. Part of the contract revision.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 1000
         }
       }
     },

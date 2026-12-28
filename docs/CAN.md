@@ -119,9 +119,10 @@ device:
 canopen:
   vendor_id: 0x1234       # optional, default 0
   product_code: 0x42      # optional, default: numeric contract_rev
+  tpdo_event_timer_ms: 1000  # optional, default 1000, 0 = off, max 65535
 ```
 
-Both values are unsigned 32-bit integers. Identity object `0x1018` contains
+The two identity values are unsigned 32-bit integers. Identity object `0x1018` contains
 vendor ID (subindex 1), product code (2), revision number (3, the numeric
 `contract_rev`) and serial number (4, supplied by the application).
 
@@ -177,3 +178,11 @@ by the gateway), `0x580`–`0x67F` (SDO), `0x700`–`0x7FF` (heartbeat, LSS), ba
 that are not a multiple of `0x80` (node-aligned) and duplicates, including
 duplicates of the four default bases. TPDO `n` also determines its communication object
 `0x1800 + n - 1` and mapping object `0x1A00 + n - 1`.
+
+Every TPDO is event-driven (transmission type `0xFE`): a node sends it when its
+data changes and repeats it when the event timer (subindex 5) expires without a
+change. `canopen.tpdo_event_timer_ms` sets that period for all TPDOs of the
+device (default 1000 ms, 0 turns it off, at most 65535); it is part of
+`contract_rev` when written in the contract. The inhibit time is 0. A repeated
+event TPDO carries the same sequence number, so the gateway does not publish the
+event again.
