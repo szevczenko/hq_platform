@@ -911,7 +911,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest -L escape_room` passes; with `IDF_PATH` the gateway links for esp32 and esp32s3 from a clean build directory, otherwise reported skipped.
 
-## [ ] TASK-695 — Gateway: node over capacity
+## [x] TASK-695 — Gateway: node over capacity
 
 Requirements:
 - a node that does not get a slot (table full or `hq_integration_add_child()` refused) is logged once, listed in the gateway state document as `rejected_nodes: [<node id>, ...]`, and not retried every step; it is retried when a slot frees up,
