@@ -134,7 +134,7 @@ def test_project_builds_shared_device_with_mqtt_adapter_only():
 def test_main_uses_stored_configuration_and_base_mac_identity():
     source = (NODE_DIR / "main" / "main.c").read_text(encoding="utf-8")
 
-    assert "osal_mount(STORAGE_DEVICE, STORAGE_MOUNT)" in source
+    assert "er_device_storage_start(STORAGE_DEVICE, STORAGE_MOUNT)" in source
     assert "mqtt_config_init();" in source
     assert "hq_cmd_init()" in source
     assert "HQ_NET_WIFI_STARTUP_MODE_STATION_ONLY" in source

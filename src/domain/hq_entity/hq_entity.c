@@ -767,7 +767,8 @@ hq_entity_status_t hq_entity_param_get(const hq_entity_t *dev,
 
 static hq_entity_status_t hq_entity_load_fields(
 	hq_entity_t *dev, const hq_entity_desc_t *entity,
-	const hq_entity_field_desc_t *fields, size_t count, size_t *storage_index)
+	const hq_entity_field_desc_t *fields, size_t count, size_t *storage_index,
+	hq_entity_status_t *rejected)
 {
 	size_t index;
 
@@ -795,7 +796,8 @@ static hq_entity_status_t hq_entity_load_fields(
 		}
 		loaded.id = ref.field->id;
 		if (!hq_entity_valid_stored(ref.field, &loaded)) {
-			return HQ_ENTITY_ERR_INVALID_PARAM;
+			*rejected = HQ_ENTITY_ERR_INVALID_PARAM;
+			continue;
 		}
 		status = hq_entity_commit_param(dev, &ref, &loaded, false);
 		if (status != HQ_ENTITY_OK) {
@@ -811,6 +813,7 @@ hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
 	size_t storage_index;
 	size_t entity_index;
 	hq_entity_status_t status;
+	hq_entity_status_t rejected = HQ_ENTITY_OK;
 
 	if (dev == NULL || !dev->initialized) {
 		return HQ_ENTITY_ERR_NOT_INITIALIZED;
@@ -825,7 +828,8 @@ hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
 
 	storage_index = dev->state_count;
 	status = hq_entity_load_fields(dev, NULL, dev->desc->parameters,
-				       dev->desc->parameter_count, &storage_index);
+				       dev->desc->parameter_count, &storage_index,
+				       &rejected);
 	if (status != HQ_ENTITY_OK) {
 		return status;
 	}
@@ -834,12 +838,13 @@ hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
 		const hq_entity_desc_t *entity = &dev->desc->entities[entity_index];
 
 		status = hq_entity_load_fields(dev, entity, entity->parameters,
-					       entity->parameter_count, &storage_index);
+					       entity->parameter_count, &storage_index,
+					       &rejected);
 		if (status != HQ_ENTITY_OK) {
 			return status;
 		}
 	}
-	return HQ_ENTITY_OK;
+	return rejected;
 }
 
 hq_entity_status_t hq_entity_on_param_changed(

@@ -61,6 +61,7 @@ typedef struct hal_gpio_posix_pin {
 	hal_gpio_pull_t pull; /**< Internal pull configuration. */
 	bool logical_active; /**< Logical state (output latch / sampled input). */
 	int raw_level; /**< Raw electrical state: 0 = LOW, 1 = HIGH. */
+	hal_posix_pin_events_t events; /**< Output history since init. */
 } hal_gpio_posix_pin_t;
 
 static hal_gpio_posix_pin_t s_pins[HAL_GPIO_POSIX_MAX_PINS];
@@ -97,6 +98,17 @@ static int hal_gpio_posix_input_raw_level(hal_gpio_pull_t pull)
 	return (pull == HAL_GPIO_PULL_UP) ? 1 : 0;
 }
 
+static void hal_gpio_posix_record(hal_gpio_posix_pin_t *pin,
+				  hal_posix_pin_event_kind_t kind)
+{
+	if (pin->events.count < HAL_POSIX_PIN_EVENT_CAPACITY) {
+		pin->events.events[pin->events.count].kind = kind;
+		pin->events.events[pin->events.count].raw_level =
+			pin->raw_level;
+		pin->events.count++;
+	}
+}
+
 hal_status_t hal_gpio_init(const hal_gpio_config_t *config)
 {
 	hal_gpio_posix_pin_t *pin;
@@ -127,6 +139,7 @@ hal_status_t hal_gpio_init(const hal_gpio_config_t *config)
 	pin->output = config->output;
 	pin->polarity = config->polarity;
 	pin->pull = config->pull;
+	pin->events.count = 0U;
 
 	if (config->output) {
 		/* Output pins start in the logical INACTIVE state, so the simulated
@@ -135,6 +148,9 @@ hal_status_t hal_gpio_init(const hal_gpio_config_t *config)
 		pin->logical_active = false;
 		pin->raw_level =
 			hal_gpio_posix_raw_for_logical(config->polarity, false);
+		/* The same order as on hardware: level first, then the driver. */
+		hal_gpio_posix_record(pin, HAL_POSIX_PIN_LEVEL);
+		hal_gpio_posix_record(pin, HAL_POSIX_PIN_ENABLE);
 	} else {
 		/* Input pins sample the level determined by the pull configuration
          * and present it through the polarity as a logical state. */
@@ -165,6 +181,7 @@ hal_status_t hal_gpio_write(hal_pin_t pin_id, bool active)
      * electrical level from the requested logical state. */
 	pin->logical_active = active;
 	pin->raw_level = hal_gpio_posix_raw_for_logical(pin->polarity, active);
+	hal_gpio_posix_record(pin, HAL_POSIX_PIN_LEVEL);
 
 	return HAL_OK;
 }
@@ -281,5 +298,20 @@ hal_status_t hal_posix_gpio_get_pull(hal_pin_t pin_id, hal_gpio_pull_t *pull)
 
 	*pull = pin->pull;
 
+	return HAL_OK;
+}
+hal_status_t hal_posix_gpio_get_events(hal_pin_t pin_id,
+				       hal_posix_pin_events_t *events)
+{
+	if (events == NULL) {
+		return HAL_ERR_INVALID_ARGUMENT;
+	}
+	if (!hal_gpio_posix_is_valid_pin(pin_id)) {
+		return HAL_ERR_INVALID_PIN;
+	}
+	if (!s_pins[pin_id].initialized) {
+		return HAL_ERR_NOT_INITIALIZED;
+	}
+	*events = s_pins[pin_id].events;
 	return HAL_OK;
 }

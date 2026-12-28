@@ -48,7 +48,22 @@ typedef struct er_device_config {
 	uint32_t (*now_ms)(void *context); /**< Optional; defaults to the OSAL clock. */
 	void *now_ms_context;
 	const er_device_integration_t *integration;
+	/**
+	 * Directory of this device's stored parameters, one file per parameter,
+	 * on the mounted hq_storage. NULL keeps parameters in RAM only.
+	 */
+	const char *storage_dir;
 } er_device_config_t;
+
+#define ER_DEVICE_STORAGE_DIR_CAPACITY 32u
+/** Longest stored string or enum value, including the terminator. */
+#define ER_DEVICE_STORED_TEXT_CAPACITY 128u
+
+/** Context of the parameter store; private to er_device.c. */
+typedef struct er_device_param_store {
+	char dir[ER_DEVICE_STORAGE_DIR_CAPACITY];
+	char text[ER_DEVICE_STORED_TEXT_CAPACITY];
+} er_device_param_store_t;
 
 /** Caller-owned instance; its fields are private to er_device.c. */
 typedef struct er_device {
@@ -61,13 +76,23 @@ typedef struct er_device {
 	bool output_initialized[ER_DEVICE_MAX_CHANNELS];
 	bool rfid_initialized[ER_DEVICE_MAX_CHANNELS];
 	er_device_integration_t integration;
+	er_device_param_store_t param_store;
 	bool integration_started;
 	bool initialized;
 } er_device_t;
 
 /**
+ * Mount the parameter storage of the application, formatting it when it cannot
+ * be mounted (first boot). device is the littlefs partition label on ESP and
+ * the image file path on POSIX. Release it with hq_storage_deinit().
+ */
+bool er_device_storage_start(const char *device, const char *mount_point);
+
+/**
  * Build the runtime from a generated contract table, attach every input/output
  * entity to its mapped HAL channel, and start the selected entity adapter.
+ * With storage_dir set, the storage must be mounted; stored parameters are
+ * loaded before any output is opened.
  * The contract, storage, channel strings, descriptors and integration context
  * must remain valid until er_device_deinit().
  */

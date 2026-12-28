@@ -23,7 +23,7 @@ idf_component_register(
     ${ER_CANOPEN_OD_DIR}
   REQUIRES
     esp_hw_support nvs_flash
-    hq_osal hq_hal hq_input hq_output
+    hq_osal hq_storage hq_hal hq_input hq_output
     hq_liveness hq_entity hq_entity_blocks
     hq_can hq_canopen hq_entity_canopen hq_cmd
   # The adapter, rather than main.c, references the generated OD and CANopen.c.

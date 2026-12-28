@@ -36,14 +36,16 @@ static hq_output_status_t from_hal(hal_status_t status)
 static hal_status_t write_state(const hq_output_t *out, bool on, uint32_t level,
 				bool invert)
 {
+	/* The driver already inverts when it was opened active-low. */
+	const bool flip = invert != out->pin_active_low;
 	float duty;
 
 	if (out->config.kind == HQ_OUTPUT_KIND_GPIO) {
-		return hal_gpio_write(out->config.pin, on != invert);
+		return hal_gpio_write(out->config.pin, on != flip);
 	}
 
 	duty = on ? (float)level : HAL_PWM_DUTY_MIN_PERCENT;
-	if (invert) {
+	if (flip) {
 		duty = HAL_PWM_DUTY_MAX_PERCENT - duty;
 	}
 	return hal_pwm_set_duty(out->config.pin, duty);
@@ -52,6 +54,7 @@ static hal_status_t write_state(const hq_output_t *out, bool on, uint32_t level,
 hq_output_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cfg)
 {
 	hq_output_config_t config;
+	hal_polarity_t polarity;
 	hal_status_t status;
 
 	if (out == NULL || cfg == NULL) {
@@ -71,10 +74,13 @@ hq_output_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cf
 		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
 	}
 
+	/* The driver drives its inactive level while it opens. */
+	polarity = config.invert ? HAL_POLARITY_ACTIVE_LOW :
+				   HAL_POLARITY_ACTIVE_HIGH;
 	if (config.kind == HQ_OUTPUT_KIND_GPIO) {
 		const hal_gpio_config_t gpio_config = {
 			.pin = config.pin,
-			.polarity = HAL_POLARITY_ACTIVE_HIGH,
+			.polarity = polarity,
 			.pull = HAL_GPIO_PULL_NONE,
 			.output = true,
 		};
@@ -83,7 +89,7 @@ hq_output_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cf
 		const hal_pwm_config_t pwm_config = {
 			.pin = config.pin,
 			.frequency_hz = config.frequency_hz,
-			.polarity = HAL_POLARITY_ACTIVE_HIGH,
+			.polarity = polarity,
 		};
 		status = hal_pwm_init(&pwm_config);
 	}
@@ -93,6 +99,7 @@ hq_output_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cf
 
 	memset(out, 0, sizeof(*out));
 	out->config = config;
+	out->pin_active_low = config.invert;
 	out->level = HQ_OUTPUT_DEFAULT_LEVEL;
 	status = write_state(out, false, out->level, out->config.invert);
 	if (status != HAL_OK) {

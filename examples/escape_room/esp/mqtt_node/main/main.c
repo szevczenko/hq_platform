@@ -14,9 +14,9 @@
 #include "hq_cmd.h"
 #include "hq_entity_mqtt.h"
 #include "hq_net_wifi.h"
+#include "hq_storage.h"
 #include "mongoose_process.h"
 #include "mqtt_config.h"
-#include "osal_mount.h"
 #include "osal_task.h"
 
 #define LOOP_PERIOD_MS 10u
@@ -86,20 +86,6 @@ static const er_device_integration_t s_integration = {
 static void on_network_event(void *context)
 {
 	(void)context;
-}
-
-static bool storage_start(void)
-{
-	if (osal_mount(STORAGE_DEVICE, STORAGE_MOUNT) == OSAL_SUCCESS) {
-		return true;
-	}
-
-	printf("er-mqtt-node: mounting storage failed; formatting it\n");
-	if (osal_mkfs(NULL, STORAGE_DEVICE, STORAGE_MOUNT, 0u, 0u) !=
-	    OSAL_SUCCESS) {
-		return false;
-	}
-	return osal_mount(STORAGE_DEVICE, STORAGE_MOUNT) == OSAL_SUCCESS;
 }
 
 static bool make_device_id(void)
@@ -186,7 +172,7 @@ void app_main(void)
 	bool integration_started = false;
 	bool device_initialized = false;
 
-	if (!storage_start()) {
+	if (!er_device_storage_start(STORAGE_DEVICE, STORAGE_MOUNT)) {
 		printf("er-mqtt-node: storage init failed\n");
 		return;
 	}
@@ -195,7 +181,7 @@ void app_main(void)
 	mqtt_config_init();
 	if (hq_cmd_init() != 0) {
 		printf("er-mqtt-node: CLI init failed\n");
-		(void)osal_unmount(STORAGE_MOUNT);
+		(void)hq_storage_deinit();
 		return;
 	}
 	if (!make_device_id()) {
@@ -244,6 +230,7 @@ void app_main(void)
 	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
 	device_config.heartbeat_timeout_ms = CONFIG_ER_NODE_HEARTBEAT_TIMEOUT_MS;
 	device_config.integration = &s_integration;
+	device_config.storage_dir = "er_node";
 	if (!er_device_init(&s_device, &device_config)) {
 		printf("er-mqtt-node: device init failed\n");
 		goto out;
@@ -272,5 +259,5 @@ out:
 	if (network_started) {
 		hq_net_stop();
 	}
-	(void)osal_unmount(STORAGE_MOUNT);
+	(void)hq_storage_deinit();
 }

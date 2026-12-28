@@ -42,6 +42,8 @@ typedef struct hq_output_config {
 typedef struct hq_output {
 	hq_output_config_t config;
 	bool initialized;
+	/* The driver polarity chosen at init; it cannot change while open. */
+	bool pin_active_low;
 	bool on;
 	uint32_t level;
 	bool pulse_active;
@@ -53,7 +55,8 @@ typedef struct hq_output {
 
 /**
  * Initialize one GPIO or PWM output.  The pin is driven to logical off, as
- * defined by cfg->invert, before the call returns.  frequency_hz is required
+ * defined by cfg->invert, before the output driver is enabled, so it never
+ * drives the opposite level.  frequency_hz is required
  * for PWM and ignored for GPIO.  The initial level is 100 percent.
  * The caller zero-initializes out, for example with HQ_OUTPUT_INITIALIZER.
  */

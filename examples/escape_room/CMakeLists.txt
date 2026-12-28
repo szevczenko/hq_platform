@@ -103,7 +103,7 @@ endif()
 # Contract-driven multi-I/O nodes share the same HAL block setup and liveness.
 # The transport is selected at runtime so the full POSIX profile can build both.
 if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
-   CONFIG_HQ_ENTITY_BLOCKS AND
+   CONFIG_HQ_ENTITY_BLOCKS AND CONFIG_HQ_STORAGE AND
    (CONFIG_HQ_ENTITY_MQTT OR CONFIG_HQ_ENTITY_CANOPEN))
   set(ER_DEVICE_DIR ${CMAKE_CURRENT_LIST_DIR})
   set(ER_DEVICE_HAL_POSIX_DIR ${CMAKE_CURRENT_LIST_DIR}/../../src/hal/hq_hal/posix)
@@ -131,7 +131,7 @@ if(CONFIG_HQ_PLATFORM_POSIX AND CONFIG_HQ_LIVENESS AND CONFIG_HQ_ENTITY AND
   target_compile_options(escape_room_device_lib PRIVATE
     -Wall -Wextra -Werror -Wpedantic)
   target_link_libraries(escape_room_device_lib
-    PUBLIC hq_entity hq_entity_blocks hq_liveness hq_hal hq_osal)
+    PUBLIC hq_entity hq_entity_blocks hq_liveness hq_hal hq_osal hq_storage)
 
   add_library(escape_room_rfid_fake_posix STATIC
     ${ER_DEVICE_DIR}/er_rfid_fake_posix.c)

@@ -5,7 +5,7 @@ get_filename_component(ER_DEVICE_DIR "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
 set(HQ_DEFCONFIG "${HQ_REPO_ROOT}/defconfig/escape_room_node_esp.defconfig")
 set(HQ_COMPONENTS
-  hq_osal hq_hal hq_input hq_output
+  hq_osal hq_storage hq_hal hq_input hq_output
   hq_liveness hq_entity hq_entity_blocks
   hq_can hq_canopen hq_entity_canopen hq_cmd)
 

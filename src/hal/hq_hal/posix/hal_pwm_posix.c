@@ -47,6 +47,7 @@ typedef struct hal_pwm_posix_pin {
 	uint32_t frequency_hz; /**< Configured PWM frequency. */
 	float duty_percent; /**< Normalized duty in percent [0.0, 100.0]. */
 	bool forced_inactive; /**< Output is halted at logical INACTIVE. */
+	hal_posix_pin_events_t events; /**< Output history since init. */
 } hal_pwm_posix_pin_t;
 
 static hal_pwm_posix_pin_t s_pins[HAL_PWM_POSIX_MAX_PINS];
@@ -70,6 +71,17 @@ static int hal_pwm_posix_raw_for_logical(hal_polarity_t polarity, bool active)
 	const bool invert = (polarity == HAL_POLARITY_ACTIVE_LOW);
 
 	return (active != invert) ? 1 : 0;
+}
+
+static void hal_pwm_posix_record(hal_pwm_posix_pin_t *pin,
+				 hal_posix_pin_event_kind_t kind, bool active)
+{
+	if (pin->events.count < HAL_POSIX_PIN_EVENT_CAPACITY) {
+		pin->events.events[pin->events.count].kind = kind;
+		pin->events.events[pin->events.count].raw_level =
+			hal_pwm_posix_raw_for_logical(pin->polarity, active);
+		pin->events.count++;
+	}
 }
 
 hal_status_t hal_pwm_init(const hal_pwm_config_t *config)
@@ -102,6 +114,9 @@ hal_status_t hal_pwm_init(const hal_pwm_config_t *config)
 	/* The output starts in the logical INACTIVE state (duty 0.0%). */
 	pin->duty_percent = HAL_PWM_DUTY_MIN_PERCENT;
 	pin->forced_inactive = false;
+	pin->events.count = 0U;
+	hal_pwm_posix_record(pin, HAL_POSIX_PIN_LEVEL, false);
+	hal_pwm_posix_record(pin, HAL_POSIX_PIN_ENABLE, false);
 
 	return HAL_OK;
 }
@@ -124,6 +139,8 @@ hal_status_t hal_pwm_set_duty(hal_pin_t pin_id, float duty_percent)
 	pin->duty_percent = duty_percent;
 	/* Setting a duty resumes normal generation (clears force_inactive). */
 	pin->forced_inactive = false;
+	hal_pwm_posix_record(pin, HAL_POSIX_PIN_LEVEL,
+			     duty_percent > HAL_PWM_DUTY_MIN_PERCENT);
 
 	return HAL_OK;
 }
@@ -142,6 +159,7 @@ hal_status_t hal_pwm_force_inactive(hal_pin_t pin_id)
 
 	/* The previously set duty is retained; only generation is halted. */
 	pin->forced_inactive = true;
+	hal_pwm_posix_record(pin, HAL_POSIX_PIN_LEVEL, false);
 
 	return HAL_OK;
 }
@@ -236,5 +254,20 @@ hal_status_t hal_posix_pwm_get_output_state(hal_pin_t pin_id, int *raw_level,
 		 (pin->duty_percent > HAL_PWM_DUTY_MIN_PERCENT);
 	*raw_level = hal_pwm_posix_raw_for_logical(pin->polarity, active);
 
+	return HAL_OK;
+}
+hal_status_t hal_posix_pwm_get_events(hal_pin_t pin_id,
+				      hal_posix_pin_events_t *events)
+{
+	if (events == NULL) {
+		return HAL_ERR_INVALID_ARGUMENT;
+	}
+	if (!hal_pwm_posix_is_valid_pin(pin_id)) {
+		return HAL_ERR_INVALID_PIN;
+	}
+	if (!s_pins[pin_id].initialized) {
+		return HAL_ERR_NOT_INITIALIZED;
+	}
+	*events = s_pins[pin_id].events;
 	return HAL_OK;
 }

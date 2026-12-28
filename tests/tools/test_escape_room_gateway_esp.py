@@ -160,7 +160,7 @@ def test_project_builds_shared_device_mqtt_adapter_and_can_gateway():
 def test_main_combines_stored_wifi_identity_with_can_gateway():
     source = (GATEWAY_DIR / "main" / "main.c").read_text(encoding="utf-8")
 
-    assert "osal_mount(STORAGE_DEVICE, STORAGE_MOUNT)" in source
+    assert "er_device_storage_start(STORAGE_DEVICE, STORAGE_MOUNT)" in source
     assert "mqtt_config_init();" in source
     assert "hq_cmd_init()" in source
     assert "HQ_NET_WIFI_STARTUP_MODE_STATION_ONLY" in source

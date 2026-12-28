@@ -117,6 +117,12 @@ CANopen node id at run time; every node runs the same binary. The direct MQTT ap
 `ER_DEVICE_ID` (default `multi_io1`), `ER_SITE`, `ER_ROOM`, `ER_MQTT_URL`, and
 `ER_HB_TIMEOUT_MS`; it does not need SocketCAN.
 
+Parameters set with `configure` are stored on littlefs and applied at the next
+boot before any output is opened. On ESP they live on the `storage` partition.
+The POSIX applications use one image file each, `ER_STORAGE_IMAGE`, by default
+under `/tmp` and named after the node id or device id; delete it to return to
+the contract defaults.
+
 For example, after the gateway has discovered serial 1, this sets output 1 (use
 current epoch milliseconds for `ts` and a future `expires_at`):
 

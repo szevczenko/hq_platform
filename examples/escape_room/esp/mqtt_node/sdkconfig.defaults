@@ -15,3 +15,6 @@ CONFIG_ER_NODE_HEARTBEAT_TIMEOUT_MS=3000
 CONFIG_ER_NODE_DEVICE_PREFIX="node"
 CONFIG_ER_NODE_SITE_ID="site1"
 CONFIG_ER_NODE_ROOM_ID="room1"
+
+# app_main steps the device: stored parameters are read and written from it.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

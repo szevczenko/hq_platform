@@ -12,3 +12,6 @@ CONFIG_ER_NODE_IN3_GPIO=25
 CONFIG_ER_NODE_IN4_GPIO=27
 CONFIG_ER_NODE_ID=1
 CONFIG_ER_NODE_HEARTBEAT_TIMEOUT_MS=3000
+
+# app_main steps the device: stored parameters are read and written from it.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

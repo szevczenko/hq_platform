@@ -5,6 +5,7 @@
  *   ER_NODE_ID        CANopen node ID, 1..127 (default 1)
  *   ER_SERIAL_NUMBER  identity serial number, default the node ID
  *   ER_HB_TIMEOUT_MS  game-master heartbeat timeout while active, default 3000
+ *   ER_STORAGE_IMAGE  stored parameters, default /tmp/er_node<node id>.littlefs
  *   ER_RUN_SECONDS    exit after this many seconds, 0: run until a signal
  */
 
@@ -20,6 +21,7 @@
 #include "er_device.h"
 #include "hal_posix_can.h"
 #include "hq_entity_canopen.h"
+#include "hq_storage.h"
 #include "osal_task.h"
 
 #define LOOP_PERIOD_MS 10u
@@ -125,6 +127,9 @@ int main(void)
 	};
 	uint32_t started_at = osal_task_get_time_ms();
 
+	const char *image = getenv("ER_STORAGE_IMAGE");
+	char default_image[64];
+
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	atomic_init(&s_canopen.heartbeat_pending, false);
@@ -133,6 +138,15 @@ int main(void)
 	}
 	if (node_id < 1u || node_id > 127u) {
 		fprintf(stderr, "[er-node] ER_NODE_ID must be 1..127\n");
+		return 1;
+	}
+	if (image == NULL || image[0] == '\0') {
+		(void)snprintf(default_image, sizeof(default_image),
+			       "/tmp/er_node%u.littlefs", node_id);
+		image = default_image;
+	}
+	if (!er_device_storage_start(image, "/littlefs")) {
+		fprintf(stderr, "[er-node] storage init failed (%s)\n", image);
 		return 1;
 	}
 	if (hal_posix_can_bind(0u, iface) != HAL_OK) {
@@ -168,6 +182,7 @@ int main(void)
 	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
 	device_config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000u);
 	device_config.integration = &s_integration;
+	device_config.storage_dir = "er_node";
 	if (!er_device_init(&s_device, &device_config)) {
 		fprintf(stderr, "[er-node] device init failed\n");
 		(void)hq_can_unsubscribe(&s_can, s_heartbeat_consumer);
@@ -190,5 +205,6 @@ int main(void)
 	er_device_deinit(&s_device);
 	(void)hq_can_unsubscribe(&s_can, s_heartbeat_consumer);
 	(void)hq_can_deinit(&s_can);
+	(void)hq_storage_deinit();
 	return 0;
 }

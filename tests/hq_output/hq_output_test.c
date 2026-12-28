@@ -194,6 +194,16 @@ static void test_manual_set_cancels_pulse(void)
 	TEST_ASSERT_TRUE(out.on);
 }
 
+static void assert_pwm_raw(hq_output_pin_t pin, int expected)
+{
+	int raw = -1;
+	bool generating = false;
+
+	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_posix_pwm_get_output_state(
+					      pin, &raw, &generating));
+	TEST_ASSERT_EQUAL_INT(expected, raw);
+}
+
 static void test_init_inverted_leaves_output_inactive(void)
 {
 	hq_output_t gpio = HQ_OUTPUT_INITIALIZER;
@@ -204,8 +214,12 @@ static void test_init_inverted_leaves_output_inactive(void)
 	TEST_ASSERT_FALSE(gpio.on);
 
 	TEST_ASSERT_EQUAL_INT(HQ_OUTPUT_OK, init_pwm(&pwm, 30u, true));
-	assert_pwm_duty(30u, 100.0f);
+	/* The driver is opened active-low, so duty 0 is a high line. */
+	assert_pwm_duty(30u, 0.0f);
+	assert_pwm_raw(30u, 1);
 	TEST_ASSERT_FALSE(pwm.on);
+	TEST_ASSERT_EQUAL_INT(HQ_OUTPUT_OK, hq_output_set(&pwm, true, 100u));
+	assert_pwm_raw(30u, 0);
 }
 
 static void test_invalid_arguments_leave_output_unchanged(void)
@@ -250,6 +264,49 @@ void tearDown(void)
 {
 }
 
+/* Inverted: the pin is active low, so the only allowed level is high. */
+static void assert_never_driven_active(const hal_posix_pin_events_t *events)
+{
+	size_t index;
+
+	TEST_ASSERT_TRUE(events->count >= 2u);
+	TEST_ASSERT_EQUAL_INT(HAL_POSIX_PIN_LEVEL, events->events[0].kind);
+	for (index = 0; index < events->count; index++) {
+		TEST_ASSERT_EQUAL_INT(1, events->events[index].raw_level);
+	}
+}
+
+static void test_inverted_gpio_is_never_active_during_init(void)
+{
+	const hq_output_config_t config = {
+		.kind = HQ_OUTPUT_KIND_GPIO, .pin = 40u, .invert = true,
+	};
+	hq_output_t out = HQ_OUTPUT_INITIALIZER;
+	hal_posix_pin_events_t events;
+
+	TEST_ASSERT_EQUAL_INT(HQ_OUTPUT_OK, hq_output_init(&out, &config));
+	TEST_ASSERT_EQUAL_INT(HAL_OK,
+			      hal_posix_gpio_get_events(config.pin, &events));
+	assert_never_driven_active(&events);
+	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_gpio_deinit(config.pin));
+}
+
+static void test_inverted_pwm_is_never_active_during_init(void)
+{
+	const hq_output_config_t config = {
+		.kind = HQ_OUTPUT_KIND_PWM, .pin = 41u, .frequency_hz = 1000u,
+		.invert = true,
+	};
+	hq_output_t out = HQ_OUTPUT_INITIALIZER;
+	hal_posix_pin_events_t events;
+
+	TEST_ASSERT_EQUAL_INT(HQ_OUTPUT_OK, hq_output_init(&out, &config));
+	TEST_ASSERT_EQUAL_INT(HAL_OK,
+			      hal_posix_pwm_get_events(config.pin, &events));
+	assert_never_driven_active(&events);
+	TEST_ASSERT_EQUAL_INT(HAL_OK, hal_pwm_deinit(config.pin));
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -263,6 +320,8 @@ int main(void)
 	RUN_TEST(test_pulse_handles_counter_wrap);
 	RUN_TEST(test_manual_set_cancels_pulse);
 	RUN_TEST(test_init_inverted_leaves_output_inactive);
+	RUN_TEST(test_inverted_gpio_is_never_active_during_init);
+	RUN_TEST(test_inverted_pwm_is_never_active_during_init);
 	RUN_TEST(test_invalid_arguments_leave_output_unchanged);
 
 	return UNITY_END();

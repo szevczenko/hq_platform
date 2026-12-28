@@ -18,9 +18,9 @@
 #include "hq_cmd.h"
 #include "hq_entity_mqtt.h"
 #include "hq_net_wifi.h"
+#include "hq_storage.h"
 #include "mongoose_process.h"
 #include "mqtt_config.h"
-#include "osal_mount.h"
 #include "osal_task.h"
 
 #define LOOP_PERIOD_MS 10u
@@ -113,20 +113,6 @@ static void on_network_event(void *context)
 	(void)context;
 }
 
-static bool storage_start(void)
-{
-	if (osal_mount(STORAGE_DEVICE, STORAGE_MOUNT) == OSAL_SUCCESS) {
-		return true;
-	}
-
-	printf("er-gateway: mounting storage failed; formatting it\n");
-	if (osal_mkfs(NULL, STORAGE_DEVICE, STORAGE_MOUNT, 0u, 0u) !=
-	    OSAL_SUCCESS) {
-		return false;
-	}
-	return osal_mount(STORAGE_DEVICE, STORAGE_MOUNT) == OSAL_SUCCESS;
-}
-
 static bool make_device_id(void)
 {
 	uint8_t mac[6];
@@ -214,7 +200,7 @@ static void gateway_run(void)
 	bool device_initialized = false;
 	bool gateway_initialized = false;
 
-	if (!storage_start()) {
+	if (!er_device_storage_start(STORAGE_DEVICE, STORAGE_MOUNT)) {
 		printf("er-gateway: storage init failed\n");
 		return;
 	}
@@ -223,7 +209,7 @@ static void gateway_run(void)
 	mqtt_config_init();
 	if (hq_cmd_init() != 0) {
 		printf("er-gateway: CLI init failed\n");
-		(void)osal_unmount(STORAGE_MOUNT);
+		(void)hq_storage_deinit();
 		return;
 	}
 	if (!make_device_id()) {
@@ -285,6 +271,7 @@ static void gateway_run(void)
 	device_config.heartbeat_timeout_ms =
 		CONFIG_ER_GATEWAY_HEARTBEAT_TIMEOUT_MS;
 	device_config.integration = &s_integration;
+	device_config.storage_dir = "er_gateway";
 	if (!er_device_init(&s_device, &device_config)) {
 		printf("er-gateway: device init failed\n");
 		goto out;
@@ -342,7 +329,7 @@ out:
 		(void)hq_can_deinit(&s_can);
 	}
 	hq_cmd_deinit();
-	(void)osal_unmount(STORAGE_MOUNT);
+	(void)hq_storage_deinit();
 }
 
 static void gateway_task(void *arg)

@@ -4,6 +4,8 @@
  *   ER_MQTT_URL       broker, default "mqtt://127.0.0.1:1883"
  *   ER_SITE, ER_ROOM, ER_DEVICE_ID  topic ids, default site1/room1/multi_io1
  *   ER_HB_TIMEOUT_MS  controller heartbeat timeout while active, default 3000
+ *   ER_STORAGE_IMAGE  stored parameters, default
+ *                     /tmp/er_mqtt_<device id>.littlefs
  *   ER_RUN_SECONDS    exit after this many seconds, 0: run until a signal
  */
 
@@ -17,6 +19,7 @@
 
 #include "er_device.h"
 #include "hq_entity_mqtt.h"
+#include "hq_storage.h"
 #include "mongoose_process.h"
 #include "osal_task.h"
 
@@ -98,6 +101,9 @@ int main(void)
 		(unsigned)strtoul(env_or("ER_RUN_SECONDS", "0"), NULL, 10);
 	uint32_t started_at = osal_task_get_time_ms();
 
+	const char *image = env_or("ER_STORAGE_IMAGE", NULL);
+	char default_image[96];
+
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 
@@ -124,6 +130,18 @@ int main(void)
 	device_config.heartbeat_timeout_ms =
 		(uint32_t)strtoul(env_or("ER_HB_TIMEOUT_MS", "3000"), NULL, 10);
 	device_config.integration = &s_integration;
+
+	device_config.storage_dir = "er_node";
+	if (image == NULL) {
+		(void)snprintf(default_image, sizeof(default_image),
+			       "/tmp/er_mqtt_%s.littlefs", device_id);
+		image = default_image;
+	}
+	if (!er_device_storage_start(image, "/littlefs")) {
+		fprintf(stderr, "[er-mqtt-node] storage init failed (%s)\n",
+			image);
+		return 1;
+	}
 
 	MongooseProcess_Init();
 	integration_result = hq_integration_init(&integration_config);
@@ -156,5 +174,6 @@ int main(void)
 	er_device_deinit(&s_device);
 	hq_integration_deinit();
 	MongooseProcess_Deinit();
+	(void)hq_storage_deinit();
 	return 0;
 }

@@ -1,6 +1,8 @@
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define HQ_CONTRACT_ENTITY_TABLE
 #include "hq_contract_er_multi_io.h"
@@ -8,6 +10,8 @@
 #include "er_device.h"
 #include "hal_posix_inspect.h"
 #include "hq_entity_mqtt.h"
+#include "hq_storage.h"
+#include "osal_file.h"
 #include "integration_stub.h"
 #include "unity.h"
 
@@ -83,7 +87,7 @@ static int output_raw_level(void)
 	return raw_level;
 }
 
-void setUp(void)
+static void start_device(const char *storage_dir)
 {
 	er_device_config_t config;
 
@@ -100,7 +104,13 @@ void setUp(void)
 	config.heartbeat_timeout_ms = HEARTBEAT_TIMEOUT_MS;
 	config.now_ms = fake_now_ms;
 	config.integration = &s_integration;
+	config.storage_dir = storage_dir;
 	TEST_ASSERT_TRUE(er_device_init(&s_device, &config));
+}
+
+void setUp(void)
+{
+	start_device(NULL);
 }
 
 void tearDown(void)
@@ -193,6 +203,123 @@ static void test_heartbeat_loss_while_inactive_does_not_enter_failsafe(void)
 	TEST_ASSERT_FALSE(hq_liveness_is_timed_out(&s_device.liveness));
 }
 
+static void configure(const char *id, const char *value)
+{
+	char json[96];
+
+	(void)snprintf(json, sizeof(json),
+		       "{\"entity\":\"out1\",\"id\":\"%s\",\"value\":\"%s\"}",
+		       id, value);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_DEFERRED,
+			      integration_stub_deliver_command("configure", json));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, er_device_step(&s_device));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	hq_integration_stub.result_count = 0u;
+}
+
+static void mount_fresh_storage(char *image, size_t capacity)
+{
+	(void)snprintf(image, capacity, "/tmp/er_device_test_%ld.littlefs",
+		       (long)getpid());
+	(void)unlink(image);
+	TEST_ASSERT_TRUE(er_device_storage_start(image, "/littlefs"));
+}
+
+static void drop_storage(const char *image)
+{
+	TEST_ASSERT_EQUAL_INT(HQ_STORAGE_OK, hq_storage_deinit());
+	(void)unlink(image);
+}
+
+static void assert_out1_parameters(const char *failsafe, bool invert)
+{
+	hq_entity_value_t value;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_device.dev, "out1",
+						  "failsafe", &value));
+	TEST_ASSERT_EQUAL_STRING(failsafe, value.as.string);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_device.dev, "out1",
+						  "invert", &value));
+	TEST_ASSERT_EQUAL_INT(invert, value.as.boolean);
+}
+
+static void test_first_boot_uses_contract_defaults(void)
+{
+	char image[64];
+
+	er_device_deinit(&s_device);
+	mount_fresh_storage(image, sizeof(image));
+	start_device("er_node");
+
+	assert_out1_parameters("off", false);
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+
+	er_device_deinit(&s_device);
+	drop_storage(image);
+}
+
+static void test_configured_parameters_survive_a_restart(void)
+{
+	char image[64];
+	hal_posix_pin_events_t events;
+	size_t index;
+
+	er_device_deinit(&s_device);
+	mount_fresh_storage(image, sizeof(image));
+	start_device("er_node");
+	configure("failsafe", "on");
+	configure("invert", "true");
+	er_device_deinit(&s_device);
+	TEST_ASSERT_EQUAL_INT(HQ_STORAGE_OK, hq_storage_deinit());
+
+	TEST_ASSERT_TRUE(er_device_storage_start(image, "/littlefs"));
+	start_device("er_node");
+
+	assert_out1_parameters("on", true);
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+	TEST_ASSERT_EQUAL_INT(HAL_OK,
+			      hal_posix_gpio_get_events(OUTPUT_PIN, &events));
+	TEST_ASSERT_TRUE(events.count > 0u);
+	for (index = 0; index < events.count; index++) {
+		TEST_ASSERT_EQUAL_INT(1, events.events[index].raw_level);
+	}
+
+	er_device_deinit(&s_device);
+	drop_storage(image);
+}
+
+/* A value the contract no longer allows must not hide the ones after it. */
+static void test_invalid_stored_value_keeps_the_other_parameters(void)
+{
+	static const uint8_t stale[] = { HQ_ENTITY_VALUE_ENUM, 'x' };
+	char image[64];
+	osal_file_id_t file;
+
+	er_device_deinit(&s_device);
+	mount_fresh_storage(image, sizeof(image));
+	start_device("er_node");
+	configure("invert", "true");
+	er_device_deinit(&s_device);
+	file = osal_open_create("er_node/out1.failsafe",
+				OSAL_FILE_FLAG_CREATE | OSAL_FILE_FLAG_TRUNCATE,
+				OSAL_WRITE_ONLY);
+	TEST_ASSERT_TRUE(file >= 0);
+	TEST_ASSERT_EQUAL_INT((int)sizeof(stale),
+			      (int)osal_write(file, stale, sizeof(stale)));
+	TEST_ASSERT_EQUAL_INT(OSAL_SUCCESS, osal_close(file));
+
+	start_device("er_node");
+
+	assert_out1_parameters("off", true);
+	TEST_ASSERT_EQUAL_INT(1, output_raw_level());
+
+	er_device_deinit(&s_device);
+	drop_storage(image);
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -200,5 +327,8 @@ int main(void)
 	RUN_TEST(test_heartbeat_loss_while_active_enters_failsafe);
 	RUN_TEST(test_heartbeat_recovery_rearms_failsafe);
 	RUN_TEST(test_heartbeat_loss_while_inactive_does_not_enter_failsafe);
+	RUN_TEST(test_first_boot_uses_contract_defaults);
+	RUN_TEST(test_configured_parameters_survive_a_restart);
+	RUN_TEST(test_invalid_stored_value_keeps_the_other_parameters);
 	return UNITY_END();
 }

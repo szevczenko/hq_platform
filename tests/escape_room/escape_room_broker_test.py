@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.parse import urlparse
@@ -150,6 +151,10 @@ def start_device(
         }
     )
     env.update(extra_env)
+    # Every run starts without stored parameters.
+    env["ER_STORAGE_IMAGE"] = str(
+        Path(tempfile.mkdtemp(prefix="er_broker_")) / "storage.littlefs"
+    )
     log = log_path.open("w", encoding="utf-8")
     process = subprocess.Popen(
         [str(binary)],

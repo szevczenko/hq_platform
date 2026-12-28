@@ -158,7 +158,8 @@ static const hq_entity_device_desc_t device_desc = {
 typedef struct fake_gpio_pin {
 	bool initialized;
 	bool output;
-	bool level;
+	bool active_low;
+	bool level; /* Electrical level of an output; input level as injected. */
 	unsigned int writes;
 } fake_gpio_pin_t;
 
@@ -203,7 +204,9 @@ hal_status_t hal_gpio_init(const hal_gpio_config_t *config)
 	}
 	pin->initialized = true;
 	pin->output = config->output;
-	pin->level = !config->output && config->pull == HAL_GPIO_PULL_UP;
+	pin->active_low = config->polarity == HAL_POLARITY_ACTIVE_LOW;
+	pin->level = config->output ? pin->active_low :
+				      config->pull == HAL_GPIO_PULL_UP;
 	pin->writes = 0u;
 	return HAL_OK;
 }
@@ -222,7 +225,7 @@ hal_status_t hal_gpio_write(hal_pin_t pin_id, bool active)
 	if (!pin->output) {
 		return HAL_ERR_NOT_SUPPORTED;
 	}
-	pin->level = active;
+	pin->level = active != pin->active_low;
 	pin->writes++;
 	return HAL_OK;
 }

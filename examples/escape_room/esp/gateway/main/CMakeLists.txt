@@ -38,7 +38,7 @@ idf_component_register(
     ${HQ_CODEGEN_OUT_DIR}
   REQUIRES
     esp_hw_support
-    hq_osal hq_hal hq_input hq_output
+    hq_osal hq_storage hq_hal hq_input hq_output
     hq_liveness hq_entity hq_entity_blocks
     hq_can hq_canopen hq_can_gateway
     hq_wifi hq_mongoose hq_net hq_mqtt

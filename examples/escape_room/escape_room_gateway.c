@@ -8,6 +8,8 @@
  *   ER_GM_TIMEOUT_MS  0 (default): gateway is game master; otherwise forward
  *                     only while the MQTT controller heartbeat is this fresh
  *   ER_HB_TIMEOUT_MS  own-entity controller heartbeat timeout, default 3000
+ *   ER_STORAGE_IMAGE  stored parameters, default
+ *                     /tmp/er_gateway_<device id>.littlefs
  *   ER_RUN_SECONDS    exit after this many seconds, 0: run until a signal
  */
 
@@ -26,6 +28,7 @@
 #include "er_rfid_fake_posix.h"
 #include "hal_posix_can.h"
 #include "hq_entity_mqtt.h"
+#include "hq_storage.h"
 #include "mongoose_process.h"
 #include "osal_task.h"
 
@@ -129,9 +132,20 @@ int main(void)
 	bool device_initialized = false;
 	bool gateway_initialized = false;
 	int exit_code = 1;
+	const char *image = env_or("ER_STORAGE_IMAGE", NULL);
+	char default_image[96];
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
+	if (image == NULL) {
+		(void)snprintf(default_image, sizeof(default_image),
+			       "/tmp/er_gateway_%s.littlefs", device_id);
+		image = default_image;
+	}
+	if (!er_device_storage_start(image, "/littlefs")) {
+		fprintf(stderr, "[er-gateway] storage init failed (%s)\n", image);
+		return 1;
+	}
 	if (hal_posix_can_bind(0u, iface) != HAL_OK) {
 		fprintf(stderr, "[er-gateway] cannot bind CAN interface %s\n", iface);
 		return 1;
@@ -177,6 +191,7 @@ int main(void)
 	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
 	device_config.heartbeat_timeout_ms = env_uint("ER_HB_TIMEOUT_MS", 3000u);
 	device_config.integration = &s_integration;
+	device_config.storage_dir = "er_gateway";
 	if (!er_device_init(&s_device, &device_config)) {
 		fprintf(stderr, "[er-gateway] device init failed\n");
 		goto cleanup;
@@ -234,5 +249,6 @@ cleanup:
 	if (mongoose_initialized) {
 		MongooseProcess_Deinit();
 	}
+	(void)hq_storage_deinit();
 	return exit_code;
 }

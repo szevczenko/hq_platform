@@ -47,6 +47,7 @@
 #define HAL_POSIX_INSPECT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "hal_gpio.h"
@@ -56,6 +57,41 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** What the simulated backend did to an output line, in order. */
+typedef enum hal_posix_pin_event_kind {
+	HAL_POSIX_PIN_LEVEL, /**< A level was written to the line. */
+	HAL_POSIX_PIN_ENABLE /**< The output driver was enabled. */
+} hal_posix_pin_event_kind_t;
+
+typedef struct hal_posix_pin_event {
+	hal_posix_pin_event_kind_t kind;
+	int raw_level; /**< Electrical level: written, or driven on enable. */
+} hal_posix_pin_event_t;
+
+/** Events kept per pin: the oldest ones since the last init. */
+#define HAL_POSIX_PIN_EVENT_CAPACITY 16U
+
+typedef struct hal_posix_pin_events {
+	hal_posix_pin_event_t events[HAL_POSIX_PIN_EVENT_CAPACITY];
+	size_t count;
+} hal_posix_pin_events_t;
+
+/**
+ * @brief Read what was done to an initialized GPIO output since its init.
+ *
+ * Input pins record nothing.
+ */
+hal_status_t hal_posix_gpio_get_events(hal_pin_t pin,
+				       hal_posix_pin_events_t *events);
+
+/**
+ * @brief Read what was done to an initialized PWM output since its init.
+ *
+ * A duty above 0 percent is recorded as the level of logical ACTIVE.
+ */
+hal_status_t hal_posix_pwm_get_events(hal_pin_t pin,
+				      hal_posix_pin_events_t *events);
 
 /**
  * @brief Read the raw electrical level of an initialized GPIO pin.

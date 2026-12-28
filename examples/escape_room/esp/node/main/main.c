@@ -17,6 +17,7 @@
 #include "er_device.h"
 #include "hq_cmd.h"
 #include "hq_entity_canopen.h"
+#include "hq_storage.h"
 #include "osal_task.h"
 
 #define LOOP_PERIOD_MS 10u
@@ -25,6 +26,8 @@
 #define NODE_ID_MAX 31u
 #define NVS_NAMESPACE "er_node"
 #define NVS_KEY_NODE_ID "node_id"
+#define STORAGE_DEVICE "storage"
+#define STORAGE_MOUNT "/littlefs"
 
 typedef struct {
 	hq_entity_canopen_config_t adapter;
@@ -206,6 +209,10 @@ void app_main(void)
 		printf("er-node: NVS not available, using default node ID\n");
 	}
 	s_node_id = load_node_id();
+	if (!er_device_storage_start(STORAGE_DEVICE, STORAGE_MOUNT)) {
+		printf("er-node: storage init failed\n");
+		return;
+	}
 	atomic_init(&s_canopen.heartbeat_pending, false);
 
 	hq_can_config_default(&can_config, 0u);
@@ -239,6 +246,7 @@ void app_main(void)
 	device_config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
 	device_config.heartbeat_timeout_ms = CONFIG_ER_NODE_HEARTBEAT_TIMEOUT_MS;
 	device_config.integration = &s_integration;
+	device_config.storage_dir = "er_node";
 	if (!er_device_init(&s_device, &device_config)) {
 		printf("er-node: device init failed\n");
 		(void)hq_can_unsubscribe(&s_can, s_heartbeat_consumer);

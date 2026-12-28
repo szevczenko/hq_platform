@@ -264,8 +264,10 @@ hq_entity_status_t hq_entity_init(hq_entity_t *dev,
  * copied into the runtime and its save callback is used by later calls to
  * hq_entity_param_set().  Missing values keep their current value.  A NULL load
  * callback only attaches the store for subsequent saves.  Invalid stored
- * values are rejected without replacing the current value.  Restored changes
- * invoke on_param_changed but are not saved again.
+ * values are rejected without replacing the current value; the others are
+ * still loaded and the call returns HQ_ENTITY_ERR_INVALID_PARAM.  A store
+ * failure stops the load with HQ_ENTITY_ERR_STORE.  Restored changes invoke
+ * on_param_changed but are not saved again.
  */
 hq_entity_status_t hq_entity_param_load(hq_entity_t *dev,
 					const hq_entity_param_store_t *store);
