@@ -223,3 +223,13 @@ def test_ethernet_only_variant_remains_a_valid_kconfig_skeleton(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_gateway_runs_in_its_own_task_without_test_components():
+    project = (GATEWAY_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
+    source = (GATEWAY_DIR / "main" / "main.c").read_text(encoding="utf-8")
+
+    assert "set(COMPONENTS main)" in project
+    assert 'file(MAKE_DIRECTORY "${HQ_CODEGEN_OUT_DIR}")' in project
+    assert "CONFIG_ER_GATEWAY_TASK_STACK_SIZE" in source
+    assert "osal_task_create(&task, \"er_gateway\", gateway_task" in source

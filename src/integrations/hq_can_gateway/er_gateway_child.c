@@ -47,8 +47,6 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	er_gateway_command_init_node(node);
 	atomic_init(&node->child_device, 0u);
 	atomic_init(&node->child_ready, false);
-	atomic_init(&node->last_heartbeat_ms, 0u);
-	atomic_init(&node->heartbeat_seen, false);
 	atomic_init(&node->child_frame_head, 0u);
 	atomic_init(&node->child_frame_tail, 0u);
 	memset(node->child_frames, 0, sizeof(node->child_frames));
@@ -79,7 +77,7 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 {
 	er_gateway_command_reset(gw, node);
 	if (node->child_initial_sdo_active || node->child_event_subindex != 0u) {
-		CO_SDOclientClose(&gw->sdo_client[node->node_id]);
+		CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	}
 	atomic_store_explicit(&node->child_ready, false, memory_order_release);
 	atomic_store_explicit(&node->child_device, 0u, memory_order_release);
@@ -165,7 +163,7 @@ void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		/* SDO and heartbeat COB-IDs never carry TPDO payloads. */
 		return;
 	}
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *node = &gw->nodes[id];
 		const hq_can_gateway_device_t *device;
 		unsigned int head;
@@ -176,7 +174,7 @@ void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		}
 		device = node_device(node);
 		if (device == NULL ||
-		    tpdo_index(device, (uint8_t)id, frame->id) >=
+		    tpdo_index(device, node->node_id, frame->id) >=
 			    ER_GATEWAY_CHILD_TPDOS_MAX) {
 			continue;
 		}
@@ -324,12 +322,13 @@ done:
 static void publish_state(er_gateway_t *gw, er_gateway_node_t *node,
 			  const hq_can_gateway_device_t *device)
 {
-	char document[HQ_INTEGRATION_STATE_MAX_BYTES + 1u];
+	char *document = gw->state_document;
 
 	if (!node->child_state_dirty) {
 		return;
 	}
-	if (!build_state_document(device, node, document, sizeof(document))) {
+	if (!build_state_document(device, node, document,
+				  sizeof(gw->state_document))) {
 		return;
 	}
 	if (node->child_state_published &&
@@ -344,7 +343,6 @@ static void publish_state(er_gateway_t *gw, er_gateway_node_t *node,
 	memcpy(node->child_last_state, document, strlen(document) + 1u);
 	node->child_state_published = true;
 	node->child_state_dirty = false;
-	(void)gw;
 }
 
 static bool build_event_data(const hq_can_gateway_event_t *event,
@@ -499,7 +497,7 @@ static void initial_state_next_tpdo(er_gateway_node_t *node)
 static bool start_initial_state_read(er_gateway_t *gw, er_gateway_node_t *node,
 				     const hq_can_gateway_device_t *device)
 {
-	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 
 	while (device->tpdos != NULL &&
 	       node->child_initial_tpdo_index < device->tpdo_count &&
@@ -547,7 +545,7 @@ static bool initial_state_sdo_step(er_gateway_t *gw, er_gateway_node_t *node,
 				   const hq_can_gateway_device_t *device,
 				   uint32_t elapsed_us)
 {
-	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 	CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
 	const hq_can_gateway_tpdo_t *tpdo;
 	const hq_can_gateway_tpdo_field_t *field;
@@ -660,7 +658,7 @@ static bool start_event_read(er_gateway_t *gw, er_gateway_node_t *node,
 {
 	const hq_can_gateway_event_t *event =
 		device->events[node->child_event_cursor];
-	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 
 	CO_SDOclientClose(client);
 	return CO_SDOclientUploadInitiate(client, event->index,
@@ -673,7 +671,7 @@ static void event_sdo_step(er_gateway_t *gw, er_gateway_node_t *node,
 			   const hq_can_gateway_device_t *device, uint32_t now,
 			   uint32_t elapsed_us, bool online, bool blocked)
 {
-	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 	CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
 	CO_SDO_return_t result;
 	size_t expected;
@@ -759,6 +757,7 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 			   uint32_t now, uint32_t elapsed_us)
 {
 	const hq_can_gateway_device_t *device;
+	er_gateway_bus_node_t *bus = &gw->bus[node->node_id];
 	bool online;
 	bool blocked = false;
 	bool initial_pending;
@@ -769,8 +768,8 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	if (!node->child_added) {
 		return;
 	}
-	online = atomic_load_explicit(&node->heartbeat_seen, memory_order_acquire) &&
-		 elapsed_ms(now, atomic_load_explicit(&node->last_heartbeat_ms,
+	online = atomic_load_explicit(&bus->heartbeat_seen, memory_order_acquire) &&
+		 elapsed_ms(now, atomic_load_explicit(&bus->last_heartbeat_ms,
 						      memory_order_acquire)) <
 			 gw->config.node_timeout_ms;
 	if (!node->child_online_valid || online != node->child_online) {

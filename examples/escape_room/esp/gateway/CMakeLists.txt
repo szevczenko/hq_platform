@@ -14,7 +14,12 @@ set(HQ_COMPONENTS
 include("${HQ_REPO_ROOT}/cmake/hq_product_esp.cmake")
 include("${HQ_REPO_ROOT}/cmake/codegen.cmake")
 
+# main registers include paths below this directory at configure time.
+file(MAKE_DIRECTORY "${HQ_CODEGEN_OUT_DIR}")
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
+# Only main and what it requires: keeps cmock, unity and other test-only
+# ESP-IDF components out of the build.
+set(COMPONENTS main)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(escape_room_gateway)

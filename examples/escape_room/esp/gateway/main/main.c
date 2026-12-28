@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "esp_mac.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "hq_config.h"
 #include "sdkconfig.h"
 
@@ -22,6 +24,8 @@
 #include "osal_task.h"
 
 #define LOOP_PERIOD_MS 10u
+/* Below the CAN receive task, which feeds the gateway's queues. */
+#define GATEWAY_TASK_PRIORITY 4u
 #define CONFIG_POLL_PERIOD_MS 100u
 #define FW_VERSION "0.1.0"
 #define STORAGE_DEVICE "storage"
@@ -182,7 +186,7 @@ static void wait_for_broker(void)
 	}
 }
 
-void app_main(void)
+static void gateway_run(void)
 {
 	hq_net_wifi_config_t wifi_config = {
 		.startup_mode = HQ_NET_WIFI_STARTUP_MODE_STATION_ONLY,
@@ -329,4 +333,22 @@ out:
 	}
 	hq_cmd_deinit();
 	(void)osal_unmount(STORAGE_MOUNT);
+}
+
+static void gateway_task(void *arg)
+{
+	(void)arg;
+	gateway_run();
+	vTaskDelete(NULL);
+}
+
+void app_main(void)
+{
+	static osal_task_id_t task;
+
+	if (osal_task_create(&task, "er_gateway", gateway_task, NULL, NULL,
+			     CONFIG_ER_GATEWAY_TASK_STACK_SIZE,
+			     GATEWAY_TASK_PRIORITY, NULL) != OSAL_SUCCESS) {
+		printf("er-gateway: task creation failed\n");
+	}
 }

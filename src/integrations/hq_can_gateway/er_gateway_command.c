@@ -123,7 +123,7 @@ static hq_entity_status_t on_device_command(
 	size_t count, hq_entity_command_result_t *result, void *user)
 {
 	er_gateway_t *gw = user;
-	char *payloads[ER_NODE_ID_MAX + 1u] = { NULL };
+	char *payloads[CONFIG_HQ_CAN_GATEWAY_MAX_NODES] = { NULL };
 	bool active;
 	unsigned int id;
 
@@ -139,14 +139,14 @@ static hq_entity_status_t on_device_command(
 	if (!try_lock_commands(gw)) {
 		return HQ_ENTITY_ERR_REJECTED;
 	}
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *node = &gw->nodes[id];
 
 		if (game_node(node) && !game_queue_has_space(node)) {
 			goto fail;
 		}
 	}
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		if (game_node(&gw->nodes[id])) {
 			payloads[id] = game_payload(active);
 			if (payloads[id] == NULL) {
@@ -156,7 +156,7 @@ static hq_entity_status_t on_device_command(
 	}
 	gw->game_active = active;
 	gw->game_active_valid = true;
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *node = &gw->nodes[id];
 
 		node->game_command_pending = payloads[id] == NULL;
@@ -169,7 +169,7 @@ static hq_entity_status_t on_device_command(
 	return hq_entity_set_game_active(dev, active);
 
 fail:
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		free(payloads[id]);
 	}
 	unlock_commands(gw);
@@ -654,7 +654,7 @@ static uint32_t start_download(er_gateway_t *gw, er_gateway_node_t *node,
 			       er_gateway_command_slot_t *slot, uint16_t index,
 			       uint8_t subindex, bool final)
 {
-	CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 
 	CO_SDOclientClose(client);
 	slot->transfer_written = 0u;
@@ -747,7 +747,7 @@ void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
 			CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
 
 		if (slot->transfer_active) {
-			CO_SDOclientClose(&gw->sdo_client[node->node_id]);
+			CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 			slot->transfer_active = false;
 		}
 	}
@@ -805,7 +805,7 @@ bool er_gateway_command_step(er_gateway_t *gw, er_gateway_node_t *node,
 		}
 	}
 	for (;;) {
-		CO_SDOclient_t *client = &gw->sdo_client[node->node_id];
+		CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
 		CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
 		CO_SDO_return_t result;
 
@@ -889,7 +889,7 @@ er_gateway_on_child_command(const char *device_id,
 	if (!try_lock_commands(gw)) {
 		return immediate_result(response_json, response_size, "busy");
 	}
-	for (id = 1u; id <= ER_NODE_ID_MAX; id++) {
+	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
 		er_gateway_node_t *candidate = &gw->nodes[id];
 
 		if (atomic_load_explicit(&candidate->child_command_ready,

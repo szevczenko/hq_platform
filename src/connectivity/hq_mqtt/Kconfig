@@ -75,6 +75,16 @@ config MQTT_APP_MESSAGE_MAX_LEN
     transport state multiply it), but it must then stay above the largest
     document it actually publishes.
 
+config MQTT_CERT_MAX_SIZE
+  int "Certificate and key size limit (bytes)"
+  default 5120
+  range 2048 16384
+  help
+    Bound of one PEM certificate or key, including the NUL. The client keeps
+    nine such buffers in static memory (configured, verified and pending CA,
+    client certificate and key) and the CLI one more, so a product with a small
+    certificate chain can lower it to save RAM. A larger file is rejected.
+
 config MQTT_DEFAULT_ADDRESS
   string "MQTT default broker address"
   default ""

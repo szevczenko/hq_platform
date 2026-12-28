@@ -32,7 +32,10 @@ CONFIG_HQ_NET=y
 CONFIG_HQ_NET_WIFI=y
 CONFIG_HQ_MQTT=y
 CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
-CONFIG_MQTT_APP_MESSAGE_MAX_LEN=4224
+# RAM budget of the ESP32 image: the node has no child devices and its state
+# document fits one message of 1536 bytes.
+CONFIG_MQTT_APP_MESSAGE_MAX_LEN=1536
+CONFIG_MQTT_CERT_MAX_SIZE=2560
 # CONFIG_HQ_OTA_HTTP is not set
 # CONFIG_HQ_WIFI_PROVISIONING is not set
 

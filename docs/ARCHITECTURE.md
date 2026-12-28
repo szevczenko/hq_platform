@@ -266,3 +266,21 @@ The size report required by the M6 quality gate compares the core-only image
 with the smart-home Wi-Fi image: `smart_home_wifi - esp_core_only =
 761 104 B` (743.3 KiB, 4.31x). `scripts/image_size_report.sh` prints the
 table and the delta from the build directories left by the gate.
+
+The escape-room ESP projects (`examples/escape_room/esp/`) are not built by the
+gate. `idf.py size` totals on `esp32` (ESP-IDF v5.5.4), static DRAM out of
+180 736 B:
+
+| Project | Total image size | Static DRAM | Purpose |
+| ------- | ---------------- | ----------- | ------- |
+| `node` | 347 449 B (339.3 KiB) | 26 708 B | CAN node |
+| `mqtt_node` | 1 058 637 B (1033.8 KiB) | 163 840 B | Wi-Fi/MQTT node |
+| `gateway` | 1 101 733 B (1075.9 KiB) | 178 236 B | Wi-Fi/CAN gateway |
+
+The `gateway` image also links for `esp32s3` (1 093 761 B). Its static DRAM on
+`esp32` leaves 2 500 B of the static segment, so a new static buffer can stop
+the link. To fit, the two Wi-Fi profiles lower `MQTT_APP_MESSAGE_MAX_LEN` to
+1536 and `MQTT_CERT_MAX_SIZE` to 2560, and the gateway keeps 8 commands for
+idempotency (`HQ_NODERED_COMMAND_WINDOW`). The node table is bounded by
+`HQ_CAN_GATEWAY_MAX_NODES` and each child state document by
+`HQ_CAN_GATEWAY_CHILD_STATE_MAX`.

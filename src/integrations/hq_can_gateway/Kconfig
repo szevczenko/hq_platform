@@ -24,4 +24,24 @@ config HQ_CAN_GATEWAY_CMD_QUEUE
     Maximum number of accepted child commands waiting or executing on each
     CAN node. Further commands are rejected with the result code "busy".
 
+config HQ_CAN_GATEWAY_MAX_NODES
+  int "CAN nodes per gateway"
+  depends on HQ_CAN_GATEWAY
+  default 8
+  range 1 8
+  help
+    Number of slots in the node table, each with its own SDO client and child
+    state. The upper bound is HQ_INTEGRATION_CHILDREN_MAX. A node without a
+    slot is started with NMT but not published.
+
+config HQ_CAN_GATEWAY_CHILD_STATE_MAX
+  int "Child state document size (bytes)"
+  depends on HQ_CAN_GATEWAY
+  default 1024
+  range 128 4096
+  help
+    Largest state document of one CAN child, without the terminator. A larger
+    document is not published. The gateway keeps one copy per node slot and one
+    scratch buffer to build it.
+
 endmenu

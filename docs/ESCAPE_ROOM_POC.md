@@ -543,7 +543,7 @@ Still an assumption:
 
 | Id | Assumption | Effect if wrong |
 | --- | --- | --- |
-| A1 | At most 8 CAN nodes per gateway in the POC (`HQ_INTEGRATION_CHILDREN_MAX`, `ER_GATEWAY_MAX_NODES`) | Raise both bounds and the subscription model (G3) |
+| A1 | At most 8 CAN nodes per gateway in the POC (`HQ_INTEGRATION_CHILDREN_MAX`, `HQ_CAN_GATEWAY_MAX_NODES`) | Raise both bounds and the subscription model (G3) |
 | A2 | An output is on/off with an optional PWM level; no other output kinds (servo, addressable LED) in the POC | A new entity type per kind |
 
 ## 11. Work packages
