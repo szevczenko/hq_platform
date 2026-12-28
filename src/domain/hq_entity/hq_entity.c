@@ -1360,6 +1360,57 @@ static hq_entity_status_t hq_entity_reset_device(
 	return HQ_ENTITY_OK;
 }
 
+/* Lookup, parameter validation and the fail-safe latch of one command. */
+static hq_entity_status_t
+hq_entity_validate_command(const hq_entity_t *dev, const char *wire_name,
+			   const hq_entity_value_t *params, size_t count,
+			   const hq_entity_desc_t **entity,
+			   const hq_entity_command_desc_t **command,
+			   hq_entity_command_result_t *result)
+{
+	if (!hq_entity_find_command(dev, wire_name, entity, command)) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_UNKNOWN_COMMAND,
+					       "unknown_command");
+	}
+	if ((count > 0u && params == NULL) ||
+	    !hq_entity_valid_params(*command, params, count)) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
+					       "invalid_param");
+	}
+	if (dev->failsafe && (*command)->drives_output) {
+		return hq_entity_command_error(result, HQ_ENTITY_ERR_REJECTED,
+					       "failsafe");
+	}
+	return HQ_ENTITY_OK;
+}
+
+hq_entity_status_t
+hq_entity_check_command(const hq_entity_t *dev, const char *wire_name,
+			const hq_entity_value_t *params, size_t count,
+			hq_entity_command_result_t *result)
+{
+	const hq_entity_desc_t *entity;
+	const hq_entity_command_desc_t *command;
+	hq_entity_status_t status;
+
+	if (result != NULL) {
+		result->code = NULL;
+		result->error = NULL;
+	}
+	if (dev == NULL || !dev->initialized) {
+		return HQ_ENTITY_ERR_NOT_INITIALIZED;
+	}
+	if (wire_name == NULL || result == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = hq_entity_validate_command(dev, wire_name, params, count,
+					    &entity, &command, result);
+	if (status == HQ_ENTITY_OK) {
+		result->code = "ok";
+	}
+	return status;
+}
+
 hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 				      const hq_entity_value_t *params, size_t count,
 				      hq_entity_command_result_t *result)
@@ -1388,18 +1439,10 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 	if (strcmp(wire_name, "reset") == 0) {
 		return hq_entity_reset_device(dev, count, result);
 	}
-	if (!hq_entity_find_command(dev, wire_name, &entity, &command)) {
-		return hq_entity_command_error(result, HQ_ENTITY_ERR_UNKNOWN_COMMAND,
-					       "unknown_command");
-	}
-	if ((count > 0u && params == NULL) ||
-	    !hq_entity_valid_params(command, params, count)) {
-		return hq_entity_command_error(result, HQ_ENTITY_ERR_INVALID_PARAM,
-					       "invalid_param");
-	}
-	if (dev->failsafe && command->drives_output) {
-		return hq_entity_command_error(result, HQ_ENTITY_ERR_REJECTED,
-					       "failsafe");
+	status = hq_entity_validate_command(dev, wire_name, params, count,
+					    &entity, &command, result);
+	if (status != HQ_ENTITY_OK) {
+		return status;
 	}
 	slot = hq_entity_find_handler_slot(dev, entity);
 	if (slot == NULL || slot->fn == NULL) {

@@ -219,6 +219,7 @@ static const char *abort_result_code(uint32_t abort_code)
 	case CO_SDO_AB_DATA_DEV_STATE:
 		return "failsafe";
 	case CO_SDO_AB_INVALID_VALUE:
+	case CO_SDO_AB_DATA_TRANSF:
 		return "invalid_param";
 	default:
 		return "sdo_abort";

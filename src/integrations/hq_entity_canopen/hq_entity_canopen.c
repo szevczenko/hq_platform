@@ -15,6 +15,7 @@
 #define HQ_ENTITY_CANOPEN_SDO_CLIENT_NODE_ID_SUBINDEX 3u
 #define HQ_ENTITY_CANOPEN_GAME_ACTIVE_INDEX 0x2001u
 #define HQ_ENTITY_CANOPEN_FAILSAFE_INDEX 0x2002u
+#define HQ_ENTITY_CANOPEN_RESET_INDEX 0x2003u
 #define HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE 0x1800u
 #define HQ_ENTITY_CANOPEN_TPDO_MAPPING_BASE 0x1A00u
 #define HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE 6u
@@ -44,7 +45,7 @@ typedef struct {
 } hq_entity_canopen_parameter_binding_t;
 
 typedef struct {
-	const hq_entity_command_desc_t *command;
+	const char *wire_name;
 	hq_entity_value_t *values;
 	size_t count;
 	uint8_t *strings;
@@ -67,6 +68,8 @@ struct hq_entity_canopen_context {
 	size_t max_command_string;
 	OD_entry_t *game_entry;
 	OD_extension_t game_extension;
+	OD_entry_t *reset_entry;
+	OD_extension_t reset_extension;
 	bool callbacks_registered;
 	bool od_error;
 	bool stepped;
@@ -416,7 +419,8 @@ static ODR_t entity_status_to_odr(hq_entity_status_t status)
 	case HQ_ENTITY_ERR_INSUFFICIENT_STORAGE:
 		return ODR_NO_RESOURCE;
 	case HQ_ENTITY_ERR_STORE:
-		return ODR_DATA_TRANSF;
+		/* Not DATA_TRANSF: a master reads that as an invalid parameter. */
+		return ODR_HW;
 	case HQ_ENTITY_ERR_NOT_INITIALIZED:
 		return ODR_DATA_DEV_STATE;
 	case HQ_ENTITY_ERR_INVALID_PARAM:
@@ -443,17 +447,80 @@ static void written_set(hq_entity_canopen_command_binding_t *binding,
 		(uint8_t)(1u << (parameter_index % 8u));
 }
 
-static ODR_t queue_command(hq_entity_canopen_command_binding_t *binding)
+/*
+ * A node that is not operational takes no command. The abort differs from the
+ * one of the fail-safe latch so that a master can tell the two apart.
+ */
+static bool node_operational(const hq_entity_canopen_context_t *adapter)
 {
-	hq_entity_canopen_context_t *adapter = binding->adapter;
-	hq_entity_canopen_command_slot_t *slot;
+	return adapter->co != NULL &&
+	       CO_NMT_getInternalState(adapter->co->NMT) == CO_NMT_OPERATIONAL;
+}
+
+/* The next free queue slot, or NULL when the queue is full. */
+static hq_entity_canopen_command_slot_t *
+free_slot(hq_entity_canopen_context_t *adapter)
+{
+	return adapter->queue_count < adapter->queue_size ?
+		       &adapter->slots[adapter->queue_head] : NULL;
+}
+
+static void commit_slot(hq_entity_canopen_context_t *adapter)
+{
+	adapter->queue_head = (adapter->queue_head + 1u) % adapter->queue_size;
+	adapter->queue_count++;
+}
+
+static void clear_written(hq_entity_canopen_command_binding_t *binding)
+{
+	if (binding->command->param_count > 0u) {
+		memset(binding->written, 0,
+		       (binding->command->param_count + 7u) / 8u);
+	}
+}
+
+static bool required_param_missing(
+	const hq_entity_canopen_command_binding_t *binding)
+{
 	size_t index;
 
-	if (adapter->queue_count >= adapter->queue_size) {
-		return ODR_NO_RESOURCE;
+	for (index = 0; index < binding->command->param_count; index++) {
+		if (binding->command->params[index].required &&
+		    !written_get(binding, index)) {
+			return true;
+		}
 	}
-	slot = &adapter->slots[adapter->queue_head];
-	slot->command = binding->command;
+	return false;
+}
+
+/*
+ * Abort of a command the entity runtime refuses. The dictionary types leave
+ * only two ways to have invalid parameters: a required one that was not
+ * written, or a value outside its range or enum.
+ */
+static ODR_t refusal_to_odr(const hq_entity_canopen_command_binding_t *binding,
+			    hq_entity_status_t status)
+{
+	if (status == HQ_ENTITY_ERR_REJECTED) {
+		return ODR_DATA_DEV_STATE; /* fail-safe latch */
+	}
+	if (status == HQ_ENTITY_ERR_INVALID_PARAM &&
+	    !required_param_missing(binding)) {
+		return ODR_INVALID_VALUE;
+	}
+	return ODR_DATA_TRANSF;
+}
+
+/* Decode the written parameters into @p slot and validate the command. */
+static ODR_t load_command(hq_entity_canopen_command_binding_t *binding,
+			  hq_entity_canopen_command_slot_t *slot)
+{
+	hq_entity_canopen_context_t *adapter = binding->adapter;
+	hq_entity_command_result_t check = { 0 };
+	hq_entity_status_t status;
+	size_t index;
+
+	slot->wire_name = binding->command->wire_name;
 	slot->count = 0u;
 	for (index = 0; index < binding->command->param_count; index++) {
 		const hq_entity_field_desc_t *field = &binding->command->params[index];
@@ -477,13 +544,30 @@ static ODR_t queue_command(hq_entity_canopen_command_binding_t *binding)
 		}
 		slot->count++;
 	}
-	adapter->queue_head = (adapter->queue_head + 1u) % adapter->queue_size;
-	adapter->queue_count++;
-	if (binding->command->param_count > 0u) {
-		memset(binding->written, 0,
-		       (binding->command->param_count + 7u) / 8u);
+	status = hq_entity_check_command(adapter->dev, slot->wire_name,
+					 slot->values, slot->count, &check);
+	return status == HQ_ENTITY_OK ? ODR_OK :
+					refusal_to_odr(binding, status);
+}
+
+/*
+ * The trigger write: only a valid command is queued. The written parameters
+ * belong to this trigger, accepted or not; a full queue keeps them for a retry.
+ */
+static ODR_t queue_command(hq_entity_canopen_command_binding_t *binding)
+{
+	hq_entity_canopen_command_slot_t *slot = free_slot(binding->adapter);
+	ODR_t result;
+
+	if (slot == NULL) {
+		return ODR_NO_RESOURCE;
 	}
-	return ODR_OK;
+	result = load_command(binding, slot);
+	if (result == ODR_OK) {
+		commit_slot(binding->adapter);
+	}
+	clear_written(binding);
+	return result;
 }
 
 static ODR_t command_write(OD_stream_t *stream, const void *buf,
@@ -498,6 +582,10 @@ static ODR_t command_write(OD_stream_t *stream, const void *buf,
 	if (stream->subIndex > binding->command->param_count + 1u) {
 		return ODR_SUB_NOT_EXIST;
 	}
+	if (!node_operational(binding->adapter)) {
+		clear_written(binding);
+		return ODR_DATA_LOC_CTRL;
+	}
 	result = OD_writeOriginal(stream, buf, count, count_written);
 	if (result != ODR_OK && result != ODR_PARTIAL) {
 		return result;
@@ -507,6 +595,36 @@ static ODR_t command_write(OD_stream_t *stream, const void *buf,
 	}
 	if (result == ODR_OK) {
 		written_set(binding, stream->subIndex - 2u);
+	}
+	return result;
+}
+
+/* Any value triggers the device command reset; it runs in step. */
+static ODR_t reset_write(OD_stream_t *stream, const void *buf, OD_size_t count,
+			 OD_size_t *count_written)
+{
+	hq_entity_canopen_context_t *adapter = stream->object;
+	hq_entity_canopen_command_slot_t *slot;
+	ODR_t result;
+
+	if (stream->subIndex == 0u) {
+		return ODR_READONLY;
+	}
+	if (stream->subIndex != 1u) {
+		return ODR_SUB_NOT_EXIST;
+	}
+	if (!node_operational(adapter)) {
+		return ODR_DATA_LOC_CTRL;
+	}
+	slot = free_slot(adapter);
+	if (slot == NULL) {
+		return ODR_NO_RESOURCE;
+	}
+	result = OD_writeOriginal(stream, buf, count, count_written);
+	if (result == ODR_OK) {
+		slot->wire_name = "reset";
+		slot->count = 0u;
+		commit_slot(adapter);
 	}
 	return result;
 }
@@ -904,6 +1022,9 @@ static void release(hq_entity_canopen_context_t *adapter)
 	if (adapter->game_entry != NULL) {
 		(void)OD_extension_init(adapter->game_entry, NULL);
 	}
+	if (adapter->reset_entry != NULL) {
+		(void)OD_extension_init(adapter->reset_entry, NULL);
+	}
 	if (adapter->commands != NULL) {
 		for (index = 0; index < adapter->command_count; index++) {
 			hq_entity_canopen_command_binding_t *binding =
@@ -1202,6 +1323,19 @@ hq_entity_canopen_result_t hq_entity_canopen_start(
 		result = HQ_ENTITY_CANOPEN_ERR_OD;
 		goto fail;
 	}
+	adapter->reset_entry = OD_find(OD, HQ_ENTITY_CANOPEN_RESET_INDEX);
+	if (adapter->reset_entry == NULL) {
+		result = HQ_ENTITY_CANOPEN_ERR_OD;
+		goto fail;
+	}
+	adapter->reset_extension.object = adapter;
+	adapter->reset_extension.read = OD_readOriginal;
+	adapter->reset_extension.write = reset_write;
+	if (OD_extension_init(adapter->reset_entry, &adapter->reset_extension) !=
+	    ODR_OK) {
+		result = HQ_ENTITY_CANOPEN_ERR_OD;
+		goto fail;
+	}
 	result = initialize_bindings(adapter);
 	if (result != HQ_ENTITY_CANOPEN_OK) {
 		goto fail;
@@ -1284,7 +1418,7 @@ hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
 			&adapter->slots[adapter->queue_tail];
 		hq_entity_command_result_t command_result = { 0 };
 		hq_entity_status_t status = hq_entity_dispatch(
-			dev, slot->command->wire_name, slot->values, slot->count,
+			dev, slot->wire_name, slot->values, slot->count,
 			&command_result);
 
 		adapter->queue_tail = (adapter->queue_tail + 1u) % adapter->queue_size;

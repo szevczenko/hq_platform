@@ -27,6 +27,9 @@
 	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_COMMAND_WRITE_INDEX
 #define OUT_SET_COMMAND_INDEX \
 	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_COMMAND_OUT_SET_INDEX
+#define OUT_PULSE_COMMAND_INDEX \
+	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_COMMAND_OUT_PULSE_INDEX
+#define RESET_INDEX 0x2003u
 #define THRESHOLD_PARAMETER_INDEX \
 	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_PARAMETER_THRESHOLD_INDEX
 #define LABEL_PARAMETER_INDEX \
@@ -221,6 +224,20 @@ static void start_nmt(void)
 	frame.id = 0u;
 	frame.len = 2u;
 	frame.data[0] = 0x01u;
+	frame.data[1] = NODE_ID;
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_send(&s_client_can, &frame, 20u));
+	pump(20u);
+	rx_clear();
+}
+
+static void send_nmt(uint8_t command)
+{
+	hal_can_frame_t frame;
+
+	memset(&frame, 0, sizeof(frame));
+	frame.id = 0u;
+	frame.len = 2u;
+	frame.data[0] = command;
 	frame.data[1] = NODE_ID;
 	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_send(&s_client_can, &frame, 20u));
 	pump(20u);
@@ -533,6 +550,136 @@ static void test_command_queue_applies_backpressure(void)
 	TEST_ASSERT_EQUAL_UINT(4u, s_handler_calls);
 }
 
+static uint32_t trigger_command(uint16_t index)
+{
+	uint8_t trigger = 1u;
+
+	return sdo_write_expedited(index, 1u, &trigger, sizeof(trigger));
+}
+
+static void test_missing_required_parameter_aborts_the_trigger(void)
+{
+	uint32_t level = 5u;
+
+	TEST_ASSERT_EQUAL_UINT32(0x08000020ul,
+				 trigger_command(OUT_SET_COMMAND_INDEX));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(OUT_SET_COMMAND_INDEX, 3u, &level,
+					sizeof(level)));
+	TEST_ASSERT_EQUAL_UINT32(0x08000020ul,
+				 trigger_command(OUT_SET_COMMAND_INDEX));
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+}
+
+static void test_out_of_range_parameter_aborts_the_trigger(void)
+{
+	uint32_t ms = 0u;
+	uint8_t on = 2u;
+
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(OUT_PULSE_COMMAND_INDEX, 2u, &ms,
+					sizeof(ms)));
+	TEST_ASSERT_EQUAL_UINT32(0x06090030ul,
+				 trigger_command(OUT_PULSE_COMMAND_INDEX));
+	/* The rejected values are dropped with the command. */
+	TEST_ASSERT_EQUAL_UINT32(0x08000020ul,
+				 trigger_command(OUT_PULSE_COMMAND_INDEX));
+	/* A byte that is not a bool. */
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(OUT_SET_COMMAND_INDEX, 2u, &on,
+					sizeof(on)));
+	TEST_ASSERT_EQUAL_UINT32(0x06090030ul,
+				 trigger_command(OUT_SET_COMMAND_INDEX));
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+}
+
+static void test_value_outside_the_enum_aborts_the_trigger(void)
+{
+	static const char text[] = "x";
+	uint8_t mode = 2u;
+
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_segmented(WRITE_COMMAND_INDEX, 2u, text,
+					sizeof(text)));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_segmented(WRITE_COMMAND_INDEX, 3u, text,
+					sizeof(text)));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(WRITE_COMMAND_INDEX, 4u, &mode,
+					sizeof(mode)));
+	TEST_ASSERT_EQUAL_UINT32(0x06090030ul,
+				 trigger_command(WRITE_COMMAND_INDEX));
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+}
+
+static void test_latched_failsafe_aborts_commands_that_drive_outputs(void)
+{
+	static const char text[] = "x";
+	uint8_t on = 1u;
+	uint32_t ms = 10u;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(OUT_SET_COMMAND_INDEX, 2u, &on,
+					sizeof(on)));
+	TEST_ASSERT_EQUAL_UINT32(0x08000022ul,
+				 trigger_command(OUT_SET_COMMAND_INDEX));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(OUT_PULSE_COMMAND_INDEX, 2u, &ms,
+					sizeof(ms)));
+	TEST_ASSERT_EQUAL_UINT32(0x08000022ul,
+				 trigger_command(OUT_PULSE_COMMAND_INDEX));
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+
+	/* A command that drives no output stays allowed. */
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_segmented(WRITE_COMMAND_INDEX, 2u, text,
+					sizeof(text)));
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_segmented(WRITE_COMMAND_INDEX, 3u, text,
+					sizeof(text)));
+	TEST_ASSERT_EQUAL_UINT32(0u, trigger_command(WRITE_COMMAND_INDEX));
+	TEST_ASSERT_EQUAL_UINT(1u, s_handler_calls);
+}
+
+static void test_reset_object_clears_the_latch_in_step(void)
+{
+	uint8_t value = 0u;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	TEST_ASSERT_EQUAL_INT(ODR_OK,
+			      od_write(RESET_INDEX, 1u, &value, sizeof(value)));
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_dev));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK,
+			      hq_entity_canopen_step(&s_dev, s_now + 2u));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_dev));
+}
+
+static void test_commands_abort_while_the_node_is_not_operational(void)
+{
+	uint8_t on = 1u;
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_entity_enter_failsafe(&s_dev));
+	send_nmt(0x80u); /* enter pre-operational */
+	TEST_ASSERT_EQUAL_UINT32(
+		0x08000021ul,
+		sdo_write_expedited(OUT_SET_COMMAND_INDEX, 2u, &on, sizeof(on)));
+	TEST_ASSERT_EQUAL_UINT32(0x08000021ul,
+				 trigger_command(OUT_SET_COMMAND_INDEX));
+	TEST_ASSERT_EQUAL_UINT32(0x08000021ul, trigger_command(RESET_INDEX));
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_handler_calls);
+	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_dev));
+
+	send_nmt(0x01u);
+	TEST_ASSERT_EQUAL_UINT32(0u, trigger_command(RESET_INDEX));
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_dev));
+}
+
 static void test_parameter_sdo_success_readback_and_rejection_abort(void)
 {
 	hq_entity_value_t value;
@@ -821,6 +968,12 @@ int main(void)
 	RUN_TEST(test_state_changes_update_od_and_request_tpdos);
 	RUN_TEST(test_command_trigger_queues_a_parameter_snapshot);
 	RUN_TEST(test_command_queue_applies_backpressure);
+	RUN_TEST(test_missing_required_parameter_aborts_the_trigger);
+	RUN_TEST(test_out_of_range_parameter_aborts_the_trigger);
+	RUN_TEST(test_value_outside_the_enum_aborts_the_trigger);
+	RUN_TEST(test_latched_failsafe_aborts_commands_that_drive_outputs);
+	RUN_TEST(test_reset_object_clears_the_latch_in_step);
+	RUN_TEST(test_commands_abort_while_the_node_is_not_operational);
 	RUN_TEST(test_parameter_sdo_success_readback_and_rejection_abort);
 	RUN_TEST(test_string_parameter_writes_are_copied_into_the_runtime);
 	RUN_TEST(test_stop_keeps_strings_and_restart_is_safe);

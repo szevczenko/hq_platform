@@ -28,6 +28,9 @@ commands:
       - id: value
         type: string
         required: true
+      - id: mode
+        type: enum
+        values: [append, replace]
 
 parameters:
   - id: threshold

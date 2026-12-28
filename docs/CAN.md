@@ -146,6 +146,22 @@ are numbered in the same device-then-entity order. Commands and parameters are
 SDO-only and never appear in a TPDO. A command is invoked by writing its
 parameters and then its trigger.
 
+The node validates a command in the trigger write (and in the `0x2003` write),
+answers it, and executes an accepted command in its next step. A success answer
+means that the command was accepted; the handler of the device can still refuse
+it, and the master is not told. A refused command is dropped together with its
+written parameters.
+
+| SDO abort | The command object refuses because |
+| --------- | ---------------------------------- |
+| `0x08000021` | the node is not NMT operational; checked first, on every write to a command object or to `0x2003` |
+| `0x06090030` | a parameter is outside its range or enum |
+| `0x08000020` | a required parameter was not written |
+| `0x08000022` | fail-safe is latched and the command drives an output; checked after the parameters |
+| `0x060A0023` | the command queue of the node is full |
+
+`game` (`0x2001`) and the parameter objects do not depend on the NMT state.
+
 Event codes are 1-based in each entity's event declaration order. The event
 record is 8 bytes: one-byte sequence number, one-byte event code and a 6-byte
 data area. Each event's fields are packed from offset zero of that data area;

@@ -387,6 +387,19 @@ hq_entity_status_t hq_entity_dispatch(hq_entity_t *dev, const char *wire_name,
 				      hq_entity_command_result_t *result);
 
 /**
+ * Run the checks of hq_entity_dispatch() for a command of the descriptor
+ * without calling its handler: lookup, parameter validation and the fail-safe
+ * latch.  Returns the status and result code dispatch would return for them;
+ * HQ_ENTITY_OK with "ok" does not promise that the handler accepts the command.
+ * configure, game and reset are not checked the way dispatch checks them.  A
+ * transport uses this to refuse a command it executes later.
+ */
+hq_entity_status_t
+hq_entity_check_command(const hq_entity_t *dev, const char *wire_name,
+			const hq_entity_value_t *params, size_t count,
+			hq_entity_command_result_t *result);
+
+/**
  * Set a typed state field.  The callback is invoked only if the new value is
  * different; string comparison is by content.  Invalid IDs, types and NULL
  * string values leave the state unchanged.  hq_entity_set_string() writes

@@ -502,12 +502,12 @@ answering for a CAN node.
 | `malformed` | nodered | the command envelope could not be read |
 | `expired` | nodered | the command arrived after `expires_at` |
 | `timeout` | nodered, gateway | a deferred command was not completed in time, or the CAN node did not answer the SDO transfer |
-| `invalid_param` | entity, gateway | a parameter is missing, unknown or out of range (SDO abort `0x06090030`) |
+| `invalid_param` | entity, gateway | a parameter is missing, unknown or out of range (SDO abort `0x06090030` out of range, `0x08000020` otherwise) |
 | `failsafe` | entity, gateway | the command drives an output while fail-safe is latched (SDO abort `0x08000022`) |
 | `busy` | gateway | the command queue of the node is full |
 | `no_memory` | gateway | the command could not be copied |
 | `unsupported` | gateway | the command was delivered without a way to defer its result |
-| `sdo_abort` | gateway | any other SDO abort, including a command the gateway gave up because the node restarted or left its slot (`0x08000000`) |
+| `sdo_abort` | gateway | any other SDO abort, including a CAN node that is not NMT operational (`0x08000021`) and a command the gateway gave up because the node restarted or left its slot (`0x08000000`) |
 
 When the gateway result comes from an SDO abort, `response` also carries the
 abort code as a string of eight hex digits:
@@ -515,6 +515,10 @@ abort code as a string of eight hex digits:
 ```json
 {"code": "sdo_abort", "abort": "0x06010002"}
 ```
+
+A CAN node that is not operational aborts a command with `0x08000021` (local
+control) and not with `0x08000022` (device state): the gateway sees only the
+abort code, and `0x08000022` has to mean `failsafe` alone.
 
 #### 4.3.1 `meta`: identity and entity instances
 
