@@ -261,7 +261,7 @@ static er_gateway_node_t *take_node(er_gateway_t *gw, uint8_t node_id)
 			       node_id) != CO_SDO_RT_ok_communicationEnd) {
 		return NULL;
 	}
-	node->node_id = node_id;
+	atomic_store(&node->node_id, node_id);
 	gw->node_slot[node_id] = (uint8_t)(slot + 1u);
 	return node;
 }
@@ -285,7 +285,7 @@ static void release_node(er_gateway_t *gw, er_gateway_node_t *node)
 	CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	er_gateway_child_reset(gw, node);
 	gw->node_slot[node->node_id] = 0u;
-	node->node_id = 0u;
+	atomic_store(&node->node_id, 0u);
 	node->device_id[0] = '\0';
 	node->ident_state = ER_GATEWAY_IDENT_IDLE;
 	node->ident_backoff_ms = 0u;

@@ -486,6 +486,36 @@ Commands are idempotent (QoS1 may deliver a duplicate), never retained, and a
 command that arrives after `expires_at` is rejected. State, meta, availability
 and the puzzle/screen state are retained; events and commands are not.
 
+##### Command result codes
+
+`code` of `command_result_payload` is always a string. `nodered` below is
+`hq_nodered`, the integration that publishes the result; `entity` is
+`hq_entity` (and its adapter `hq_entity_mqtt`); `gateway` is `hq_can_gateway`,
+answering for a CAN node.
+
+| `code` | Produced by | Meaning |
+| --- | --- | --- |
+| `ok` | nodered, entity, gateway | the command was carried out |
+| `rejected` | nodered, entity | the handler refused or failed the command and gave no more specific code |
+| `error` | nodered | the handler response was invalid, or no context was available to defer the command |
+| `unknown_command` | nodered, entity, gateway | the device has no command of this name, or no handler |
+| `malformed` | nodered | the command envelope could not be read |
+| `expired` | nodered | the command arrived after `expires_at` |
+| `timeout` | nodered, gateway | a deferred command was not completed in time, or the CAN node did not answer the SDO transfer |
+| `invalid_param` | entity, gateway | a parameter is missing, unknown or out of range (SDO abort `0x06090030`) |
+| `failsafe` | entity, gateway | the command drives an output while fail-safe is latched (SDO abort `0x08000022`) |
+| `busy` | gateway | the command queue of the node is full |
+| `no_memory` | gateway | the command could not be copied |
+| `unsupported` | gateway | the command was delivered without a way to defer its result |
+| `sdo_abort` | gateway | any other SDO abort, including a command the gateway gave up because the node restarted or left its slot (`0x08000000`) |
+
+When the gateway result comes from an SDO abort, `response` also carries the
+abort code as a string of eight hex digits:
+
+```json
+{"code": "sdo_abort", "abort": "0x06010002"}
+```
+
 #### 4.3.1 `meta`: identity and entity instances
 
 `meta` describes one firmware variant, so it is constant at run time and has no

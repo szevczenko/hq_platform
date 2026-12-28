@@ -210,6 +210,34 @@ static bool command_pending(const er_gateway_node_t *node)
 	return node->child_command_active || head != tail;
 }
 
+/* The result codes of an aborted SDO transfer (docs/CONTRACTS.md). */
+static const char *abort_result_code(uint32_t abort_code)
+{
+	switch (abort_code) {
+	case CO_SDO_AB_TIMEOUT:
+		return "timeout";
+	case CO_SDO_AB_DATA_DEV_STATE:
+		return "failsafe";
+	case CO_SDO_AB_INVALID_VALUE:
+		return "invalid_param";
+	default:
+		return "sdo_abort";
+	}
+}
+
+/* Response of a command that ended with @p abort_code; NONE is success. */
+static void format_abort_response(char *response, size_t size,
+				  uint32_t abort_code)
+{
+	if (abort_code == CO_SDO_AB_NONE) {
+		(void)snprintf(response, size, "{\"code\":\"ok\"}");
+		return;
+	}
+	(void)snprintf(response, size,
+		       "{\"code\":\"%s\",\"abort\":\"0x%08" PRIx32 "\"}",
+		       abort_result_code(abort_code), abort_code);
+}
+
 static void finish_command(er_gateway_node_t *node,
 			   er_gateway_command_slot_t *slot, const char *text_code,
 			   uint32_t abort_code)
@@ -222,8 +250,7 @@ static void finish_command(er_gateway_node_t *node,
 		(void)snprintf(response, sizeof(response), "{\"code\":\"%s\"}",
 			       text_code);
 	} else {
-		(void)snprintf(response, sizeof(response), "{\"code\":%" PRIu32 "}",
-			       abort_code);
+		format_abort_response(response, sizeof(response), abort_code);
 		if (abort_code == CO_SDO_AB_NONE) {
 			outcome = HQ_INTEGRATION_COMMAND_ACCEPTED;
 		}
@@ -753,9 +780,10 @@ void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
 		er_gateway_command_slot_t *slot = &node->child_commands[index];
 
 		if (slot->defer_token != NULL) {
-			(void)snprintf(response, sizeof(response),
-				       "{\"code\":%" PRIu32 "}",
-				       (uint32_t)CO_SDO_AB_DATA_DEV_STATE);
+			/* Given up by the gateway, not refused by the node: not
+			 * a device-state abort, which means `failsafe`. */
+			format_abort_response(response, sizeof(response),
+					      (uint32_t)CO_SDO_AB_GENERAL);
 			(void)hq_integration_publish_deferred_result(
 				slot->defer_token, HQ_INTEGRATION_COMMAND_REJECTED, response);
 		}

@@ -133,7 +133,8 @@ typedef struct er_gateway_bus_node {
 } er_gateway_bus_node_t;
 
 typedef struct er_gateway_node {
-	uint8_t node_id; /* 0: free slot */
+	/** 0: free slot. Written by the step task, read by the CAN callback. */
+	atomic_uchar node_id;
 	uint32_t vendor_id;
 	uint32_t product_code;
 	uint32_t revision;

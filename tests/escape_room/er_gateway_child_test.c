@@ -1050,11 +1050,12 @@ static void test_queued_child_command_does_not_block_initial_sdo(void)
 	TEST_ASSERT_TRUE(er_gateway_find_node(&s_gateway, NODE_ID)->child_initial_sdo_done);
 }
 
-static void assert_abort_result(uint32_t abort_code)
+static void assert_abort_result(const char *code, uint32_t abort_code)
 {
 	char expected[64];
 
-	(void)snprintf(expected, sizeof(expected), "{\"code\":%" PRIu32 "}",
+	(void)snprintf(expected, sizeof(expected),
+		       "{\"code\":\"%s\",\"abort\":\"0x%08" PRIx32 "\"}", code,
 		       abort_code);
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.result_count);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_REJECTED,
@@ -1088,7 +1089,7 @@ static void test_child_command_writes_params_then_trigger(void)
 	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].data[0]);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
 			      hq_integration_stub.result_outcomes[0]);
-	TEST_ASSERT_EQUAL_STRING("{\"code\":0}",
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"ok\"}",
 				 hq_integration_stub.result_responses[0]);
 }
 
@@ -1109,7 +1110,7 @@ static void test_configure_writes_parameter_object(void)
 	TEST_ASSERT_EQUAL_UINT(2u, s_command_writes[0].data[0]);
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
 			      hq_integration_stub.result_outcomes[0]);
-	TEST_ASSERT_EQUAL_STRING("{\"code\":0}",
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"ok\"}",
 				 hq_integration_stub.result_responses[0]);
 }
 
@@ -1123,7 +1124,7 @@ static void test_child_command_returns_sdo_abort(void)
 						       "{\"ms\":25}"));
 	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
 
-	assert_abort_result((uint32_t)CO_SDO_AB_INVALID_VALUE);
+	assert_abort_result("invalid_param", 0x06090030u);
 	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
 	TEST_ASSERT_EQUAL_UINT(2u, s_command_writes[0].subindex);
 }
@@ -1139,8 +1140,67 @@ static void test_child_command_returns_sdo_timeout(void)
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.result_count);
 	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
 
-	assert_abort_result((uint32_t)CO_SDO_AB_TIMEOUT);
+	assert_abort_result("timeout", 0x05040000u);
 	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+}
+
+static void assert_node_abort_maps_to(uint32_t abort_code, const char *code)
+{
+	identify_command_node();
+	atomic_store(&s_command_abort_code, (unsigned int)abort_code);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+						       "{\"ms\":25}"));
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+	assert_abort_result(code, abort_code);
+}
+
+static void test_child_command_device_state_abort_is_failsafe(void)
+{
+	assert_node_abort_maps_to(0x08000022u, "failsafe");
+}
+
+static void test_child_command_other_abort_is_sdo_abort(void)
+{
+	assert_node_abort_maps_to(0x06010002u, "sdo_abort");
+}
+
+static void test_child_command_bad_params_are_invalid_param(void)
+{
+	identify_command_node();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+						       "{}"));
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"invalid_param\"}",
+				 hq_integration_stub.result_responses[0]);
+}
+
+static void test_child_command_unknown_name_is_unknown_command(void)
+{
+	identify_command_node();
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_REJECTED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.blink",
+						       "{}"));
+	TEST_ASSERT_EQUAL_STRING("{\"code\":\"unknown_command\"}",
+				 hq_integration_stub.result_responses[0]);
+}
+
+static void test_child_command_of_a_rebooted_node_is_sdo_abort(void)
+{
+	identify_command_node();
+	atomic_store(&s_block_command_sdo, true);
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.pulse",
+						       "{\"ms\":25}"));
+	pump(2u);
+	send_heartbeat(ER_NMT_BOOTUP);
+	TEST_ASSERT_TRUE(wait_for(one_result, 1000u));
+	assert_abort_result("sdo_abort", 0x08000000u);
 }
 
 static void test_child_command_queue_overflow_is_busy(void)
@@ -1288,6 +1348,29 @@ static void test_frame_accepted_before_a_reset_is_dropped(void)
 	pump(20u);
 	TEST_ASSERT_EQUAL_UINT(states + 1u,
 			       hq_integration_stub.child_state_count);
+}
+
+/* The CAN task reads the node id of a slot while the step task frees and
+ * takes it again. A race detector (-fsanitize=thread) sees a plain access. */
+static void test_frames_arrive_while_the_slot_changes_its_node(void)
+{
+	unsigned int round;
+
+	static const uint8_t other[] = { 0u };
+
+	identify_command_node();
+	for (round = 0u; round < 20u; round++) {
+		/* No TPDO of the node: matched against its id, never queued,
+		 * so nothing orders the read before the write below. */
+		send_frame(0x123u, other, sizeof(other));
+		/* Lets the CAN task look at the slot; no synchronisation. */
+		osal_task_delay_ms(2u);
+		er_gateway_node_refused(&s_gateway,
+					er_gateway_find_node(&s_gateway, NODE_ID));
+		send_heartbeat(ER_NMT_BOOTUP);
+		TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+		pump(20u);
+	}
 }
 
 static void test_table_holds_max_nodes_spread_over_the_id_range(void)
@@ -1747,10 +1830,16 @@ int main(void)
 	RUN_TEST(test_configure_writes_parameter_object);
 	RUN_TEST(test_child_command_returns_sdo_abort);
 	RUN_TEST(test_child_command_returns_sdo_timeout);
+	RUN_TEST(test_child_command_device_state_abort_is_failsafe);
+	RUN_TEST(test_child_command_other_abort_is_sdo_abort);
+	RUN_TEST(test_child_command_bad_params_are_invalid_param);
+	RUN_TEST(test_child_command_unknown_name_is_unknown_command);
+	RUN_TEST(test_child_command_of_a_rebooted_node_is_sdo_abort);
 	RUN_TEST(test_child_command_queue_overflow_is_busy);
 	RUN_TEST(test_command_waits_for_the_lock_and_is_queued);
 	RUN_TEST(test_game_command_waits_for_the_lock);
 	RUN_TEST(test_frame_accepted_before_a_reset_is_dropped);
+	RUN_TEST(test_frames_arrive_while_the_slot_changes_its_node);
 	RUN_TEST(test_table_holds_max_nodes_spread_over_the_id_range);
 	RUN_TEST(test_ninth_node_is_rejected_until_a_slot_frees_up);
 	RUN_TEST(test_refused_child_frees_its_slot_and_is_retried_later);

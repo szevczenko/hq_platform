@@ -46,6 +46,7 @@ static size_t tpdo_index(const hq_can_gateway_device_t *device, uint8_t node_id,
 void er_gateway_child_init_node(er_gateway_node_t *node)
 {
 	er_gateway_command_init_node(node);
+	atomic_init(&node->node_id, 0u);
 	atomic_init(&node->child_device, 0u);
 	atomic_init(&node->child_ready, false);
 	atomic_init(&node->child_frame_head, 0u);
@@ -210,7 +211,7 @@ void er_gateway_child_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		}
 		device = node_device(node);
 		if (device == NULL ||
-		    tpdo_index(device, node->node_id, frame->id) >=
+		    tpdo_index(device, atomic_load(&node->node_id), frame->id) >=
 			    ER_GATEWAY_CHILD_TPDOS_MAX) {
 			continue;
 		}
