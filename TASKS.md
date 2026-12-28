@@ -710,7 +710,7 @@ Requirements:
 Definition of Done:
 - tools and contracts gates pass, build passes (callers of the old gateway `game` symbol updated).
 
-## [ ] TASK-680 — RFID uid as raw bytes on CAN
+## [x] TASK-680 — RFID uid as raw bytes on CAN
 
 Decision R6. The uid is mapped as a 7-character string but the block writes hex
 text, so a real 4-byte card (8 characters) is rejected with `ODR_DATA_LONG`.
