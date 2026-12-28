@@ -33,6 +33,16 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
   `build_profiles/<profile>_<target>.log`. Without this comment, the profile uses
   `IDF_TARGET`, defaulting to `esp32`. An explicit target list takes precedence
   over `IDF_TARGET`.
+- Builds the escape-room ESP projects `examples/escape_room/esp/node`,
+  `mqtt_node` and `gateway` when `IDF_PATH` is set (otherwise each is reported
+  as skipped). The targets are the `# hq-idf-targets:` line of the defconfig
+  that the project's `CMakeLists.txt` sets as `HQ_DEFCONFIG`
+  (`escape_room_node_esp`, `escape_room_node_mqtt_esp`,
+  `escape_room_gateway_esp`), with the same fallback as for profiles. Each
+  target is built from a clean directory with
+  `idf.py -B <dir> set-target <target> build`, `SDKCONFIG` inside that
+  directory, and the `idf.py size` total image size is printed. Directories and
+  logs are `build_profiles/example_escape_room_<project>_<target>[.log]`.
 - Runs the unit tests (`ctest -L unit`) of the `*_core_only` profiles after
   their build — the core platform with no connectivity stack is the reference
   image of the M2 exit criterion, and the profile's test tree is its complete
@@ -49,6 +59,9 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
 - Runs every defconfig in `tests/config_negative/` through the CMake configure
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).
+- POSIX profiles and negative tests are configured and built (not tested)
+  without the ESP-IDF Python environment in `PATH` (a shell that sourced `export.sh` has it first, and it lacks modules
+  the host builds need), unless no other `python3` has `kconfiglib` and `yaml`.
 - Build artefacts and logs stay in `build_profiles/` (git-ignored).
 - Environment: `IDF_PATH`, `IDF_TARGET` (fallback target, default `esp32`),
   `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON` (the interpreter needs

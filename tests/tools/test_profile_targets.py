@@ -108,3 +108,49 @@ def test_image_size_report_reads_target_specific_builds(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "esp_core_only_esp32s3/hq_platform.bin" in result.stdout
     assert "smart_home_wifi_esp32s3/hq_platform.bin" in result.stdout
+
+
+def project_defconfig(project_dir: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"\nproject_defconfig "$2" "$3"',
+            "project-defconfig-test",
+            str(TARGET_PARSER),
+            str(project_dir),
+            str(REPO_ROOT),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("project", "defconfig", "targets"),
+    [
+        ("node", "escape_room_node_esp", ["esp32", "esp32s3", "esp32c6"]),
+        ("mqtt_node", "escape_room_node_mqtt_esp", ["esp32", "esp32s3", "esp32c6"]),
+        ("gateway", "escape_room_gateway_esp", ["esp32", "esp32s3"]),
+    ],
+)
+def test_escape_room_project_targets_come_from_its_defconfig(
+    project: str, defconfig: str, targets: list[str]
+) -> None:
+    result = project_defconfig(REPO_ROOT / "examples" / "escape_room" / "esp" / project)
+
+    assert result.returncode == 0, result.stderr
+    path = Path(result.stdout.strip())
+    assert path == REPO_ROOT / "defconfig" / f"{defconfig}.defconfig"
+    assert parse_targets(path) == targets
+
+
+@pytest.mark.parametrize(
+    "contents",
+    ["project(demo)\n", 'set(HQ_DEFCONFIG "${HQ_REPO_ROOT}/defconfig/none")\n'],
+)
+def test_project_without_a_defconfig_is_an_error(tmp_path: Path, contents: str) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(contents, encoding="utf-8")
+
+    assert project_defconfig(tmp_path).returncode != 0
