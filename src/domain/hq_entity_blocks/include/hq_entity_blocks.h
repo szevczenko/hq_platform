@@ -36,6 +36,15 @@ hq_entity_status_t hq_block_input_attach(hq_entity_t *dev,
 					 hq_level_input_t *level_input);
 
 /**
+ * Copy the parameters of an output entity that must be known before the output
+ * is initialized (invert) into config.  Call it before hq_output_init() so an
+ * inverted output is never energised while the device starts.
+ */
+hq_entity_status_t hq_block_output_configure(hq_entity_t *dev,
+					     const char *entity_id,
+					     hq_output_config_t *config);
+
+/**
  * Attach an output to an output entity.  The current invert parameter and
  * output state are applied immediately.  The block handles set and pulse,
  * follows invert changes, and applies failsafe when the entity runtime enters

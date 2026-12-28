@@ -6,6 +6,33 @@
 #include "hal_gpio.h"
 #include "hal_pwm.h"
 
+/* The public pin type passes straight through to the HAL. */
+typedef char hq_output_pin_matches_hal
+	[sizeof(hq_output_pin_t) == sizeof(hal_pin_t) &&
+			 HQ_OUTPUT_PIN_NONE == HAL_PIN_NONE ?
+		 1 :
+		 -1];
+
+static hq_output_status_t from_hal(hal_status_t status)
+{
+	switch (status) {
+	case HAL_OK:
+		return HQ_OUTPUT_OK;
+	case HAL_ERR_INVALID_ARGUMENT:
+		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
+	case HAL_ERR_INVALID_PIN:
+		return HQ_OUTPUT_ERR_INVALID_PIN;
+	case HAL_ERR_NOT_INITIALIZED:
+		return HQ_OUTPUT_ERR_NOT_INITIALIZED;
+	case HAL_ERR_ALREADY_INITIALIZED:
+		return HQ_OUTPUT_ERR_ALREADY_INITIALIZED;
+	case HAL_ERR_OUT_OF_RANGE:
+		return HQ_OUTPUT_ERR_OUT_OF_RANGE;
+	default:
+		return HQ_OUTPUT_ERR_DRIVER;
+	}
+}
+
 static hal_status_t write_state(const hq_output_t *out, bool on, uint32_t level,
 				bool invert)
 {
@@ -22,26 +49,26 @@ static hal_status_t write_state(const hq_output_t *out, bool on, uint32_t level,
 	return hal_pwm_set_duty(out->config.pin, duty);
 }
 
-hal_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cfg)
+hq_output_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cfg)
 {
 	hq_output_config_t config;
 	hal_status_t status;
 
 	if (out == NULL || cfg == NULL) {
-		return HAL_ERR_INVALID_ARGUMENT;
+		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
 	}
 	if (out->initialized) {
-		return HAL_ERR_ALREADY_INITIALIZED;
+		return HQ_OUTPUT_ERR_ALREADY_INITIALIZED;
 	}
 
 	config = *cfg;
-	if (config.pin == HAL_PIN_NONE) {
-		return HAL_ERR_INVALID_PIN;
+	if (config.pin == HQ_OUTPUT_PIN_NONE) {
+		return HQ_OUTPUT_ERR_INVALID_PIN;
 	}
 	if ((config.kind != HQ_OUTPUT_KIND_GPIO &&
 	     config.kind != HQ_OUTPUT_KIND_PWM) ||
 	    (config.kind == HQ_OUTPUT_KIND_PWM && config.frequency_hz == 0u)) {
-		return HAL_ERR_INVALID_ARGUMENT;
+		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
 	}
 
 	if (config.kind == HQ_OUTPUT_KIND_GPIO) {
@@ -61,7 +88,7 @@ hal_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cfg)
 		status = hal_pwm_init(&pwm_config);
 	}
 	if (status != HAL_OK) {
-		return status;
+		return from_hal(status);
 	}
 
 	memset(out, 0, sizeof(*out));
@@ -75,30 +102,30 @@ hal_status_t hq_output_init(hq_output_t *out, const hq_output_config_t *cfg)
 			(void)hal_pwm_deinit(out->config.pin);
 		}
 		memset(out, 0, sizeof(*out));
-		return status;
+		return from_hal(status);
 	}
 
 	out->initialized = true;
-	return HAL_OK;
+	return HQ_OUTPUT_OK;
 }
 
-hal_status_t hq_output_set(hq_output_t *out, bool on, uint32_t level)
+hq_output_status_t hq_output_set(hq_output_t *out, bool on, uint32_t level)
 {
 	hal_status_t status;
 
 	if (out == NULL) {
-		return HAL_ERR_INVALID_ARGUMENT;
+		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
 	}
 	if (!out->initialized) {
-		return HAL_ERR_NOT_INITIALIZED;
+		return HQ_OUTPUT_ERR_NOT_INITIALIZED;
 	}
 	if (level > 100u) {
-		return HAL_ERR_OUT_OF_RANGE;
+		return HQ_OUTPUT_ERR_OUT_OF_RANGE;
 	}
 
 	status = write_state(out, on, level, out->config.invert);
 	if (status != HAL_OK) {
-		return status;
+		return from_hal(status);
 	}
 
 	out->on = on;
@@ -106,23 +133,23 @@ hal_status_t hq_output_set(hq_output_t *out, bool on, uint32_t level)
 	out->pulse_active = false;
 	out->pulse_started_ms = 0u;
 	out->pulse_duration_ms = 0u;
-	return HAL_OK;
+	return HQ_OUTPUT_OK;
 }
 
-hal_status_t hq_output_pulse(hq_output_t *out, uint32_t ms, uint32_t now_ms)
+hq_output_status_t hq_output_pulse(hq_output_t *out, uint32_t ms, uint32_t now_ms)
 {
 	hal_status_t status;
 
 	if (out == NULL || ms == 0u) {
-		return HAL_ERR_INVALID_ARGUMENT;
+		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
 	}
 	if (!out->initialized) {
-		return HAL_ERR_NOT_INITIALIZED;
+		return HQ_OUTPUT_ERR_NOT_INITIALIZED;
 	}
 
 	status = write_state(out, true, out->level, out->config.invert);
 	if (status != HAL_OK) {
-		return status;
+		return from_hal(status);
 	}
 
 	/* A retriggered pulse keeps the state from before the first one. */
@@ -133,7 +160,7 @@ hal_status_t hq_output_pulse(hq_output_t *out, uint32_t ms, uint32_t now_ms)
 	out->pulse_active = true;
 	out->pulse_started_ms = now_ms;
 	out->pulse_duration_ms = ms;
-	return HAL_OK;
+	return HQ_OUTPUT_OK;
 }
 
 void hq_output_poll(hq_output_t *out, uint32_t now_ms)
@@ -157,24 +184,24 @@ void hq_output_poll(hq_output_t *out, uint32_t now_ms)
 	}
 }
 
-hal_status_t hq_output_set_invert(hq_output_t *out, bool invert)
+hq_output_status_t hq_output_set_invert(hq_output_t *out, bool invert)
 {
 	hal_status_t status;
 
 	if (out == NULL) {
-		return HAL_ERR_INVALID_ARGUMENT;
+		return HQ_OUTPUT_ERR_INVALID_ARGUMENT;
 	}
 	if (!out->initialized) {
-		return HAL_ERR_NOT_INITIALIZED;
+		return HQ_OUTPUT_ERR_NOT_INITIALIZED;
 	}
 	if (out->config.invert == invert) {
-		return HAL_OK;
+		return HQ_OUTPUT_OK;
 	}
 
 	status = write_state(out, out->on, out->level, invert);
 	if (status != HAL_OK) {
-		return status;
+		return from_hal(status);
 	}
 	out->config.invert = invert;
-	return HAL_OK;
+	return HQ_OUTPUT_OK;
 }

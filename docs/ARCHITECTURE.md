@@ -44,7 +44,8 @@ The paths below `src/` are the ones that exist in this tree:
 
 The I/O layer provides debounced inputs and `hq_output`, which drives one HAL
 GPIO or PWM channel with a percentage level, runtime electrical inversion and
-caller-polled pulses.
+caller-polled pulses. Its interface has its own status and pin types, so a
+caller does not see the HAL through it.
 
 **What the platform claims about safety.** `hq_liveness` is a heartbeat
 watchdog with a manual-mode flag and a fail-safe / fail-secure timeout policy;
