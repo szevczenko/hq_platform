@@ -510,6 +510,24 @@ static void test_reset_clears_the_latch_and_supervision_restarts(void)
 	TEST_ASSERT_TRUE(hq_entity_is_failsafe(&s_device.dev));
 }
 
+static void test_reset_over_sdo_clears_the_latch(void)
+{
+	uint8_t trigger = 1u;
+
+	start_game_and_drive_output();
+	lose_heartbeat();
+
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, sdo_write_expedited(
+			    HQ_CONTRACT_ER_MULTI_IO_CANOPEN_RESET_INDEX,
+			    HQ_CONTRACT_ER_MULTI_IO_CANOPEN_RESET_SUBINDEX,
+			    &trigger, sizeof(trigger)));
+	pump(4u);
+	TEST_ASSERT_FALSE(hq_entity_is_failsafe(&s_device.dev));
+	TEST_ASSERT_TRUE(hq_entity_is_game_active(&s_device.dev));
+	TEST_ASSERT_EQUAL_INT(0, output_raw_level());
+}
+
 static void test_heartbeat_never_makes_the_game_active(void)
 {
 	send_game_master_heartbeat();
@@ -626,6 +644,7 @@ int main(void)
 	RUN_TEST(test_returning_heartbeat_clears_the_latch_and_moves_no_output);
 	RUN_TEST(test_heartbeat_while_not_active_changes_nothing);
 	RUN_TEST(test_reset_clears_the_latch_and_supervision_restarts);
+	RUN_TEST(test_reset_over_sdo_clears_the_latch);
 	RUN_TEST(test_heartbeat_never_makes_the_game_active);
 	RUN_TEST(test_node_boots_preoperational_and_waits_for_nmt_start);
 	RUN_TEST(test_sdo_reads_and_writes_a_node_parameter);

@@ -1218,6 +1218,17 @@ static void test_child_command_device_state_abort_is_failsafe(void)
 	assert_node_abort_maps_to(0x08000022u, "failsafe");
 }
 
+static void test_child_command_data_transfer_abort_is_invalid_param(void)
+{
+	assert_node_abort_maps_to(0x08000020u, "invalid_param");
+}
+
+static void test_child_command_local_control_abort_is_sdo_abort(void)
+{
+	/* A node that is not operational: not to be mistaken for fail-safe. */
+	assert_node_abort_maps_to(0x08000021u, "sdo_abort");
+}
+
 static void test_child_command_other_abort_is_sdo_abort(void)
 {
 	assert_node_abort_maps_to(0x06010002u, "sdo_abort");
@@ -1890,6 +1901,8 @@ int main(void)
 	RUN_TEST(test_child_command_returns_sdo_abort);
 	RUN_TEST(test_child_command_returns_sdo_timeout);
 	RUN_TEST(test_child_command_device_state_abort_is_failsafe);
+	RUN_TEST(test_child_command_data_transfer_abort_is_invalid_param);
+	RUN_TEST(test_child_command_local_control_abort_is_sdo_abort);
 	RUN_TEST(test_child_command_other_abort_is_sdo_abort);
 	RUN_TEST(test_child_command_bad_params_are_invalid_param);
 	RUN_TEST(test_child_command_unknown_name_is_unknown_command);

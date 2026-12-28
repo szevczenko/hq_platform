@@ -830,7 +830,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes, tools gate passes.
 
-## [ ] TASK-689 — `hq_entity_canopen`: validate commands in the SDO write
+## [x] TASK-689 — `hq_entity_canopen`: validate commands in the SDO write
 
 An SDO write to a command object is answered with success before the parameters
 are validated, so the gateway reports `ok` for a command that was rejected.
