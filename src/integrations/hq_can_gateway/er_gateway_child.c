@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "osal_log.h"
 
 #define ER_GATEWAY_CHILD_EVENT_POLL_MS 50u
 
@@ -139,10 +140,10 @@ void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
 	atomic_store_explicit(&node->child_command_ready, true,
 			      memory_order_release);
 	if (hq_integration_add_child(&node->child) != HQ_INTEGRATION_OK) {
-		er_gateway_command_reset(gw, node);
-		atomic_store_explicit(&node->child_device, 0u, memory_order_release);
+		er_gateway_node_refused(gw, node);
 		return;
 	}
+	gw->rejected_nodes &= ~((uint32_t)1u << node->node_id);
 	node->child_added = true;
 	atomic_store_explicit(&node->child_ready, device == NULL,
 			      memory_order_release);
@@ -267,17 +268,24 @@ static bool json_add_value(cJSON *object, const hq_can_gateway_value_t *value)
 	}
 }
 
-static bool build_state_document(const hq_can_gateway_device_t *device,
+typedef enum {
+	STATE_DOCUMENT_OK,
+	STATE_DOCUMENT_TOO_LARGE,
+	STATE_DOCUMENT_FAILED,
+} state_document_t;
+
+static state_document_t
+build_state_document(const hq_can_gateway_device_t *device,
 				 const er_gateway_node_t *node, char *output,
 				 size_t capacity)
 {
 	cJSON *root = cJSON_CreateObject();
 	char *printed = NULL;
 	size_t index;
-	bool ok = false;
+	state_document_t result = STATE_DOCUMENT_FAILED;
 
 	if (root == NULL) {
-		return false;
+		return result;
 	}
 	for (index = 0u; index < device->tpdo_count &&
 			index < ER_GATEWAY_CHILD_TPDOS_MAX;
@@ -307,16 +315,20 @@ static bool build_state_document(const hq_can_gateway_device_t *device,
 		}
 	}
 	printed = cJSON_PrintUnformatted(root);
-	if (printed == NULL || strlen(printed) >= capacity) {
+	if (printed == NULL) {
+		goto done;
+	}
+	if (strlen(printed) >= capacity) {
+		result = STATE_DOCUMENT_TOO_LARGE;
 		goto done;
 	}
 	memcpy(output, printed, strlen(printed) + 1u);
-	ok = true;
+	result = STATE_DOCUMENT_OK;
 
 done:
 	cJSON_free(printed);
 	cJSON_Delete(root);
-	return ok;
+	return result;
 }
 
 static void publish_state(er_gateway_t *gw, er_gateway_node_t *node,
@@ -327,8 +339,25 @@ static void publish_state(er_gateway_t *gw, er_gateway_node_t *node,
 	if (!node->child_state_dirty) {
 		return;
 	}
-	if (!build_state_document(device, node, document,
-				  sizeof(gw->state_document))) {
+	switch (build_state_document(device, node, document,
+				     sizeof(gw->state_document))) {
+	case STATE_DOCUMENT_OK:
+		break;
+	case STATE_DOCUMENT_TOO_LARGE: {
+		uint32_t bit = (uint32_t)1u << node->node_id;
+
+		if ((gw->oversize_state_nodes & bit) == 0u) {
+			gw->oversize_state_nodes |= bit;
+			osal_log_warning("[er-gateway] CAN node %u: state over "
+					 "%u bytes, not published",
+					 (unsigned)node->node_id,
+					 (unsigned)CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX);
+		}
+		/* The next change builds it again. */
+		node->child_state_dirty = false;
+		return;
+	}
+	default:
 		return;
 	}
 	if (node->child_state_published &&

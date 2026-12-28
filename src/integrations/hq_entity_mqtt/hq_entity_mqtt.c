@@ -50,6 +50,8 @@ typedef struct {
 	volatile bool heartbeat_overflow;
 	hq_entity_mqtt_heartbeat_observer_fn_t heartbeat_observer;
 	void *heartbeat_observer_user;
+	hq_entity_mqtt_state_members_fn_t state_members;
+	void *state_members_user;
 	bool heartbeat_valid;
 	uint32_t heartbeat_seq;
 	uint32_t heartbeat_ms;
@@ -228,6 +230,10 @@ static hq_integration_result_t build_state_document(hq_entity_t *dev,
 				goto done;
 			}
 		}
+	}
+	if (s_adapter.state_members != NULL &&
+	    !s_adapter.state_members(root, s_adapter.state_members_user)) {
+		goto done;
 	}
 	printed = cJSON_PrintUnformatted(root);
 	if (printed == NULL) {
@@ -714,6 +720,17 @@ hq_integration_result_t hq_entity_mqtt_set_heartbeat_observer(
 	}
 	s_adapter.heartbeat_observer = observer;
 	s_adapter.heartbeat_observer_user = observer != NULL ? user : NULL;
+	return HQ_INTEGRATION_OK;
+}
+
+hq_integration_result_t hq_entity_mqtt_set_state_members(
+	hq_entity_t *dev, hq_entity_mqtt_state_members_fn_t members, void *user)
+{
+	if (dev == NULL || !s_adapter.started || s_adapter.dev != dev) {
+		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
+	}
+	s_adapter.state_members = members;
+	s_adapter.state_members_user = members != NULL ? user : NULL;
 	return HQ_INTEGRATION_OK;
 }
 

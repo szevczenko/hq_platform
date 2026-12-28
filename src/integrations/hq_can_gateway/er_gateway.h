@@ -36,6 +36,10 @@ extern "C" {
 #define ER_GATEWAY_CHILD_QUEUE_SIZE 8u
 #define ER_GATEWAY_CHILD_TPDOS_MAX HQ_INTEGRATION_ENTITIES_MAX
 #define ER_GATEWAY_CHILD_EVENT_JSON_MAX 1024u
+/** Pause before a child refused by the integration is tried again. */
+#define ER_GATEWAY_REFUSED_RETRY_MS 5000u
+
+struct cJSON;
 
 #ifndef CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE
 #define CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE 4
@@ -49,6 +53,7 @@ extern "C" {
 
 typedef char er_gateway_max_nodes_fits_integration
 	[CONFIG_HQ_CAN_GATEWAY_MAX_NODES <= HQ_INTEGRATION_CHILDREN_MAX ? 1 : -1];
+typedef char er_gateway_node_ids_fit_masks[ER_NODE_ID_MAX < 32u ? 1 : -1];
 typedef char er_gateway_child_state_fits_integration
 	[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX <= HQ_INTEGRATION_STATE_MAX_BYTES ?
 		 1 : -1];
@@ -172,10 +177,14 @@ typedef struct er_gateway_node {
 typedef struct er_gateway {
 	er_gateway_config_t config;
 	er_gateway_bus_node_t bus[ER_NODE_ID_MAX + 1u]; /* indexed by node id */
-	/** Node table; a slot is taken at the first boot-up of a node. */
+	/** Node table; a slot is taken at the boot-up of a node. */
 	er_gateway_node_t nodes[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
 	uint8_t node_slot[ER_NODE_ID_MAX + 1u]; /* slot + 1; 0: none */
-	uint8_t node_count;
+	/* Sets of node ids, bit n for node n; er_gateway_step() only. */
+	uint32_t rejected_nodes; /**< Without a slot, or refused and retried */
+	uint32_t refused_nodes; /**< Rejected: child refused, waits for retry */
+	uint32_t oversize_state_nodes; /**< A state document was too large */
+	uint32_t refused_ms; /**< Time of the last refusal */
 	/** Scratch for child state documents; used by er_gateway_step() only. */
 	char state_document[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX + 1u];
 	hq_can_consumer_t nmt_consumer;
@@ -205,6 +214,15 @@ void er_gateway_deinit(er_gateway_t *gw);
 
 /** Heartbeat, node identification, supervision and publication of changes. */
 void er_gateway_step(er_gateway_t *gw);
+
+/**
+ * Add the gateway's own members to its state document: `rejected_nodes`, the
+ * ids of the CAN nodes that have no slot, and `oversize_state_nodes`, the
+ * number of nodes that had a state document over
+ * CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX dropped since the start. Call from the
+ * task of er_gateway_step().
+ */
+bool er_gateway_add_state(const er_gateway_t *gw, struct cJSON *state);
 
 /** Table entry of @p node_id, or NULL when it holds no slot. */
 er_gateway_node_t *er_gateway_find_node(er_gateway_t *gw, uint8_t node_id);

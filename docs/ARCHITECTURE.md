@@ -275,12 +275,20 @@ gate. `idf.py size` totals on `esp32` (ESP-IDF v5.5.4), static DRAM out of
 | ------- | ---------------- | ----------- | ------- |
 | `node` | 347 449 B (339.3 KiB) | 26 708 B | CAN node |
 | `mqtt_node` | 1 058 637 B (1033.8 KiB) | 163 840 B | Wi-Fi/MQTT node |
-| `gateway` | 1 101 733 B (1075.9 KiB) | 178 236 B | Wi-Fi/CAN gateway |
+| `gateway` | 1 103 369 B (1077.5 KiB) | 178 268 B | Wi-Fi/CAN gateway |
 
 The `gateway` image also links for `esp32s3` (1 093 761 B). Its static DRAM on
-`esp32` leaves 2 500 B of the static segment, so a new static buffer can stop
+`esp32` leaves 2 468 B of the static segment, so a new static buffer can stop
 the link. To fit, the two Wi-Fi profiles lower `MQTT_APP_MESSAGE_MAX_LEN` to
 1536 and `MQTT_CERT_MAX_SIZE` to 2560, and the gateway keeps 8 commands for
 idempotency (`HQ_NODERED_COMMAND_WINDOW`). The node table is bounded by
 `HQ_CAN_GATEWAY_MAX_NODES` and each child state document by
 `HQ_CAN_GATEWAY_CHILD_STATE_MAX`.
+
+A CAN node that gets no slot, or whose child the integration refuses, holds no
+slot and no command queue. The gateway logs it once and lists it in
+`rejected_nodes` of its state document (added through
+`hq_entity_mqtt_set_state_members()`). It takes a free slot, or the slot of a
+node whose heartbeat timed out, which is then listed instead; a refused child is
+tried again every 5 s. `oversize_state_nodes` counts the nodes that had a child
+state document dropped as too large.

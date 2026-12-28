@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cJSON.h"
+
 #define HQ_CONTRACT_ENTITY_TABLE
 #include "hq_contract_er_gateway.h"
 
@@ -1204,6 +1206,151 @@ static void test_table_holds_max_nodes_spread_over_the_id_range(void)
 			      hq_can_unsubscribe(&s_node_can, consumer));
 }
 
+static unsigned int s_ninth_sdo_requests;
+static char s_evicted_state[64];
+
+static void count_ninth_requests(hq_can_t *can, const hal_can_frame_t *frame,
+				 void *user)
+{
+	(void)can;
+	(void)user;
+	if (frame->id == 0x600u + NODE2_ID) {
+		s_ninth_sdo_requests++;
+	}
+}
+
+static void assert_gateway_state(const char *expected)
+{
+	cJSON *state = cJSON_CreateObject();
+	char *printed;
+
+	TEST_ASSERT_NOT_NULL(state);
+	TEST_ASSERT_TRUE(er_gateway_add_state(&s_gateway, state));
+	printed = cJSON_PrintUnformatted(state);
+	TEST_ASSERT_NOT_NULL(printed);
+	TEST_ASSERT_EQUAL_STRING(expected, printed);
+	cJSON_free(printed);
+	cJSON_Delete(state);
+}
+
+static void test_ninth_node_is_rejected_until_a_slot_frees_up(void)
+{
+	hal_can_filter_t filter = { .id = 0u, .mask = 0u, .extended = false };
+	hq_can_consumer_t spread;
+	hq_can_consumer_t counter;
+	hq_entity_command_result_t result;
+	hq_entity_value_t active = {
+		.id = "active", .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = true,
+	};
+	size_t index;
+
+	s_ninth_sdo_requests = 0u;
+	s_gateway.config.node_timeout_ms = 100000u;
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_unsubscribe(&s_node_can,
+							    s_fake_consumer));
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK, hq_can_unsubscribe(&s_node_can,
+							    s_fake2_consumer));
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_subscribe(&s_node_can, &filter,
+					       fake_spread_on_frame, NULL,
+					       &spread));
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_subscribe(&s_node_can, &filter,
+					       count_ninth_requests, NULL,
+					       &counter));
+	set_sdo_event_record(4u, 1u, "OLD123");
+	for (index = 0u; index < ARRAY_SIZE(s_spread_ids); index++) {
+		send_node_heartbeat(s_spread_ids[index], ER_NMT_BOOTUP);
+		pump(100u);
+	}
+	assert_gateway_state("{\"rejected_nodes\":[],\"oversize_state_nodes\":0}");
+
+	send_node_heartbeat(NODE2_ID, ER_NMT_BOOTUP);
+	pump(100u);
+	TEST_ASSERT_NULL(er_gateway_find_node(&s_gateway, NODE2_ID));
+	TEST_ASSERT_EQUAL_UINT(8u, hq_integration_stub.child_count);
+	TEST_ASSERT_EQUAL_UINT(0u, s_ninth_sdo_requests);
+	assert_gateway_state("{\"rejected_nodes\":[2],\"oversize_state_nodes\":0}");
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_entity, "game", &active, 1u,
+						 &result));
+	pump(300u);
+	TEST_ASSERT_EQUAL_UINT(8u, atomic_load(&s_command_write_count));
+	TEST_ASSERT_EQUAL_UINT(0u, s_ninth_sdo_requests);
+
+	/* The first node falls silent; the others and the ninth do not. */
+	s_gateway.config.node_timeout_ms = 1000u;
+	atomic_fetch_add(&s_now_ms, 2000u);
+	for (index = 1u; index < ARRAY_SIZE(s_spread_ids); index++) {
+		send_node_heartbeat(s_spread_ids[index], ER_NMT_OPERATIONAL);
+	}
+	send_node_heartbeat(NODE2_ID, ER_NMT_OPERATIONAL);
+	(void)osal_task_delay_ms(20u);
+	pump(200u);
+	TEST_ASSERT_NOT_NULL(er_gateway_find_node(&s_gateway, NODE2_ID));
+	TEST_ASSERT_NULL(er_gateway_find_node(&s_gateway, s_spread_ids[0]));
+	TEST_ASSERT_EQUAL_UINT(8u, hq_integration_stub.child_count);
+	TEST_ASSERT_NOT_NULL(integration_stub_find_child("node-00001002"));
+	(void)snprintf(s_evicted_state, sizeof(s_evicted_state),
+		       "{\"rejected_nodes\":[%u],\"oversize_state_nodes\":0}",
+		       (unsigned)s_spread_ids[0]);
+	assert_gateway_state(s_evicted_state);
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_unsubscribe(&s_node_can, counter));
+	TEST_ASSERT_EQUAL_INT(HQ_CAN_OK,
+			      hq_can_unsubscribe(&s_node_can, spread));
+}
+
+static void test_refused_child_frees_its_slot_and_is_retried_later(void)
+{
+	hq_integration_stub.child_add_failures_left = 100;
+	send_heartbeat(ER_NMT_BOOTUP);
+	pump(300u);
+	TEST_ASSERT_EQUAL_INT(99, hq_integration_stub.child_add_failures_left);
+	TEST_ASSERT_NULL(er_gateway_find_node(&s_gateway, NODE_ID));
+	assert_gateway_state("{\"rejected_nodes\":[1],\"oversize_state_nodes\":0}");
+
+	hq_integration_stub.child_add_failures_left = 0;
+	atomic_fetch_add(&s_now_ms, ER_GATEWAY_REFUSED_RETRY_MS);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	(void)osal_task_delay_ms(20u);
+	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+	assert_gateway_state("{\"rejected_nodes\":[],\"oversize_state_nodes\":0}");
+}
+
+static char s_long_entity[CONFIG_HQ_CAN_GATEWAY_CHILD_STATE_MAX + 1u];
+
+static void test_oversize_child_state_is_counted_once_per_node(void)
+{
+	static const hq_can_gateway_tpdo_field_t fields[] = {
+		{ .entity = s_long_entity, .field = "on",
+		  .type = HQ_CAN_GATEWAY_VALUE_BOOL, .size = 1u },
+	};
+	static const hq_can_gateway_tpdo_t tpdo = {
+		.number = 1u, .cob_id_base = 0x180u, .size = 1u,
+		.fields = fields, .field_count = 1u,
+	};
+	static const hq_can_gateway_tpdo_t *const tpdos[] = { &tpdo };
+	static const hq_can_gateway_device_t device = {
+		.product_code = PRODUCT_CODE, .device_type = "er_wide_node",
+		.meta_entities_json = "[]", .tpdos = tpdos, .tpdo_count = 1u,
+	};
+	static const uint8_t on[] = { 1u };
+
+	memset(s_long_entity, 'x', sizeof(s_long_entity) - 1u);
+	s_gateway.config.devices = &device;
+	s_gateway.config.device_count = 1u;
+	identify_node();
+	send_frame(0x180u + NODE_ID, on, sizeof(on));
+	pump(30u);
+	send_frame(0x180u + NODE_ID, on, sizeof(on));
+	pump(30u);
+
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_state_count);
+	assert_gateway_state("{\"rejected_nodes\":[],\"oversize_state_nodes\":1}");
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -1226,5 +1373,8 @@ int main(void)
 	RUN_TEST(test_child_command_returns_sdo_timeout);
 	RUN_TEST(test_child_command_queue_overflow_is_busy);
 	RUN_TEST(test_table_holds_max_nodes_spread_over_the_id_range);
+	RUN_TEST(test_ninth_node_is_rejected_until_a_slot_frees_up);
+	RUN_TEST(test_refused_child_frees_its_slot_and_is_retried_later);
+	RUN_TEST(test_oversize_child_state_is_counted_once_per_node);
 	return UNITY_END();
 }

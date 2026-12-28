@@ -79,11 +79,12 @@ contract around it:
   "entities": { "out1": { "on": true }, "in1": { "active": false } } }
 ```
 
-The two device-wide members of the envelope that the adapter cannot know are
-lifted out of the caller's document when it carries them: a boolean `failsafe`
-and an object `params` (both reserved names). Every other member of the document
+The device-wide members of the envelope that the adapter cannot know are lifted
+out of the caller's document when it carries them: a boolean `failsafe`, an
+object `params`, and from a gateway an array `rejected_nodes` and a number
+`oversize_state_nodes` (all reserved names). Every other member of the document
 becomes the `entities` object of the envelope. A document that is not a JSON
-object, that carries a malformed `failsafe` or `params`, or that does not fit
+object, that carries a reserved member of the wrong type, or that does not fit
 the `state_payload` bound is rejected with `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`;
 the last published document is kept and republished on the next connect, so a
 publication that failed on the wire is not lost on a reconnect.

@@ -543,6 +543,21 @@ components:
             Current configuration parameters, keyed by `<entity>.<parameter>`
             for an entity parameter and by the plain identifier for a device
             parameter.
+        rejected_nodes:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 31
+          description: |
+            Gateway only: ids of the CAN nodes that are not published because
+            they have no slot in the node table or the child was refused.
+        oversize_state_nodes:
+          type: integer
+          minimum: 0
+          description: |
+            Gateway only: number of CAN nodes that had a child state document
+            dropped as too large since the gateway started.
 
     event_payload:
       type: object

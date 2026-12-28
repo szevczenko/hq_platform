@@ -242,6 +242,31 @@ static void test_parameter_change_also_publishes_state(void)
 	cJSON_Delete(root);
 }
 
+static bool add_member(struct cJSON *state, void *user)
+{
+	return cJSON_AddNumberToObject(state, "extra",
+				       *(const unsigned int *)user) != NULL;
+}
+
+static void test_application_state_members_are_published_on_change(void)
+{
+	unsigned int extra = 1u;
+	cJSON *root;
+
+	drain_initial_state();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_entity_mqtt_set_state_members(&dev, add_member,
+							       &extra));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 1u));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 2u));
+	extra = 2u;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_entity_mqtt_step(&dev, 3u));
+	TEST_ASSERT_EQUAL_UINT(2u, hq_integration_stub.state_count);
+	root = parse_document(hq_integration_stub.states[1]);
+	TEST_ASSERT_EQUAL_INT(2, object_member(root, "extra")->valueint);
+	cJSON_Delete(root);
+}
+
 static void test_command_waits_for_step_and_converts_all_param_types(void)
 {
 	cJSON *response;
@@ -464,6 +489,7 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_start_and_state_publication_on_change);
 	RUN_TEST(test_parameter_change_also_publishes_state);
+	RUN_TEST(test_application_state_members_are_published_on_change);
 	RUN_TEST(test_command_waits_for_step_and_converts_all_param_types);
 	RUN_TEST(test_command_errors_are_results_from_step);
 	RUN_TEST(test_configure_command_uses_entity_runtime);
