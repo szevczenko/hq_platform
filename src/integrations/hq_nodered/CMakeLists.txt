@@ -19,9 +19,10 @@ set(NODERED_SOURCES
 if(ESP_PLATFORM)
   # The component uses the MQTT client, the OSAL and cJSON (json) inside its
   # implementation only, and hq_integration is the header-only contract it
-  # implements.
+  # implements. esp_hw_support provides esp_random() for the boot id.
   idf_component_register(SRCS ${NODERED_SOURCES}
-                         PRIV_REQUIRES hq_osal hq_mqtt json hq_integration)
+                         PRIV_REQUIRES hq_osal hq_mqtt json hq_integration
+                                       esp_hw_support)
 else()
   add_library(hq_nodered STATIC ${NODERED_SOURCES})
 

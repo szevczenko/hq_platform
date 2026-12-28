@@ -75,9 +75,9 @@
  * hq_integration_publish_event() publishes an event_payload on
  * `hq/v1/<site_id>/<device_id>/event` (QoS 1, never retained). The document
  * carries a sequence number that only ever moves forward and an `event_id` of
- * `<boot id>-<seq>`, where the boot id identifies this start of the device, so
- * a consumer can de-duplicate a redelivery and still tell apart an event of
- * the previous boot. The counter does not wrap: the event numbered
+ * `<boot id>-<seq>`, where the boot id is a random number drawn at init() that
+ * identifies this start of the device, so a consumer can de-duplicate a
+ * redelivery and still tell apart an event of the previous boot. The counter does not wrap: the event numbered
  * UINT32_MAX is the last one of a boot and the next publication is refused.
  *
  * The documents of the contract are built whole or not at all: a member that
@@ -119,6 +119,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef ESP_PLATFORM
+#include "esp_random.h"
+#else
+#include <sys/random.h>
+#include <time.h>
+#endif
 
 #include "cJSON.h"
 #include "hq_config.h"
@@ -408,10 +415,10 @@ typedef struct nodered_integration_state {
 	char event_topic[NODERED_TOPIC_MAX_LEN];
 	char health_topic[NODERED_TOPIC_MAX_LEN];
 	/**
-	 * Identity of this boot of the device: the uptime in milliseconds at
+	 * Identity of this boot of the device: a random number drawn at
 	 * hq_integration_init(). It is the first half of the `event_id` of every
 	 * event, so an event of the previous boot is not de-duplicated as this
-	 * one (er_gateway.c keeps the same rule).
+	 * one. The uptime would not do: it repeats from boot to boot.
 	 */
 	uint32_t boot_id;
 	/** Sequence number of the last event published (monotonic per boot). */
@@ -517,6 +524,70 @@ static void pump_unlock(void)
 {
 	if (s_pump_lock_created) {
 		(void)osal_mutex_give(s_pump_lock);
+	}
+}
+
+/**
+ * Lock of the gateway event sequence: an event is numbered, published and its
+ * number committed in one piece, so two threads never publish the same `seq`.
+ * It is a lock of its own because an event may be published while the pump
+ * lock is held (a command handler). Order: event lock, then state lock.
+ *
+ * Created and kept like the state lock.
+ */
+static osal_mutex_id_t s_event_lock;
+static bool s_event_lock_created;
+
+static void event_lock(void)
+{
+	if (s_event_lock_created) {
+		(void)osal_mutex_take(s_event_lock);
+	}
+}
+
+static void event_unlock(void)
+{
+	if (s_event_lock_created) {
+		(void)osal_mutex_give(s_event_lock);
+	}
+}
+
+/**
+ * Lock held while the heartbeat listeners are called. Removing a listener
+ * takes it once after the table was updated, so the removal returns only when
+ * no call of that listener is running. The table itself is guarded by the
+ * state lock, which is never held across a call of a listener.
+ *
+ * Created and kept like the state lock.
+ */
+static osal_mutex_id_t s_heartbeat_lock;
+static bool s_heartbeat_lock_created;
+/** Is this thread inside a heartbeat listener (which holds the lock)? */
+static __thread bool s_in_heartbeat_dispatch;
+
+static void heartbeat_lock(void)
+{
+	if (s_heartbeat_lock_created) {
+		(void)osal_mutex_take(s_heartbeat_lock);
+	}
+}
+
+static void heartbeat_unlock(void)
+{
+	if (s_heartbeat_lock_created) {
+		(void)osal_mutex_give(s_heartbeat_lock);
+	}
+}
+
+/**
+ * Wait until the listener calls in flight returned. A listener that removes a
+ * listener does not wait: it would wait for itself.
+ */
+static void wait_for_heartbeat_dispatch(void)
+{
+	if (!s_in_heartbeat_dispatch) {
+		heartbeat_lock();
+		heartbeat_unlock();
 	}
 }
 
@@ -695,6 +766,31 @@ static void discard_pending_commands(void)
  * s_integration so it is not cleared with the state of a session.
  */
 static uint32_t (*s_uptime_source)(void) = osal_task_get_time_ms;
+
+/**
+ * A random number of the platform: the hardware generator on ESP-IDF, the
+ * kernel on POSIX. When the kernel has none to give yet, the boot id is made
+ * of the time instead of blocking init().
+ */
+static uint32_t platform_random_u32(void)
+{
+#ifdef ESP_PLATFORM
+	return esp_random();
+#else
+	uint32_t value = 0u;
+
+	if (getrandom(&value, sizeof(value), GRND_NONBLOCK) !=
+	    (ssize_t)sizeof(value)) {
+		osal_log_warning("[nodered] no random number, using the time");
+		value = (uint32_t)time(NULL) ^ osal_task_get_time_ms();
+	}
+	return value;
+#endif
+}
+
+/** Source of the boot id; a test replaces it with
+ *  nodered_integration_set_random_source(). */
+static uint32_t (*s_random_source)(void) = platform_random_u32;
 
 /**
  * Free heap as the platform reports it: osal_task_get_free_heap_bytes() on a
@@ -917,6 +1013,15 @@ void nodered_integration_note_controller_heartbeat(uint64_t ts_ms)
 void nodered_integration_set_uptime_source(uint32_t (*source)(void))
 {
 	s_uptime_source = source != NULL ? source : osal_task_get_time_ms;
+}
+
+/**
+ * Replace the random source of the boot id (NULL restores the source of the
+ * platform). Only tests use it: they need an `event_id` they can predict.
+ */
+void nodered_integration_set_random_source(uint32_t (*source)(void))
+{
+	s_random_source = source != NULL ? source : platform_random_u32;
 }
 
 /**
@@ -2008,7 +2113,9 @@ static bool build_event_id(uint32_t seq, char *out, size_t capacity)
  */
 void nodered_integration_set_event_seq(uint32_t seq)
 {
+	event_lock();
 	s_integration.event_seq = seq;
+	event_unlock();
 }
 
 /** Parse the optional `data` object of an event.
@@ -3419,15 +3526,25 @@ nodered_integration_on_heartbeat_message(const char *topic,
 	}
 
 	nodered_integration_note_controller_heartbeat(ts_ms);
+	heartbeat_lock();
+	s_in_heartbeat_dispatch = true;
 	for (size_t index = 0u;
 	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
-		hq_integration_heartbeat_fn_t handler =
-			s_integration.heartbeat_handlers[index];
+		hq_integration_heartbeat_fn_t handler;
+		void *user_data;
+
+		/* The pair is read as one, and the call is made unlocked. */
+		state_lock();
+		handler = s_integration.heartbeat_handlers[index];
+		user_data = s_integration.heartbeat_user_data[index];
+		state_unlock();
 
 		if (handler != NULL) {
-			handler(ts_ms, seq, s_integration.heartbeat_user_data[index]);
+			handler(ts_ms, seq, user_data);
 		}
 	}
+	s_in_heartbeat_dispatch = false;
+	heartbeat_unlock();
 }
 
 static bool ensure_heartbeat_subscription(void)
@@ -3689,6 +3806,24 @@ hq_integration_init(const hq_integration_config_t *config)
 		s_pump_lock_created = true;
 	}
 
+	if (!s_event_lock_created) {
+		if (osal_mutex_create(&s_event_lock, "nodered_event") !=
+		    OSAL_SUCCESS) {
+			osal_log_error("[nodered] event lock not created");
+			return HQ_INTEGRATION_ERR_NO_RESOURCE;
+		}
+		s_event_lock_created = true;
+	}
+
+	if (!s_heartbeat_lock_created) {
+		if (osal_mutex_create(&s_heartbeat_lock, "nodered_hb") !=
+		    OSAL_SUCCESS) {
+			osal_log_error("[nodered] heartbeat lock not created");
+			return HQ_INTEGRATION_ERR_NO_RESOURCE;
+		}
+		s_heartbeat_lock_created = true;
+	}
+
 	reset_state();
 
 	device_name = is_blank(config->device_name) ? config->integration_id :
@@ -3779,12 +3914,14 @@ hq_integration_init(const hq_integration_config_t *config)
 
 	/* The transport may report the connection synchronously (a mock or an
 	 * already open session), so the state is initialized before the start. */
+	const uint32_t boot_id = s_random_source();
+
 	state_lock();
 	s_integration.initialized = true;
 	s_integration.last_error = 0;
 	/* The boot id of this session: it is the half of the `event_id` that
 	 * tells this start of the device from the previous one. */
-	s_integration.boot_id = uptime_ms();
+	s_integration.boot_id = boot_id;
 	state_unlock();
 	/* The transport may report the connection from mqtt_app_init() itself
 	 * (the connect callback), so the lock is not held across it. */
@@ -3884,6 +4021,13 @@ void hq_integration_deinit(void)
 	pump_unlock();
 }
 
+static void count_published_state(void)
+{
+	state_lock();
+	s_integration.published_states++;
+	state_unlock();
+}
+
 hq_integration_result_t hq_integration_publish_state(const char *state_json)
 {
 	hq_integration_result_t built;
@@ -3933,7 +4077,7 @@ hq_integration_result_t hq_integration_publish_state(const char *state_json)
 	}
 	pump_unlock();
 
-	s_integration.published_states++;
+	count_published_state();
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
@@ -4043,9 +4187,12 @@ hq_integration_result_t hq_integration_publish_event(const char *entity,
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
 
-	return publish_event_document(s_integration.event_topic,
-				      &s_integration.event_seq, entity, name,
-				      data_json);
+	event_lock();
+	const hq_integration_result_t result = publish_event_document(
+		s_integration.event_topic, &s_integration.event_seq, entity,
+		name, data_json);
+	event_unlock();
+	return result;
 }
 
 hq_integration_result_t
@@ -4060,13 +4207,26 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 
 	(void)flush_pending_announcements();
 	if (handler == NULL) {
+		state_lock();
 		memset(s_integration.heartbeat_handlers, 0,
 		       sizeof(s_integration.heartbeat_handlers));
 		memset(s_integration.heartbeat_user_data, 0,
 		       sizeof(s_integration.heartbeat_user_data));
+		state_unlock();
+		wait_for_heartbeat_dispatch();
 		set_last_error(0);
 		return HQ_INTEGRATION_OK;
 	}
+	/* The subscription is a transport call: it is made before the table is
+	 * locked. */
+	if (s_integration.room_id[0] != '\0' &&
+	    !ensure_heartbeat_subscription()) {
+		return HQ_INTEGRATION_ERR_TRANSPORT;
+	}
+
+	/* The search and the write are one step: two registrations never take
+	 * the same free slot. */
+	state_lock();
 	for (size_t index = 0u;
 	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
 		if (s_integration.heartbeat_handlers[index] == handler &&
@@ -4079,16 +4239,14 @@ hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 			slot = index;
 		}
 	}
+	if (slot < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX) {
+		s_integration.heartbeat_handlers[slot] = handler;
+		s_integration.heartbeat_user_data[slot] = user_data;
+	}
+	state_unlock();
 	if (slot == HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX) {
 		return HQ_INTEGRATION_ERR_NO_RESOURCE;
 	}
-	if (s_integration.room_id[0] != '\0' &&
-	    !ensure_heartbeat_subscription()) {
-		return HQ_INTEGRATION_ERR_TRANSPORT;
-	}
-
-	s_integration.heartbeat_handlers[slot] = handler;
-	s_integration.heartbeat_user_data[slot] = user_data;
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
@@ -4103,6 +4261,7 @@ hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 	if (handler == NULL) {
 		return HQ_INTEGRATION_ERR_INVALID_ARGUMENT;
 	}
+	state_lock();
 	for (size_t index = 0u;
 	     index < HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX; index++) {
 		if (s_integration.heartbeat_handlers[index] == handler &&
@@ -4112,6 +4271,10 @@ hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
 			break;
 		}
 	}
+	state_unlock();
+	/* Also when the pair was not found: another thread may have just removed
+	 * it while its call is still running. */
+	wait_for_heartbeat_dispatch();
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }
@@ -4335,7 +4498,7 @@ hq_integration_publish_child_state(const char *device_id,
 	}
 	pump_unlock();
 
-	s_integration.published_states++;
+	count_published_state();
 	set_last_error(0);
 	return HQ_INTEGRATION_OK;
 }

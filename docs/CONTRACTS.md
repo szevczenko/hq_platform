@@ -562,9 +562,9 @@ twice; `seq` and `event_id` are what makes it de-duplicable:
   instead of numbering one 1 again, which a consumer would de-duplicate as the
   first event of its boot;
 * `event_id` is `<boot id>-<seq>`. The boot id identifies the start of the
-  device (in `hq_nodered` the uptime in milliseconds at
-  `hq_integration_init()`, in eight hex digits), so the first event after a
-  restart is not de-duplicated as the last event of the previous boot.
+  device (in `hq_nodered` a random number drawn at `hq_integration_init()`, in
+  eight hex digits), so the first event after a restart is not de-duplicated as
+  an event of the previous boot.
 
 #### 4.3.6 `health`: periodic liveness and diagnostics
 

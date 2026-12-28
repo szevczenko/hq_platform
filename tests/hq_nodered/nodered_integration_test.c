@@ -45,6 +45,9 @@
  * nodered_broker_test.c.
  */
 
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1733,6 +1736,16 @@ void nodered_integration_set_health_timer_delete_source(
  * the tests set it through this test-only hook. */
 void nodered_integration_set_event_seq(uint32_t seq);
 
+/* The boot id is drawn from an injected random source. */
+void nodered_integration_set_random_source(uint32_t (*source)(void));
+
+#define TEST_BOOT_ID 0xb007c0deu
+
+static uint32_t fixed_random(void)
+{
+	return TEST_BOOT_ID;
+}
+
 static uint32_t s_uptime_ms;
 
 static uint32_t fake_uptime_ms(void)
@@ -2496,7 +2509,7 @@ static void test_publish_event_builds_the_event_payload(void)
 	cJSON *document;
 	cJSON *data;
 
-	/* The uptime at init() is the boot id of the session. */
+	/* The boot id comes from the random source, not from the uptime. */
 	use_uptime(1000u);
 	TEST_ASSERT_TRUE(init_integration());
 	use_uptime(1234u);
@@ -2516,8 +2529,8 @@ static void test_publish_event_builds_the_event_payload(void)
 	assert_number_member(document, "v", 1);
 	assert_number_member(document, "ts", 1234);
 	assert_number_member(document, "seq", 1);
-	/* `event_id` is `<boot id>-<seq>`: 1000 ms of uptime at init is 3e8. */
-	assert_string_member(document, "event_id", "000003e8-1");
+	/* `event_id` is `<boot id>-<seq>`, the boot id being TEST_BOOT_ID. */
+	assert_string_member(document, "event_id", "b007c0de-1");
 	assert_string_member(document, "entity", "out1");
 	assert_string_member(document, "name", "activated");
 	/* No `data` member when the event carries none. */
@@ -2540,7 +2553,7 @@ static void test_publish_event_builds_the_event_payload(void)
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "ts", 1300);
 	assert_number_member(document, "seq", 2);
-	assert_string_member(document, "event_id", "000003e8-2");
+	assert_string_member(document, "event_id", "b007c0de-2");
 	assert_string_member(document, "entity", "reader");
 	assert_string_member(document, "name", "tag_detected");
 	data = cJSON_GetObjectItemCaseSensitive(document, "data");
@@ -2558,7 +2571,7 @@ static void test_publish_event_builds_the_event_payload(void)
 	document = cJSON_Parse(mock_publishes[2].message);
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "seq", 3);
-	assert_string_member(document, "event_id", "000003e8-3");
+	assert_string_member(document, "event_id", "b007c0de-3");
 	TEST_ASSERT_NULL(cJSON_GetObjectItemCaseSensitive(document, "data"));
 	assert_members_are_known(document, k_event_payload_members,
 				 sizeof(k_event_payload_members) /
@@ -2613,7 +2626,7 @@ static void test_publish_event_requires_a_valid_argument(void)
 							   NULL));
 	TEST_ASSERT_EQUAL_INT(1, mock_publish_count);
 	TEST_ASSERT_EQUAL_STRING(
-		"{\"v\":1,\"ts\":1000,\"seq\":1,\"event_id\":\"000003e8-1\","
+		"{\"v\":1,\"ts\":1000,\"seq\":1,\"event_id\":\"b007c0de-1\","
 		"\"entity\":\"out1\",\"name\":\"activated\"}",
 		mock_publishes[0].message);
 }
@@ -2642,7 +2655,7 @@ static void test_publish_event_requires_a_connection(void)
 							   NULL));
 	document = published_document(NODERED_EVENT_TOPIC);
 	assert_number_member(document, "seq", 1);
-	assert_string_member(document, "event_id", "000003e8-1");
+	assert_string_member(document, "event_id", "b007c0de-1");
 	cJSON_Delete(document);
 
 	mqtt_app_mock_simulate_remote_disconnect();
@@ -2653,7 +2666,7 @@ static void test_publish_event_requires_a_connection(void)
 	document = cJSON_Parse(mock_publishes[mock_publish_count - 1].message);
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "seq", 2);
-	assert_string_member(document, "event_id", "000003e8-2");
+	assert_string_member(document, "event_id", "b007c0de-2");
 	cJSON_Delete(document);
 }
 
@@ -2780,7 +2793,7 @@ static void test_event_sequence_is_not_wrapped_to_the_first_event(void)
 							   NULL));
 	document = published_document(NODERED_EVENT_TOPIC);
 	assert_number_member(document, "seq", 4294967295);
-	assert_string_member(document, "event_id", "000003e8-4294967295");
+	assert_string_member(document, "event_id", "b007c0de-4294967295");
 	cJSON_Delete(document);
 
 	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_NO_RESOURCE,
@@ -3729,7 +3742,7 @@ static void test_child_is_its_own_device_with_meta_availability_and_state(void)
 	document = cJSON_Parse(record.message);
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "seq", 1);
-	assert_string_member(document, "event_id", "000003e8-1");
+	assert_string_member(document, "event_id", "b007c0de-1");
 	assert_string_member(document, "entity", "out1");
 	assert_string_member(document, "name", "activated");
 	cJSON_Delete(document);
@@ -4222,7 +4235,7 @@ static void test_a_refused_child_event_is_retried_by_the_pending_pump(void)
 	document = cJSON_Parse(record.message);
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "seq", 1);
-	assert_string_member(document, "event_id", "000003e8-1");
+	assert_string_member(document, "event_id", "b007c0de-1");
 	assert_string_member(document, "entity", "out1");
 	assert_string_member(document, "name", "activated");
 	TEST_ASSERT_TRUE(cJSON_IsObject(
@@ -4237,7 +4250,7 @@ static void test_a_refused_child_event_is_retried_by_the_pending_pump(void)
 	document = cJSON_Parse(record.message);
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "seq", 2);
-	assert_string_member(document, "event_id", "000003e8-2");
+	assert_string_member(document, "event_id", "b007c0de-2");
 	assert_string_member(document, "name", "released");
 	TEST_ASSERT_NULL(
 		cJSON_GetObjectItemCaseSensitive(document, "data"));
@@ -4255,7 +4268,7 @@ static void test_a_refused_child_event_is_retried_by_the_pending_pump(void)
 	document = cJSON_Parse(record.message);
 	TEST_ASSERT_NOT_NULL(document);
 	assert_number_member(document, "seq", 3);
-	assert_string_member(document, "event_id", "000003e8-3");
+	assert_string_member(document, "event_id", "b007c0de-3");
 	cJSON_Delete(document);
 }
 
@@ -5004,6 +5017,318 @@ static void test_unregistering_the_child_handler_waits_for_dispatch(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* boot id, listener removal and event numbering across threads              */
+/* ------------------------------------------------------------------------- */
+
+/** The `event_id` of the publication of one event of a new session. */
+static void first_event_id(char *out, size_t capacity)
+{
+	cJSON *document;
+	const cJSON *member;
+
+	use_uptime(1000u);
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_publish_event("out1", "activated",
+							   NULL));
+	document = published_document(NODERED_EVENT_TOPIC);
+	member = cJSON_GetObjectItemCaseSensitive(document, "event_id");
+	TEST_ASSERT_TRUE(cJSON_IsString(member));
+	(void)snprintf(out, capacity, "%s", member->valuestring);
+	cJSON_Delete(document);
+	hq_integration_deinit();
+}
+
+static void test_boot_id_of_the_platform_differs_between_equal_uptimes(void)
+{
+	char first[40];
+	char second[40];
+
+	nodered_integration_set_random_source(NULL);
+	first_event_id(first, sizeof(first));
+	first_event_id(second, sizeof(second));
+	TEST_ASSERT_TRUE(strcmp(first, second) != 0);
+}
+
+#define HEARTBEAT_PAYLOAD "{\"v\":1,\"ts\":1766000000000,\"seq\":1}"
+
+static void deliver_one_room_heartbeat(void)
+{
+	mqtt_app_mock_deliver_message(NODERED_HEARTBEAT_TOPIC,
+				      HEARTBEAT_PAYLOAD,
+				      sizeof(HEARTBEAT_PAYLOAD) - 1u);
+}
+
+static void *deliver_one_heartbeat(void *arg)
+{
+	(void)arg;
+	deliver_one_room_heartbeat();
+	return NULL;
+}
+
+typedef struct parked_listener {
+	atomic_bool entered;
+	atomic_bool release;
+	atomic_bool removed;
+} parked_listener_t;
+
+static void park_in_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
+{
+	parked_listener_t *listener = user_data;
+
+	(void)ts_ms;
+	(void)seq;
+	atomic_store(&listener->entered, true);
+	while (!atomic_load(&listener->release)) {
+		(void)osal_task_delay_ms(1u);
+	}
+}
+
+static void *remove_parked_listener(void *arg)
+{
+	parked_listener_t *listener = arg;
+
+	(void)hq_integration_off_controller_heartbeat(park_in_heartbeat,
+						      listener);
+	atomic_store(&listener->removed, true);
+	return NULL;
+}
+
+static void init_with_a_room(void)
+{
+	hq_integration_config_t config = k_config;
+
+	config.room_id = NODERED_ROOM_ID;
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_init(&config));
+}
+
+static void test_removing_a_listener_waits_for_its_running_call(void)
+{
+	parked_listener_t listener;
+	pthread_t dispatcher;
+	pthread_t remover;
+
+	atomic_init(&listener.entered, false);
+	atomic_init(&listener.release, false);
+	atomic_init(&listener.removed, false);
+	init_with_a_room();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_controller_heartbeat(
+				      park_in_heartbeat, &listener));
+
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&dispatcher, NULL,
+						deliver_one_heartbeat, NULL));
+	while (!atomic_load(&listener.entered)) {
+		(void)osal_task_delay_ms(1u);
+	}
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&remover, NULL,
+						remove_parked_listener,
+						&listener));
+	(void)osal_task_delay_ms(50u);
+	const bool removed_while_running = atomic_load(&listener.removed);
+
+	atomic_store(&listener.release, true);
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(dispatcher, NULL));
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(remover, NULL));
+	TEST_ASSERT_FALSE(removed_while_running);
+}
+
+static void remove_itself(uint64_t ts_ms, uint32_t seq, void *user_data)
+{
+	int *calls = user_data;
+
+	(void)ts_ms;
+	(void)seq;
+	(*calls)++;
+	(void)hq_integration_off_controller_heartbeat(remove_itself, user_data);
+}
+
+static void test_a_listener_may_remove_itself(void)
+{
+	int calls = 0;
+
+	init_with_a_room();
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_on_controller_heartbeat(
+				      remove_itself, &calls));
+	deliver_one_room_heartbeat();
+	deliver_one_room_heartbeat();
+	TEST_ASSERT_EQUAL_INT(1, calls);
+}
+
+#define LISTENER_ROUNDS 100
+
+typedef struct churn_listener {
+	/** False once the removal returned: the context counts as released. */
+	atomic_bool alive;
+	atomic_int calls;
+	atomic_int late_calls;
+} churn_listener_t;
+
+static atomic_bool s_churn_stop;
+
+static void observe_churn(uint64_t ts_ms, uint32_t seq, void *user_data)
+{
+	churn_listener_t *listener = user_data;
+
+	(void)ts_ms;
+	(void)seq;
+	atomic_fetch_add(&listener->calls, 1);
+	(void)sched_yield();
+	if (!atomic_load(&listener->alive)) {
+		atomic_fetch_add(&listener->late_calls, 1);
+	}
+}
+
+static void *deliver_heartbeats_until_stopped(void *arg)
+{
+	(void)arg;
+	while (!atomic_load(&s_churn_stop)) {
+		deliver_one_room_heartbeat();
+		(void)sched_yield();
+	}
+	return NULL;
+}
+
+static void test_listeners_come_and_go_while_heartbeats_arrive(void)
+{
+	static churn_listener_t listeners[LISTENER_ROUNDS];
+	pthread_t dispatcher;
+	int late_calls = 0;
+	int failures = 0;
+
+	init_with_a_room();
+	atomic_store(&s_churn_stop, false);
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&dispatcher, NULL,
+						deliver_heartbeats_until_stopped,
+						NULL));
+	for (int round = 0; round < LISTENER_ROUNDS; round++) {
+		churn_listener_t *listener = &listeners[round];
+
+		atomic_store(&listener->alive, true);
+		atomic_store(&listener->calls, 0);
+		atomic_store(&listener->late_calls, 0);
+		if (hq_integration_on_controller_heartbeat(
+			    observe_churn, listener) != HQ_INTEGRATION_OK) {
+			failures++;
+			break;
+		}
+		while (atomic_load(&listener->calls) == 0) {
+			(void)sched_yield();
+		}
+		if (hq_integration_off_controller_heartbeat(
+			    observe_churn, listener) != HQ_INTEGRATION_OK) {
+			failures++;
+		}
+		atomic_store(&listener->alive, false);
+	}
+	atomic_store(&s_churn_stop, true);
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(dispatcher, NULL));
+	for (int round = 0; round < LISTENER_ROUNDS; round++) {
+		late_calls += atomic_load(&listeners[round].late_calls);
+	}
+	TEST_ASSERT_EQUAL_INT(0, failures);
+	TEST_ASSERT_EQUAL_INT(0, late_calls);
+}
+
+static void *publish_one_event(void *arg)
+{
+	(void)arg;
+	(void)hq_integration_publish_event("out1", "activated", NULL);
+	return NULL;
+}
+
+/** `seq` of the publication at @p index, 0 when there is none. */
+static uint32_t published_seq(int index)
+{
+	mock_publish_record_t record;
+	cJSON *document;
+	const cJSON *member;
+	uint32_t seq = 0u;
+
+	if (!mqtt_app_mock_publish_at(index, &record)) {
+		return 0u;
+	}
+	document = cJSON_Parse(record.message);
+	member = cJSON_GetObjectItemCaseSensitive(document, "seq");
+	if (cJSON_IsNumber(member)) {
+		seq = (uint32_t)member->valuedouble;
+	}
+	cJSON_Delete(document);
+	return seq;
+}
+
+static void test_an_event_in_flight_keeps_its_sequence_number_to_itself(void)
+{
+	pthread_t first;
+	pthread_t second;
+
+	TEST_ASSERT_TRUE(init_integration());
+	mock_publish_count = 0;
+	mqtt_app_mock_arm_publish_park(NODERED_EVENT_TOPIC);
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&first, NULL, publish_one_event,
+						NULL));
+	while (!mqtt_app_mock_publish_parked()) {
+		(void)osal_task_delay_ms(1u);
+	}
+	TEST_ASSERT_EQUAL_INT(0, pthread_create(&second, NULL,
+						publish_one_event, NULL));
+	(void)osal_task_delay_ms(50u);
+	mqtt_app_mock_release_publish_park();
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(first, NULL));
+	TEST_ASSERT_EQUAL_INT(0, pthread_join(second, NULL));
+
+	TEST_ASSERT_EQUAL_INT(2, mqtt_app_mock_publish_count());
+	TEST_ASSERT_EQUAL_UINT32(1u, published_seq(0));
+	TEST_ASSERT_EQUAL_UINT32(2u, published_seq(1));
+}
+
+/* Events of one thread per round: two threads stay within the publication log
+ * of the mock. */
+#define EVENTS_PER_THREAD 16
+
+static void *publish_many_events(void *arg)
+{
+	for (int i = 0; i < EVENTS_PER_THREAD; i++) {
+		(void)publish_one_event(arg);
+	}
+	return NULL;
+}
+
+static void test_two_publishing_threads_never_share_a_sequence_number(void)
+{
+	bool seen[2 * EVENTS_PER_THREAD + 1];
+	pthread_t first;
+	pthread_t second;
+
+	TEST_ASSERT_TRUE(init_integration());
+	for (int round = 0; round < 100; round++) {
+		mock_publish_count = 0;
+		nodered_integration_set_event_seq(0u);
+		memset(seen, 0, sizeof(seen));
+		TEST_ASSERT_EQUAL_INT(0, pthread_create(&first, NULL,
+							publish_many_events,
+							NULL));
+		TEST_ASSERT_EQUAL_INT(0, pthread_create(&second, NULL,
+							publish_many_events,
+							NULL));
+		TEST_ASSERT_EQUAL_INT(0, pthread_join(first, NULL));
+		TEST_ASSERT_EQUAL_INT(0, pthread_join(second, NULL));
+		TEST_ASSERT_EQUAL_INT(2 * EVENTS_PER_THREAD,
+				      mqtt_app_mock_publish_count());
+		for (int i = 0; i < 2 * EVENTS_PER_THREAD; i++) {
+			const uint32_t seq = published_seq(i);
+
+			TEST_ASSERT_TRUE(seq >= 1u &&
+					 seq <= 2u * EVENTS_PER_THREAD);
+			TEST_ASSERT_FALSE(seen[seq]);
+			seen[seq] = true;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------- */
 /* Fixture and runner                                                        */
 /* ------------------------------------------------------------------------- */
 
@@ -5013,6 +5338,7 @@ void setUp(void)
 	memset(&s_command, 0, sizeof(s_command));
 	s_uptime_ms = 0u;
 	nodered_integration_set_uptime_source(NULL);
+	nodered_integration_set_random_source(fixed_random);
 	/* The period of the profile: a case that shortens it restores it here. */
 	nodered_integration_set_health_period_s(
 		CONFIG_HQ_NODERED_HEALTH_PERIOD_S);
@@ -5270,6 +5596,12 @@ int main(int argc, char **argv)
 	RUN_TEST(test_publish_event_requires_a_connection);
 	RUN_TEST(test_event_is_refused_whole_when_a_member_cannot_be_built);
 	RUN_TEST(test_event_sequence_is_not_wrapped_to_the_first_event);
+	RUN_TEST(test_boot_id_of_the_platform_differs_between_equal_uptimes);
+	RUN_TEST(test_removing_a_listener_waits_for_its_running_call);
+	RUN_TEST(test_a_listener_may_remove_itself);
+	RUN_TEST(test_listeners_come_and_go_while_heartbeats_arrive);
+	RUN_TEST(test_an_event_in_flight_keeps_its_sequence_number_to_itself);
+	RUN_TEST(test_two_publishing_threads_never_share_a_sequence_number);
 	RUN_TEST(test_health_payload_reports_uptime_and_reconnects);
 	RUN_TEST(test_health_reports_the_free_heap_when_the_platform_offers_it);
 	RUN_TEST(test_health_is_published_periodically);
