@@ -7,6 +7,7 @@ repository.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Sequence
@@ -536,3 +537,44 @@ def test_shipped_layer_matrix_is_valid() -> None:
     assert matrix.is_layer("connectivity")
     assert "connectivity" not in matrix.allowed["core"]
     assert "core" in matrix.allowed["hal"]
+
+
+# ---------------------------------------------------------------------------
+# No HAL headers in the domain
+# ---------------------------------------------------------------------------
+
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
+
+
+def includes_of(path: Path) -> list:
+    return [Path(name).name for name in INCLUDE_RE.findall(path.read_text(encoding="utf-8"))]
+
+
+def test_domain_sources_include_no_hal_header() -> None:
+    sources = sorted((REPO_ROOT / "src" / "domain").rglob("*.[ch]"))
+
+    assert sources
+    offenders = [
+        f"{path.relative_to(REPO_ROOT)}: {name}"
+        for path in sources
+        for name in includes_of(path)
+        if name.startswith("hal_")
+    ]
+    assert offenders == []
+
+
+def test_hq_output_header_brings_in_no_hal_header() -> None:
+    headers = {path.name: path for path in (REPO_ROOT / "src").rglob("*.h")}
+    pending = ["hq_output.h"]
+    seen: set = set()
+
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in headers:
+            pending.extend(includes_of(headers[name]))
+
+    assert "hq_output.h" in headers
+    assert sorted(name for name in seen if name.startswith("hal_")) == []

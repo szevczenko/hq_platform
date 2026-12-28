@@ -264,23 +264,38 @@ static hq_entity_status_t output_sync_state(hq_block_attachment_t *attachment)
 				  "level", output->level);
 }
 
-static hq_entity_status_t output_apply_invert(hq_block_attachment_t *attachment)
+static hq_entity_status_t output_invert_param(const hq_entity_t *dev,
+					      const char *entity_id,
+					      bool *invert)
 {
 	hq_entity_value_t value;
 	hq_entity_status_t status;
-	hal_status_t hal_status;
 
-	status = hq_entity_param_get(attachment->dev, attachment->entity->id,
-				     "invert", &value);
+	status = hq_entity_param_get(dev, entity_id, "invert", &value);
 	if (status != HQ_ENTITY_OK) {
 		return status;
 	}
 	if (value.type != HQ_ENTITY_VALUE_BOOL) {
 		return HQ_ENTITY_ERR_TYPE_MISMATCH;
 	}
-	hal_status =
-		hq_output_set_invert(attachment->io.output, value.as.boolean);
-	return hal_status == HAL_OK ? HQ_ENTITY_OK : HQ_ENTITY_ERR_REJECTED;
+	*invert = value.as.boolean;
+	return HQ_ENTITY_OK;
+}
+
+static hq_entity_status_t output_apply_invert(hq_block_attachment_t *attachment)
+{
+	hq_entity_status_t status;
+	bool invert;
+
+	status = output_invert_param(attachment->dev, attachment->entity->id,
+				     &invert);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	return hq_output_set_invert(attachment->io.output, invert) ==
+			       HQ_OUTPUT_OK ?
+		       HQ_ENTITY_OK :
+		       HQ_ENTITY_ERR_REJECTED;
 }
 
 static hq_entity_status_t
@@ -313,7 +328,7 @@ output_failsafe_mode(hq_block_attachment_t *attachment,
 static hq_entity_status_t output_set(hq_block_attachment_t *attachment, bool on,
 				     uint32_t level)
 {
-	if (hq_output_set(attachment->io.output, on, level) != HAL_OK) {
+	if (hq_output_set(attachment->io.output, on, level) != HQ_OUTPUT_OK) {
 		return HQ_ENTITY_ERR_REJECTED;
 	}
 	return output_sync_state(attachment);
@@ -417,7 +432,7 @@ output_command(hq_entity_t *dev, const hq_entity_desc_t *entity,
 	hq_block_attachment_t *attachment = user;
 	const hq_entity_value_t *first;
 	const hq_entity_value_t *second;
-	hal_status_t status;
+	hq_output_status_t status;
 
 	(void)result;
 	if (attachment == NULL || attachment->kind != HQ_BLOCK_OUTPUT ||
@@ -447,7 +462,7 @@ output_command(hq_entity_t *dev, const hq_entity_desc_t *entity,
 		status = hq_output_pulse(attachment->io.output,
 					 first->as.uint_value,
 					 attachment->now_ms);
-		if (status != HAL_OK) {
+		if (status != HQ_OUTPUT_OK) {
 			return HQ_ENTITY_ERR_REJECTED;
 		}
 		return output_sync_state(attachment);
@@ -500,6 +515,23 @@ hq_entity_status_t hq_block_input_attach(hq_entity_t *dev,
 		memset(attachment, 0, sizeof(*attachment));
 	}
 	return status;
+}
+
+hq_entity_status_t hq_block_output_configure(hq_entity_t *dev,
+					     const char *entity_id,
+					     hq_output_config_t *config)
+{
+	const hq_entity_desc_t *entity;
+	hq_entity_status_t status;
+
+	if (config == NULL) {
+		return HQ_ENTITY_ERR_INVALID_ARGUMENT;
+	}
+	status = find_entity(dev, entity_id, &entity);
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	return output_invert_param(dev, entity_id, &config->invert);
 }
 
 hq_entity_status_t hq_block_output_attach(hq_entity_t *dev,

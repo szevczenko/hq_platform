@@ -218,8 +218,11 @@ bool er_device_init(er_device_t *device, const er_device_config_t *config)
 				.frequency_hz = channel->pwm_frequency_hz,
 			};
 
-			if (hq_output_init(&device->outputs[entity_index],
-					   &output_config) != HAL_OK) {
+			if (hq_block_output_configure(&device->dev, entity->id,
+						      &output_config) !=
+				    HQ_ENTITY_OK ||
+			    hq_output_init(&device->outputs[entity_index],
+					   &output_config) != HQ_OUTPUT_OK) {
 				goto fail;
 			}
 			device->output_initialized[entity_index] = true;

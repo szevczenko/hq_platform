@@ -358,7 +358,8 @@ static void init_output(void)
 	};
 
 	init_device();
-	TEST_ASSERT_EQUAL_INT(HAL_OK, hq_output_init(&s_output, &config));
+	TEST_ASSERT_EQUAL_INT(HQ_OUTPUT_OK,
+			      hq_output_init(&s_output, &config));
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_block_output_attach(
 						    &s_dev, "out1", &s_output));
 }
@@ -514,6 +515,32 @@ static void test_invert_parameter_reapplies_hal_pin(void)
 	dispatch_set(true, true, 75u);
 	TEST_ASSERT_FALSE(s_pins[TEST_OUTPUT_PIN].level);
 	TEST_ASSERT_TRUE(s_output.on);
+}
+
+static void set_invert(bool invert);
+static void assert_logical_output(bool on, bool invert);
+
+static void test_stored_invert_is_applied_when_the_output_is_initialised(void)
+{
+	hq_output_config_t config = {
+		.kind = HQ_OUTPUT_KIND_GPIO,
+		.pin = TEST_OUTPUT_PIN,
+	};
+
+	init_device();
+	set_invert(true);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_block_output_configure(&s_dev, "out1",
+							&config));
+	TEST_ASSERT_TRUE(config.invert);
+	TEST_ASSERT_EQUAL_INT(HQ_OUTPUT_OK,
+			      hq_output_init(&s_output, &config));
+	TEST_ASSERT_TRUE(s_pins[TEST_OUTPUT_PIN].level);
+	TEST_ASSERT_EQUAL_UINT(1u, s_pins[TEST_OUTPUT_PIN].writes);
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK, hq_block_output_attach(
+						    &s_dev, "out1", &s_output));
+	assert_logical_output(false, true);
 }
 
 static void test_failsafe_off_turns_output_off(void)
@@ -850,6 +877,7 @@ int main(void)
 	RUN_TEST(test_set_command_changes_hal_pin_and_entity_state);
 	RUN_TEST(test_pulse_command_uses_poll_clock_and_expires);
 	RUN_TEST(test_invert_parameter_reapplies_hal_pin);
+	RUN_TEST(test_stored_invert_is_applied_when_the_output_is_initialised);
 	RUN_TEST(test_failsafe_off_turns_output_off);
 	RUN_TEST(test_failsafe_on_turns_output_on);
 	RUN_TEST(test_failsafe_hold_preserves_either_state);
