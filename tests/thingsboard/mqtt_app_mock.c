@@ -44,6 +44,7 @@ static bool s_hold_pubacks;
 /* States of the tracked publications; the ticket is the index plus one. */
 #define MOCK_MAX_TICKETS 256
 static mqtt_publish_state_t s_tickets[MOCK_MAX_TICKETS];
+static bool s_ticket_live[MOCK_MAX_TICKETS];
 static int s_ticket_count;
 
 
@@ -239,6 +240,7 @@ bool mqtt_app_publish_tracked(const char *topic, const char *message,
         return false;
     }
     pthread_mutex_lock(&s_publish_lock);
+    s_ticket_live[s_ticket_count] = true;
     s_tickets[s_ticket_count] = s_link_dropping || s_hold_pubacks
                                     ? MQTT_PUBLISH_PENDING
                                     : MQTT_PUBLISH_DELIVERED;
@@ -252,11 +254,46 @@ mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket)
     mqtt_publish_state_t state = MQTT_PUBLISH_LOST;
 
     pthread_mutex_lock(&s_publish_lock);
-    if (ticket != 0 && ticket <= (mqtt_publish_ticket_t)s_ticket_count) {
+    if (ticket != 0 && ticket <= (mqtt_publish_ticket_t)s_ticket_count &&
+        s_ticket_live[ticket - 1]) {
         state = s_tickets[ticket - 1];
+        s_ticket_live[ticket - 1] = state == MQTT_PUBLISH_PENDING;
     }
     pthread_mutex_unlock(&s_publish_lock);
     return state;
+}
+
+void mqtt_app_publish_release(mqtt_publish_ticket_t ticket)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    if (ticket != 0 && ticket <= (mqtt_publish_ticket_t)s_ticket_count) {
+        s_ticket_live[ticket - 1] = false;
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
+int mqtt_app_mock_tracked_in_use(void)
+{
+    int in_use = 0;
+
+    pthread_mutex_lock(&s_publish_lock);
+    for (int i = 0; i < s_ticket_count; i++) {
+        in_use += s_ticket_live[i] ? 1 : 0;
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+    return in_use;
+}
+
+void mqtt_app_mock_lose_oldest_tracked(void)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    for (int i = 0; i < s_ticket_count; i++) {
+        if (s_ticket_live[i] && s_tickets[i] == MQTT_PUBLISH_PENDING) {
+            s_tickets[i] = MQTT_PUBLISH_LOST;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&s_publish_lock);
 }
 
 void mqtt_app_mock_reset(void)

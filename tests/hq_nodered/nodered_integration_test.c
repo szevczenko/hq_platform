@@ -3696,6 +3696,132 @@ static void test_a_held_completion_is_published_at_the_deadline(void)
 	TEST_ASSERT_EQUAL_UINT(1u, s_command.calls);
 }
 
+static void complete_ok(void *token, const char *response,
+			hq_integration_result_t expected)
+{
+	TEST_ASSERT_EQUAL_INT(
+		expected, hq_integration_publish_deferred_result(
+				  token, HQ_INTEGRATION_COMMAND_ACCEPTED,
+				  response));
+}
+
+/* Two commands ran; the session drops and only the first completion is offered,
+ * as a caller that stops at the first refusal does. */
+static void test_an_outage_neither_loses_nor_falsifies_a_result(void)
+{
+	mock_publish_record_t record;
+	void *first;
+	void *second;
+	int sent;
+
+	(void)defer_one_command();
+	first = s_command.defer_token;
+	deliver_command("out1.set",
+			command_envelope("cmd-b", "corr-b", "{}"));
+	second = s_command.defer_token;
+
+	mqtt_app_mock_simulate_remote_disconnect();
+	sent = mqtt_app_mock_publish_count();
+	complete_ok(first, "{\"code\":\"ok\"}",
+		    HQ_INTEGRATION_ERR_NOT_CONNECTED);
+	use_uptime(1000u + 2u * CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS);
+	(void)osal_task_delay_ms(200u);
+	/* Nothing is handed to the dead session. */
+	TEST_ASSERT_EQUAL_INT(sent, mqtt_app_mock_publish_count());
+
+	mqtt_app_mock_simulate_connect();
+	/* The overdue held completion leaves before the announcements. */
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(sent, &record));
+	assert_command_result(&record, "corr-slow", true, "ok");
+
+	sent = mqtt_app_mock_publish_count();
+	complete_ok(second, "{\"code\":\"ok\"}", HQ_INTEGRATION_OK);
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(sent, &record));
+	assert_command_result(&record, "corr-b", true, "ok");
+
+	deliver_command("out1.set",
+			command_envelope("cmd-b", "corr-b-again", "{}"));
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(sent + 1, &record));
+	assert_command_result(&record, "corr-b-again", true, "ok");
+	TEST_ASSERT_EQUAL_UINT(2u, s_command.calls);
+}
+
+/* A command nobody completes is still answered, one deadline after the
+ * reconnect. */
+static void test_an_uncompleted_command_times_out_after_the_reconnect(void)
+{
+	mock_publish_record_t record;
+	const uint32_t reconnect =
+		1000u + 2u * CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS;
+	int sent;
+
+	(void)defer_one_command();
+	mqtt_app_mock_simulate_remote_disconnect();
+	use_uptime(reconnect);
+	mqtt_app_mock_simulate_connect();
+	sent = mqtt_app_mock_publish_count();
+	use_uptime(reconnect + CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS);
+	deliver_command("out1.set",
+			command_envelope("cmd-slow", "corr-again", "{}"));
+	/* The deadline's answer, then the one of the redelivery. */
+	for (unsigned waited = 0u;
+	     waited < 2000u && mqtt_app_mock_publish_count() < sent + 2;
+	     waited += 10u) {
+		(void)osal_task_delay_ms(10u);
+	}
+	TEST_ASSERT_TRUE(mqtt_app_mock_publish_at(sent, &record));
+	assert_command_result(&record, "corr-slow", false, "timeout");
+}
+
+/* The repeat of a held completion is not overtaken by its own deadline. */
+static void test_a_held_completion_repeated_after_its_deadline_succeeds(void)
+{
+	(void)defer_one_command();
+	/* The transport refuses the result while the session is up. */
+	mqtt_app_mock_set_publish_budget(0);
+	complete_ok(s_command.defer_token, "{}", HQ_INTEGRATION_ERR_TRANSPORT);
+	use_uptime(1000u + CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS);
+	/* Its deadline passes with the queue still full: it stays. */
+	(void)osal_task_delay_ms(200u);
+	mqtt_app_mock_set_publish_budget(-1);
+	complete_ok(s_command.defer_token, "{}", HQ_INTEGRATION_OK);
+}
+
+/* Remove a child whose clears stay unacknowledged. */
+static void remove_child_with_pending_clears(hq_integration_child_t *child)
+{
+	TEST_ASSERT_TRUE(init_integration());
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK, hq_integration_add_child(child));
+	mqtt_app_mock_set_hold_pubacks(true);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_remove_child(NODERED_CHILD_ID));
+	TEST_ASSERT_EQUAL_INT(3, mqtt_app_mock_tracked_in_use());
+}
+
+static void test_a_revived_child_releases_its_tracked_clears(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+
+	remove_child_with_pending_clears(&child);
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_OK,
+			      hq_integration_add_child(&child));
+	TEST_ASSERT_EQUAL_INT(0, mqtt_app_mock_tracked_in_use());
+}
+
+static void test_a_restarted_removal_releases_its_sibling_tickets(void)
+{
+	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
+
+	remove_child_with_pending_clears(&child);
+	mqtt_app_mock_lose_oldest_tracked();
+	/* Any call pumps the tombstone, which starts its cleanup over. */
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_OK,
+		hq_integration_publish_state(NODERED_STATE_DOCUMENT));
+	(void)osal_task_delay_ms(200u);
+	TEST_ASSERT_EQUAL_INT(3, mqtt_app_mock_tracked_in_use());
+}
+
 static void test_child_calls_require_initialization(void)
 {
 	hq_integration_child_t child = make_child(NODERED_CHILD_ID, "Node A");
@@ -5961,6 +6087,11 @@ int main(int argc, char **argv)
 	RUN_TEST(test_a_command_name_over_the_bound_is_answered_unknown_command);
 	RUN_TEST(test_a_command_without_a_handler_is_answered_unknown_command);
 	RUN_TEST(test_a_deferred_command_not_completed_in_time_is_answered_timeout);
+	RUN_TEST(test_an_outage_neither_loses_nor_falsifies_a_result);
+	RUN_TEST(test_an_uncompleted_command_times_out_after_the_reconnect);
+	RUN_TEST(test_a_held_completion_repeated_after_its_deadline_succeeds);
+	RUN_TEST(test_a_revived_child_releases_its_tracked_clears);
+	RUN_TEST(test_a_restarted_removal_releases_its_sibling_tickets);
 	RUN_TEST(test_a_completion_after_the_deadline_is_ignored);
 	RUN_TEST(test_a_completion_without_a_session_can_be_repeated);
 	RUN_TEST(test_a_held_completion_is_published_at_the_deadline);

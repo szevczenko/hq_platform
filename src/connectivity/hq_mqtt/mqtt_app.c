@@ -2403,6 +2403,18 @@ mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket)
 	return state;
 }
 
+void mqtt_app_publish_release(mqtt_publish_ticket_t ticket)
+{
+	mqtt_tracked_publish_t *entry;
+
+	if (ticket == 0 || !mqtt_sub_lock_take())
+		return;
+	entry = find_tracked(ticket);
+	if (entry != NULL)
+		memset(entry, 0, sizeof(*entry));
+	mqtt_sub_lock_give();
+}
+
 bool mqtt_app_post_data(const char *topic, const char *message, int qos)
 {
 	return mqtt_app_publish(topic, message, qos, false);

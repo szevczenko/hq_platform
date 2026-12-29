@@ -297,6 +297,40 @@ static void test_a_tracked_publication_reports_delivery_or_loss(void)
 	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_LOST, wait_for_publish(ticket));
 }
 
+/* A ticket nobody will read is given back, pending or not. */
+static void test_a_released_publication_frees_its_room(void)
+{
+	mqtt_publish_ticket_t tickets[MQTT_APP_TRACKED_PUBLISHES_MAX];
+	mqtt_publish_ticket_t extra = 0;
+
+	TEST_ASSERT_TRUE(mqtt_app_subscribe_persistent(GRANTED_TOPIC, 1,
+						       on_message));
+	start_client();
+	TEST_ASSERT_TRUE(
+		wait_for_state(GRANTED_TOPIC, MQTT_SUBSCRIPTION_ACTIVE));
+
+	/* No PUBACK arrives, so every entry stays pending. */
+	s_broker_pause = true;
+	while (!s_broker_paused)
+		(void)osal_task_delay_ms(1);
+	for (size_t i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		/* The command queue is shorter than the table. */
+		(void)osal_task_delay_ms(20);
+		TEST_ASSERT_TRUE(mqtt_app_publish_tracked("hq/test/pub", "r",
+							  false, &tickets[i]));
+	}
+	(void)osal_task_delay_ms(100);
+	TEST_ASSERT_FALSE(mqtt_app_publish_tracked("hq/test/pub", "r", false,
+						   &extra));
+
+	mqtt_app_publish_release(tickets[0]);
+	TEST_ASSERT_EQUAL_INT(MQTT_PUBLISH_LOST,
+			      mqtt_app_publish_state(tickets[0]));
+	TEST_ASSERT_TRUE(mqtt_app_publish_tracked("hq/test/pub", "r", false,
+						  &extra));
+	s_broker_pause = false;
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -304,5 +338,6 @@ int main(void)
 	RUN_TEST(test_refused_blocking_subscribe_fails);
 	RUN_TEST(test_subscribe_not_sent_on_reconnect_is_retried);
 	RUN_TEST(test_a_tracked_publication_reports_delivery_or_loss);
+	RUN_TEST(test_a_released_publication_frees_its_room);
 	return UNITY_END();
 }

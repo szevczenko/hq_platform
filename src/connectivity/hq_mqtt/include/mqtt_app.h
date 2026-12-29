@@ -186,6 +186,12 @@ bool mqtt_app_publish_tracked(const char *topic, const char *message,
  */
 mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket);
 
+/**
+ * Forget a tracked publication whose result nobody will ask for, pending or
+ * not, and give its room back. The publication itself is not cancelled.
+ */
+void mqtt_app_publish_release(mqtt_publish_ticket_t ticket);
+
 /** Equivalent to mqtt_app_publish(..., retain = false). */
 bool mqtt_app_post_data(const char *topic, const char *message, int qos);
 bool mqtt_app_is_connected(void);

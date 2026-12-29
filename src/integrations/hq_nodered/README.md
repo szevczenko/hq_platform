@@ -177,6 +177,19 @@ returns an error and keeps the token: the caller repeats it. Each refused call
 restarts the deadline below; a completion that is not repeated is published
 when the deadline expires.
 
+No deferred command expires while the session is down, so an outage neither
+drops a held completion nor answers `timeout` for a command whose completion the
+caller has not offered yet (a caller may stop at the first refusal and keep the
+rest queued). On reconnect:
+
+* a held completion whose deadline passed during the outage is published at
+  once; repeating it afterwards returns `HQ_INTEGRATION_ERR_INVALID_ARGUMENT`,
+* a command without a completion, whether it ran or was never carried out,
+  gets a full deadline again and is answered `timeout` only when that passes too.
+
+A result the transport queue refuses at its deadline stays pending and is tried
+again.
+
 A deferred command that is not completed within
 `CONFIG_HQ_NODERED_DEFERRED_TIMEOUT_MS` (default 10000) is answered with
 `ok: false` and `code: "timeout"` and released. The answer enters the
@@ -288,7 +301,10 @@ DISCONNECT suppresses its will and the children have none.
 session drops before it was sent. The clears are therefore tracked
 (`mqtt_app_publish_tracked()`), and the removed child keeps its slot as a
 tombstone until the broker acknowledged all three. A clear that is lost starts
-the cleanup over, `offline` included, on the next connect.
+the cleanup over, `offline` included, on the next connect. A restart and a
+revived child release the tickets they no longer read
+(`mqtt_app_publish_release()`), so the clears never hold more than three of the
+transport's entries per child.
 `hq_integration_remove_child()` returns `HQ_INTEGRATION_OK` once the whole
 cleanup is queued, and `NOT_CONNECTED` / `TRANSPORT` while part of it could not
 be (a disconnect, or a full transport command queue); the retry finishes it.
