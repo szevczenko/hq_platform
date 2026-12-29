@@ -817,7 +817,7 @@ bool er_gateway_command_step(er_gateway_t *gw, er_gateway_node_t *node,
 				    memory_order_relaxed);
 	slot = &node->child_commands[tail % CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
 	if ((!node->child_initial_sdo_done && slot->command != &s_game_command) ||
-	    node->child_initial_sdo_active || node->child_event_subindex != 0u ||
+	    node->child_initial_sdo_active || node->child_fifo.sdo_active ||
 	    node->ident_state != ER_GATEWAY_IDENT_READY) {
 		return true;
 	}

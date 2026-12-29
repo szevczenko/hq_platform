@@ -458,8 +458,8 @@ def _application_suffix(objects: Sequence[canopen_map.ObjectEntry]) -> str:
         return f"{_ident(first.entity)}_state"
     if first.kind == "command":
         return f"{_ident(first.wire_name)}_command"
-    if first.kind == "event":
-        return f"{_ident(first.entity)}_event"
+    if first.kind == "fifo":
+        return "event_fifo"
     return _ident(first.name)
 
 
@@ -829,8 +829,8 @@ def _group_prefix(prefix: str, entries: Sequence[canopen_map.ObjectEntry]) -> st
         return f"{prefix}_ENTITY_{_macro(first.entity)}_STATE"
     if first.kind == "command":
         return f"{prefix}_COMMAND_{_macro(first.wire_name)}"
-    if first.kind == "event":
-        return f"{prefix}_ENTITY_{_macro(first.entity)}_EVENT"
+    if first.kind == "fifo":
+        return f"{prefix}_EVENT_FIFO"
     if first.kind == "parameter":
         return f"{prefix}_PARAMETER_{_macro(first.wire_name)}"
     return f"{prefix}_{_macro(first.name)}"
@@ -883,6 +883,8 @@ def _render_index_header(
     seen_entities: set[str] = set()
     for tpdo in mapping.tpdos:
         entry_base = f"{prefix}_ENTITY_{_macro(tpdo.entity)}_TPDO"
+        if tpdo.event_fifo:
+            entry_base = tpdo_prefix = f"{prefix}_EVENT_FIFO_TPDO"
         tpdo_prefix = entry_base
         if tpdo.entity in seen_entities:
             # A second TPDO of one entity is named after its first field.

@@ -29,12 +29,12 @@ The build generates both sides of the wire contract:
 The standard CANopen frames remain NMT (`0x000`), node boot-up/heartbeat
 (`0x700 + node_id`), and SDO request/response (`0x600`/`0x580 + node_id`). The
 game-master heartbeat is the operational heartbeat of node 100 (`0x764`). Entity
-state and event TPDO COB-IDs come from the generated tables; do not duplicate
+state TPDO and event FIFO TPDO COB-IDs come from the generated tables; do not duplicate
 them in application code.
 
 Application objects are organized by purpose: liveness timeout `0x2000`, game
 active `0x2001`, fail-safe `0x2002`, entity state from `0x2100`, commands from
-`0x2200`, parameters from `0x2300`, and event records from `0x2400`. Identity is
+`0x2200`, parameters from `0x2300`, and the event FIFO at `0x2004`. Identity is
 read from `0x1018`, subindices 1–4. A node starts pre-operational; the gateway
 sends NMT start when it announces boot-up or waits in pre-operational. It reads
 the identity at the first heartbeat of a node in any NMT state, so nodes that

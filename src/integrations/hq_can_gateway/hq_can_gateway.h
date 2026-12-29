@@ -42,18 +42,17 @@ typedef struct hq_can_gateway_tpdo {
 	uint8_t number;
 	uint16_t cob_id_base;
 	uint8_t size;
-	bool event;
 	const hq_can_gateway_tpdo_field_t *fields;
 	size_t field_count;
 } hq_can_gateway_tpdo_t;
 
-/** Data bytes of an event record read by SDO. */
+/** Data bytes of a record of the event FIFO, read by SDO. */
 #define HQ_CAN_GATEWAY_EVENT_DATA_SIZE 8u
-/** Data bytes of an event record that travels in a TPDO. */
-#define HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE 6u
+/** Event FIFO TPDO: uint32 seq of the newest event, uint16 events lost. */
+#define HQ_CAN_GATEWAY_FIFO_TPDO_SIZE 6u
 
 typedef struct hq_can_gateway_event {
-	uint16_t index;
+	uint8_t entity_index; /**< As the event FIFO names the entity. */
 	const char *entity;
 	const char *name;
 	uint8_t code;
@@ -92,6 +91,9 @@ typedef struct hq_can_gateway_device {
 	const char *meta_entities_json;
 	const hq_can_gateway_tpdo_t *const *tpdos;
 	size_t tpdo_count;
+	/** COB-ID base of the TPDO of the event FIFO (newest seq, lost count);
+	 *  0: the device has no events. Not part of @c tpdos. */
+	uint16_t event_fifo_cob_id_base;
 	const hq_can_gateway_command_t *commands;
 	size_t command_count;
 	const hq_can_gateway_parameter_t *parameters;

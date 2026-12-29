@@ -111,7 +111,12 @@ def _render_device(
     command_fields = _command_fields(device)
     tpdo_names: list[str] = []
 
-    for tpdo_index, tpdo in enumerate(mapping.tpdos):
+    entity_tpdos = [tpdo for tpdo in mapping.tpdos if not tpdo.event_fifo]
+    fifo_cob_id = next(
+        (tpdo.cob_id for tpdo in mapping.tpdos if tpdo.event_fifo), 0
+    )
+
+    for tpdo_index, tpdo in enumerate(entity_tpdos):
         prefix = f"hq_can_gateway_d{device_index}_t{tpdo_index}"
         field_name = f"{prefix}_fields"
         rows: list[str] = []
@@ -128,12 +133,6 @@ def _render_device(
                         f"'{obj.name}'"
                     ) from exc
                 type_name = _wire_type_name(obj.data_type, contract_field)
-            elif obj.kind == "event":
-                type_name = (
-                    "HQ_CAN_GATEWAY_VALUE_BYTES"
-                    if obj.member == "data"
-                    else "HQ_CAN_GATEWAY_VALUE_UINT"
-                )
             else:
                 raise contract.ContractError(
                     f"{_source(device)}: unsupported TPDO object kind '{obj.kind}'"
@@ -174,14 +173,12 @@ def _render_device(
 
         tpdo_name = f"{prefix}_tpdo"
         tpdo_names.append(tpdo_name)
-        is_event = all(entry.object.kind == "event" for entry in tpdo.entries)
         definitions.extend(
             [
                 f"static const hq_can_gateway_tpdo_t {tpdo_name} = {{",
                 f"\t.number = {tpdo.number}u,",
                 f"\t.cob_id_base = 0x{tpdo.cob_id:X}u,",
                 f"\t.size = {tpdo.size}u,",
-                f"\t.event = {'true' if is_event else 'false'},",
                 f"\t.fields = {field_name},",
                 f"\t.field_count = {len(tpdo.entries)}u,",
                 "};",
@@ -245,7 +242,7 @@ def _render_device(
         definitions.extend(
             [
                 f"static const hq_can_gateway_event_t {event_name} = {{",
-                f"\t.index = 0x{event.index:X}u,",
+                f"\t.entity_index = {event.entity_index}u,",
                 f"\t.entity = {_c_string(event.entity)},",
                 f"\t.name = {_c_string(event.id)},",
                 f"\t.code = {event.code}u,",
@@ -456,7 +453,8 @@ def _render_device(
         f"\t\t.device_type = {_c_string(device.id)},",
         f"\t\t.meta_entities_json = {_c_string(cheader.meta_entities_json(device))},",
         f"\t\t.tpdos = {tpdo_pointer},",
-        f"\t\t.tpdo_count = {len(mapping.tpdos)}u,",
+        f"\t\t.tpdo_count = {len(entity_tpdos)}u,",
+        f"\t\t.event_fifo_cob_id_base = 0x{fifo_cob_id:X}u,",
         f"\t\t.commands = {command_pointer},",
         f"\t\t.command_count = {command_count}u,",
         f"\t\t.parameters = {parameter_pointer},",

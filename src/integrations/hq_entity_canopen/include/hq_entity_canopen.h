@@ -32,6 +32,9 @@ typedef struct hq_entity_canopen_config {
 	uint32_t product_code;
 	uint32_t contract_rev;
 	uint32_t serial_number;
+	/** Identity of this boot, read by the master beside the events (object
+	 *  0x2004:9). Zero draws a random number; tests set a known one. */
+	uint32_t boot_id;
 	size_t command_queue_size; /**< Zero selects the default of eight. */
 } hq_entity_canopen_config_t;
 
@@ -79,6 +82,15 @@ hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
  * its event. Returns how many were refused since start.
  */
 uint32_t hq_entity_canopen_rejected_uids(const hq_entity_t *dev);
+
+/**
+ * Every event of the device is queued in the event FIFO (object 0x2004,
+ * CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO records) until the master acknowledges
+ * it. An event that finds the FIFO full is dropped; returns how many were
+ * since start. The dictionary and the state document of the gateway (member
+ * events_lost) report the same number, saturated at 65535.
+ */
+uint32_t hq_entity_canopen_events_lost(const hq_entity_t *dev);
 
 /**
  * Unregister entity callbacks, delete the CANopen node and release the adapter.

@@ -26,6 +26,8 @@
 #define BUS "loop:er_rfid_canopen"
 #define NODE_ID HQ_CONTRACT_ER_RFID_NODE_CANOPEN_DEFAULT_NODE_ID
 #define SERIAL_NUMBER 0x1234abcdu
+#define BOOT_ID 0x0000b007u
+#define EVENT_ID(seq) ",\"event_id\":\"" CHILD_ID "-0000b007-" seq "\"}"
 #define CHILD_ID "node-1234abcd"
 #define GM_HEARTBEAT_ID (ER_ID_HEARTBEAT_BASE + ER_GM_NODE_ID)
 #define STEP_MS 2u
@@ -156,6 +158,7 @@ static void init_node(void)
 		HQ_CONTRACT_ER_RFID_NODE_CANOPEN_PRODUCT_CODE;
 	s_canopen.adapter.contract_rev = HQ_CONTRACT_ER_RFID_NODE_REV_U32;
 	s_canopen.adapter.serial_number = SERIAL_NUMBER;
+	s_canopen.adapter.boot_id = BOOT_ID;
 	memset(&device_config, 0, sizeof(device_config));
 	device_config.contract = &hq_contract_er_rfid_node_entity_table;
 	device_config.storage = s_node_storage;
@@ -268,9 +271,9 @@ static bool child_ready(void)
 {
 	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE_ID);
 
-	/* The record watermark is read, so the next event is published. */
+	/* The FIFO is read to its end. */
 	return node != NULL && atomic_load(&node->child_ready) &&
-	       node->child_tpdos[0].event_seq_valid;
+	       !node->child_fifo.pending;
 }
 
 static bool state_is_expected(void)
@@ -329,7 +332,7 @@ static void test_four_byte_uid_reaches_state_and_event(void)
 {
 	discover_node();
 	present_card(s_short_uid, sizeof(s_short_uid));
-	expect_tag("{\"uid\":\"04a1b2c3\"}");
+	expect_tag("{\"uid\":\"04a1b2c3\"" EVENT_ID("1"));
 	expect_state("{\"rfid\":{\"present\":true,\"uid\":\"04a1b2c3\"}}");
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
 }
@@ -338,18 +341,25 @@ static void test_seven_byte_uid_reaches_state_and_event(void)
 {
 	discover_node();
 	present_card(s_long_uid, sizeof(s_long_uid));
-	expect_tag("{\"uid\":\"04002b3c4d5eff\"}");
+	expect_tag("{\"uid\":\"04002b3c4d5eff\"" EVENT_ID("1"));
 	expect_state("{\"rfid\":{\"present\":true,\"uid\":\"04002b3c4d5eff\"}}");
 }
 
-static void test_card_swap_publishes_the_new_card(void)
+/* The reader block ends the old presentation and starts the new one in one
+ * step: both events must reach the gateway, in that order. */
+static void test_card_swap_publishes_both_events_in_order(void)
 {
 	discover_node();
 	present_card(s_short_uid, sizeof(s_short_uid));
-	expect_tag("{\"uid\":\"04a1b2c3\"}");
+	expect_tag("{\"uid\":\"04a1b2c3\"" EVENT_ID("1"));
 	present_card(s_long_uid, sizeof(s_long_uid));
-	expect_tag("{\"uid\":\"04002b3c4d5eff\"}");
+	expect_tag("{\"uid\":\"04002b3c4d5eff\"" EVENT_ID("3"));
 	expect_state("{\"rfid\":{\"present\":true,\"uid\":\"04002b3c4d5eff\"}}");
+	TEST_ASSERT_EQUAL_UINT(3u, hq_integration_stub.child_event_count);
+	TEST_ASSERT_EQUAL_STRING("tag_removed",
+				 hq_integration_stub.child_event_names[1]);
+	TEST_ASSERT_EQUAL_STRING("{\"event_id\":\"" CHILD_ID "-0000b007-2\"}",
+				 hq_integration_stub.child_event_data[1]);
 }
 
 static void test_ten_byte_uid_is_rejected_and_counted(void)
@@ -369,7 +379,7 @@ int main(void)
 	UNITY_BEGIN();
 	RUN_TEST(test_four_byte_uid_reaches_state_and_event);
 	RUN_TEST(test_seven_byte_uid_reaches_state_and_event);
-	RUN_TEST(test_card_swap_publishes_the_new_card);
+	RUN_TEST(test_card_swap_publishes_both_events_in_order);
 	RUN_TEST(test_ten_byte_uid_is_rejected_and_counted);
 	return UNITY_END();
 }

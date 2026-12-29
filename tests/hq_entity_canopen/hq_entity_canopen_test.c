@@ -22,7 +22,6 @@
 #define IDENTITY_INDEX 0x1018u
 #define READER_STATE_INDEX 0x2100u
 #define OUT_STATE_INDEX 0x2101u
-#define READER_EVENT_INDEX 0x2400u
 #define WRITE_COMMAND_INDEX \
 	HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_COMMAND_WRITE_INDEX
 #define OUT_SET_COMMAND_INDEX \
@@ -887,6 +886,11 @@ static void test_string_command_arrives_over_segmented_sdo(void)
 	TEST_ASSERT_EQUAL_STRING(value, s_last_params[1].as.string);
 }
 
+#define FIFO_INDEX HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_EVENT_FIFO_INDEX
+#define FIFO_TPDO_ID \
+	(HQ_CONTRACT_HQ_ENTITY_CANOPEN_TEST_CANOPEN_EVENT_FIFO_TPDO_COB_ID_BASE + NODE_ID)
+#define FIFO_DEPTH 8u
+
 static void assert_uid_object(uint8_t length, uint8_t first)
 {
 	uint8_t wire[8];
@@ -914,7 +918,6 @@ static void test_ten_byte_uid_is_refused_and_counted(void)
 {
 	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
 				   .as.string = "0102030405060708090a" };
-	uint8_t sequence = 9u;
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_set_string(&s_dev, "reader", "uid",
@@ -930,93 +933,198 @@ static void test_ten_byte_uid_is_refused_and_counted(void)
 			      hq_entity_canopen_step(&s_dev, s_now));
 	/* Nothing of it is kept, neither as state nor as an event. */
 	assert_uid_object(0u, 0u);
-	TEST_ASSERT_EQUAL_INT(ODR_OK,
-			      OD_get_u8(OD_find(OD, READER_EVENT_INDEX), 1u,
-					&sequence, true));
-	TEST_ASSERT_EQUAL_UINT8(0u, sequence);
+	uint32_t sequence = 9u;
+
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(OD_find(OD, FIFO_INDEX), 1u,
+						 &sequence, true));
+	TEST_ASSERT_EQUAL_UINT32(0u, sequence);
 	TEST_ASSERT_EQUAL_UINT32(1u, hq_entity_canopen_rejected_uids(&s_dev));
+}
+
+/* ---- event FIFO --------------------------------------------------------- */
+
+static void emit_tag(unsigned int number)
+{
+	char uid[3];
+	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
+				   .as.string = uid };
+
+	(void)snprintf(uid, sizeof(uid), "%02x", number);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_emit(&s_dev, "reader", "tag_detected",
+					     &data, 1u));
+}
+
+static uint32_t fifo_u32(uint8_t subindex)
+{
+	uint32_t value = 0u;
+
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u32(OD_find(OD, FIFO_INDEX),
+						 subindex, &value, true));
+	return value;
+}
+
+static void fifo_acknowledge(uint32_t seq)
+{
+	uint8_t data[4];
+
+	put_u32(data, seq);
+	TEST_ASSERT_EQUAL_UINT32(0u,
+				 sdo_write_expedited(FIFO_INDEX, 6u, data, 4u));
+}
+
+/* The oldest record holds the tag_detected number @p number. */
+static void expect_oldest_tag(uint32_t seq, unsigned int number)
+{
+	uint8_t data[8] = { 0 };
+	const uint8_t expected[8] = { 1u, (uint8_t)number };
+	uint8_t entity = 0xFFu;
+	uint8_t code = 0u;
+	uint8_t length = 0u;
+	OD_entry_t *fifo = OD_find(OD, FIFO_INDEX);
+
+	TEST_ASSERT_EQUAL_UINT32(seq, fifo_u32(1u));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 2u, &entity, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 3u, &code, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 4u, &length, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(fifo, 5u, data, 8u, true));
+	TEST_ASSERT_EQUAL_UINT8(0u, entity);
+	TEST_ASSERT_EQUAL_UINT8(1u, code);
+	TEST_ASSERT_EQUAL_UINT8(8u, length);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, data, 8u);
+}
+
+static void test_events_of_one_step_are_delivered_in_order(void)
+{
+	hal_can_frame_t frame;
+	unsigned int number;
+
+	TEST_ASSERT_EQUAL_UINT32(0u, fifo_u32(1u));
+	rx_clear();
+	for (number = 1u; number <= FIFO_DEPTH; number++) {
+		emit_tag(number);
+	}
+	pump(10u);
+	TEST_ASSERT_TRUE(rx_find_last(FIFO_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT8(6u, frame.len);
+	TEST_ASSERT_EQUAL_UINT32(FIFO_DEPTH, get_u32(frame.data));
+	TEST_ASSERT_EQUAL_UINT8(0u, frame.data[4]);
+	for (number = 1u; number <= FIFO_DEPTH; number++) {
+		expect_oldest_tag(number, number);
+		fifo_acknowledge(number);
+	}
+	TEST_ASSERT_EQUAL_UINT32(0u, fifo_u32(1u));
+	TEST_ASSERT_EQUAL_UINT32(FIFO_DEPTH, fifo_u32(7u));
+	TEST_ASSERT_EQUAL_UINT32(0u, hq_entity_canopen_events_lost(&s_dev));
+}
+
+static void test_full_event_fifo_counts_the_lost_events(void)
+{
+	hal_can_frame_t frame;
+	unsigned int number;
+	uint16_t lost = 0u;
+
+	for (number = 1u; number <= FIFO_DEPTH + 2u; number++) {
+		emit_tag(number);
+	}
+	pump(10u);
+	TEST_ASSERT_EQUAL_UINT32(2u, hq_entity_canopen_events_lost(&s_dev));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u16(OD_find(OD, FIFO_INDEX), 8u,
+						 &lost, true));
+	TEST_ASSERT_EQUAL_UINT16(2u, lost);
+	TEST_ASSERT_TRUE(rx_find_last(FIFO_TPDO_ID, &frame));
+	TEST_ASSERT_EQUAL_UINT32(FIFO_DEPTH, get_u32(frame.data));
+	TEST_ASSERT_EQUAL_UINT8(2u, frame.data[4]);
+	/* The oldest records stay; a freed place takes the next event. */
+	expect_oldest_tag(1u, 1u);
+	fifo_acknowledge(1u);
+	emit_tag(20u);
+	for (number = 2u; number <= FIFO_DEPTH; number++) {
+		fifo_acknowledge(number);
+	}
+	expect_oldest_tag(FIFO_DEPTH + 1u, 20u);
+}
+
+static void test_acknowledge_of_a_wrong_seq_is_ignored(void)
+{
+	emit_tag(1u);
+	emit_tag(2u);
+	fifo_acknowledge(0u);
+	fifo_acknowledge(2u);
+	fifo_acknowledge(77u);
+	expect_oldest_tag(1u, 1u);
+	fifo_acknowledge(1u);
+	expect_oldest_tag(2u, 2u);
+	fifo_acknowledge(2u);
+	fifo_acknowledge(2u);
+	TEST_ASSERT_EQUAL_UINT32(0u, fifo_u32(1u));
+}
+
+static void expect_record(uint8_t code, const uint8_t *data, uint8_t length)
+{
+	OD_entry_t *fifo = OD_find(OD, FIFO_INDEX);
+	uint8_t payload[8];
+	uint8_t read_code = 0u;
+	uint8_t read_length = 0xFFu;
+
+	memset(payload, 0xFF, sizeof(payload));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 3u, &read_code, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(fifo, 4u, &read_length, true));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(fifo, 5u, payload, 8u, true));
+	TEST_ASSERT_EQUAL_UINT8(code, read_code);
+	TEST_ASSERT_EQUAL_UINT8(length, read_length);
+	TEST_ASSERT_EQUAL_UINT8_ARRAY(data, payload, 8u);
 }
 
 static void test_event_records_have_typed_data_and_incremented_sequence(void)
 {
-	OD_entry_t *record = OD_find(OD, READER_EVENT_INDEX);
 	hq_entity_value_t data = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
 				   .as.string = "04a1b2" };
-	uint8_t sequence = 0u;
-	uint8_t code = 0u;
-	uint8_t payload[8] = { 0 };
 	static const uint8_t expected[8] = { 3u, 0x04u, 0xa1u, 0xb2u };
+	static const uint8_t none[8] = { 0 };
 
 	TEST_ASSERT_NOT_NULL(s_dev.desc->entities[0].event_descriptions);
 	TEST_ASSERT_EQUAL_UINT(1u, s_dev.desc->entities[0].event_descriptions[0].data_count);
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", &data, 1u));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
-	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
-	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, payload, 8u);
-
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_removed", NULL, 0u));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	memset(payload, 0xFF, sizeof(payload));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
-	TEST_ASSERT_EQUAL_UINT8(2u, sequence);
-	TEST_ASSERT_EQUAL_UINT8(2u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected + 4, payload, 4u);
+	TEST_ASSERT_EQUAL_UINT32(1u, fifo_u32(1u));
+	expect_record(1u, expected, 8u);
+	fifo_acknowledge(1u);
+	TEST_ASSERT_EQUAL_UINT32(2u, fifo_u32(1u));
+	expect_record(2u, none, 0u);
 }
 
-static void test_rejected_event_leaves_record_untouched(void)
+static void test_rejected_event_is_not_queued(void)
 {
-	OD_entry_t *record = OD_find(OD, READER_EVENT_INDEX);
 	hq_entity_value_t valid = { .id = "uid", .type = HQ_ENTITY_VALUE_STRING,
 				    .as.string = "04a1b2" };
 	hq_entity_value_t invalid = { .id = "uid", .type = HQ_ENTITY_VALUE_UINT,
 				      .as.uint_value = 9u };
-	static const uint8_t expected_payload[8] = { 3u, 0x04u, 0xa1u, 0xb2u };
-	uint8_t sequence = 0u;
-	uint8_t code = 0u;
-	uint8_t payload[8] = { 0 };
 
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", &valid, 1u));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
-	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
-	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
-
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", &invalid, 1u));
 	s_now += 2u;
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_ERR_OD,
 			      hq_entity_canopen_step(&s_dev, s_now));
-	sequence = 0u;
-	code = 0u;
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
-	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
-	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
-
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
 			      hq_entity_emit(&s_dev, "reader", "tag_detected", NULL, 0u));
 	s_now += 2u;
 	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_ERR_OD,
 			      hq_entity_canopen_step(&s_dev, s_now));
-	sequence = 0u;
-	code = 0u;
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 1u, &sequence, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_u8(record, 2u, &code, true));
-	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_get_value(record, 3u, payload, 8u, true));
-	TEST_ASSERT_EQUAL_UINT8(1u, sequence);
-	TEST_ASSERT_EQUAL_UINT8(1u, code);
-	TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload, 8u);
+	TEST_ASSERT_EQUAL_UINT32(1u, fifo_u32(7u));
+}
+
+static void test_every_start_has_its_own_boot_id(void)
+{
+	uint32_t first = fifo_u32(9u);
+
+	hq_entity_canopen_stop(&s_dev);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_CANOPEN_OK, start_adapter(NODE_ID));
+	TEST_ASSERT_NOT_EQUAL_UINT32(first, fifo_u32(9u));
 }
 
 int main(void)
@@ -1038,8 +1146,12 @@ int main(void)
 	RUN_TEST(test_node_id_is_applied_at_start);
 	RUN_TEST(test_string_command_arrives_over_segmented_sdo);
 	RUN_TEST(test_event_records_have_typed_data_and_incremented_sequence);
-	RUN_TEST(test_rejected_event_leaves_record_untouched);
+	RUN_TEST(test_rejected_event_is_not_queued);
+	RUN_TEST(test_every_start_has_its_own_boot_id);
 	RUN_TEST(test_four_byte_uid_reaches_the_dictionary);
 	RUN_TEST(test_ten_byte_uid_is_refused_and_counted);
+	RUN_TEST(test_events_of_one_step_are_delivered_in_order);
+	RUN_TEST(test_full_event_fifo_counts_the_lost_events);
+	RUN_TEST(test_acknowledge_of_a_wrong_seq_is_ignored);
 	return UNITY_END();
 }

@@ -146,10 +146,10 @@ is tracked and the gateway still writes `game` to it.
 | `0x2001` | game active | read/write boolean, subindex 1 |
 | `0x2002` | fail-safe flag | read-only boolean, subindex 1 |
 | `0x2003` | reset | write-only `uint8`, subindex 1; any value triggers |
+| `0x2004` | event FIFO of a device with events | see below |
 | `0x2100 + k` | state record of zero-based entity `k` | read-only fields at subindices 1..N |
 | `0x2200 + k` | command `k` | write-only trigger at subindex 1, parameters at 2..N |
 | `0x2300 + k` | parameter `k` | read/write value at subindex 1 |
-| `0x2400 + k` | event record of zero-based entity `k` | `seq` at 1, `code` at 2, `data` at 3: 8 bytes for an entity with state, 6 otherwise |
 
 Commands are numbered in device declaration order followed by each entity's
 commands in entity declaration order. The implicit commands have no command
@@ -176,14 +176,55 @@ written parameters.
 
 `game` (`0x2001`) and the parameter objects do not depend on the NMT state.
 
-Event codes are 1-based in each entity's event declaration order. The event
-record holds a one-byte sequence number, a one-byte event code and a data area.
-Each event's fields are packed from offset zero of that data area;
-`EventMapping` records their types, sizes and offsets. The record of an entity
-with state is read by SDO and its data area is 8 bytes. The record of an entity
-without state travels in a TPDO beside `seq` and `code`, so its data area is 6
-bytes. These limits hold irrespective of the number of events sharing the
-record.
+Event codes are 1-based in each entity's event declaration order. An event
+travels in one record of the event FIFO, with a data area of 8 bytes. Each
+event's fields are packed from offset zero of that area; `EventMapping` records
+their types, sizes and offsets. There is no event record per entity and no event
+TPDO: events are read by SDO only.
+
+An entity with state fields uses a TPDO containing those fields, packed without
+padding at consecutive byte offsets. A `uid` state field fills 8 bytes, so it
+gets a TPDO of its own, after the one with the other state fields. An entity
+without state has no TPDO. The RFID reader therefore has two TPDOs, `present`
+then `uid`, followed by the one of the event FIFO.
+
+The scalar widths used for packing are boolean 1 byte, `uint`/`int`/`float` 4
+bytes, and enum 1, 2 or 4 bytes according to its value count. A string state is
+accepted only when its field ID is `uid`. Other string event data occupies 6
+bytes. Command and parameter strings are SDO-only; their mapping size is `None`
+because the contract format declares no string length. A state payload over 8
+bytes (without `uid`), event payload over 8 bytes, non-`uid` string state, event
+data field named `event_id`, or exhausted index/subindex range is rejected with
+a `ContractError` naming the entity, command or event.
+
+#### Event FIFO
+
+Every event of the device is queued until the master acknowledges it, up to
+`CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO` events (default 8). The object shows the
+oldest unacknowledged record:
+
+| Subindex | Content | Access |
+| --- | --- | --- |
+| 1 | `seq` of the oldest record, `uint32`, counted from 1; 0: the FIFO is empty | ro |
+| 2 | zero-based entity, `uint8` | ro |
+| 3 | event code, `uint8` | ro |
+| 4 | data length, `uint8` | ro |
+| 5 | data, 8 bytes, unused bytes zero | ro |
+| 6 | acknowledge: the master writes the `seq` it has read, which removes that record; any other value is ignored | wo |
+| 7 | `seq` of the newest queued event | ro, TPDO |
+| 8 | events lost, `uint16`, saturating | ro, TPDO |
+| 9 | boot id of the node, `uint32`: random, drawn when the adapter starts | ro |
+
+An event that finds the FIFO full is dropped and counted, so the oldest record
+never changes between the reads of its objects. The device TPDO of the FIFO
+follows the TPDOs of the entities and carries subindex 7 at offset 0 and
+subindex 8 at offset 4 (6 bytes). The gateway reports a count above zero in the
+state document of the child as `"events_lost": {"count": <n>}`, beside the
+entity objects; no entity may have that id.
+
+The gateway decodes at most 8 entity TPDOs, so a contract that needs more is
+rejected; the FIFO TPDO does not count. It does count towards the COB-ID bases
+of `canopen.extra_tpdo_cob_ids`.
 
 An entity with state fields uses a TPDO containing those fields, packed without
 padding at consecutive byte offsets. A `uid` state field fills 8 bytes, so it
@@ -202,13 +243,30 @@ length. A state payload over 8 bytes (without `uid`), event payload over its dat
 string state, or exhausted index/subindex range is rejected with a
 `ContractError` naming the entity, command or event.
 
+#### Events in the gateway
+
+The gateway reads the FIFO when it has identified a node (and after the node was
+silent) and whenever subindex 7 of the TPDO changes; it does not poll. For each
+record it reads subindex 9, then 1 to 5, publishes the child event and writes
+the `seq` to subindex 6, until subindex 1 reads 0; then it reads subindex 8. The
+transfers share the SDO client with commands, which go between two records. A
+record that could not be published stays on the node and is retried; one whose
+acknowledge was lost is not published twice. A boot-up of the node resets what
+the gateway remembers of its FIFO.
+
+The data of every CAN child event holds `event_id`,
+`<device_id>-<boot id of the node, 8 hex digits>-<seq>`, beside the fields of the
+event. It stays the same when a record is read again, also after a restart of
+the gateway, so a consumer de-duplicates on it. (The `event_id` of the MQTT
+envelope is the one of the gateway's own session.)
+
 #### RFID uid
 
 The `uid` string of a state or event field is lowercase hex text in the entity
 runtime and on MQTT. On CAN it is 8 bytes (an octet string): one length byte and
 up to 7 raw bytes, unused bytes zero. Length 0 means no uid. `hq_entity_canopen`
 converts from text and the gateway converts back. A uid of more than 7 bytes (a
-10-byte card) is not shortened: the node stores length 0, writes no record for
+10-byte card) is not shortened: the node stores length 0, queues nothing for
 its `tag_detected` event and counts it
 (`hq_entity_canopen_rejected_uids()`); `present` is still reported.
 
@@ -232,5 +290,5 @@ data changes and repeats it when the event timer (subindex 5) expires without a
 change. `canopen.tpdo_event_timer_ms` sets that period for all TPDOs of the
 device (default 1000 ms, 0 turns it off, at most 65535); it is part of
 `contract_rev` when written in the contract. The inhibit time is 0. A repeated
-event TPDO carries the same sequence number, so the gateway does not publish the
-event again.
+FIFO TPDO carries the same newest `seq`, so the gateway does not read the FIFO
+again.

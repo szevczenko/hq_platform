@@ -5,22 +5,44 @@
 
 #include "301/CO_ODinterface.h"
 #include "CANopen.h"
+#include "hq_config.h"
+
+#ifdef ESP_PLATFORM
+#include "esp_random.h"
+#else
+#include <sys/random.h>
+#include <time.h>
+#endif
+
+#ifndef CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO
+#define CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO 8
+#endif
 
 #define HQ_ENTITY_CANOPEN_STATE_BASE 0x2100u
 #define HQ_ENTITY_CANOPEN_COMMAND_BASE 0x2200u
 #define HQ_ENTITY_CANOPEN_PARAMETER_BASE 0x2300u
-#define HQ_ENTITY_CANOPEN_EVENT_BASE 0x2400u
 #define HQ_ENTITY_CANOPEN_IDENTITY_INDEX 0x1018u
 #define HQ_ENTITY_CANOPEN_SDO_CLIENT_INDEX 0x1280u
 #define HQ_ENTITY_CANOPEN_SDO_CLIENT_NODE_ID_SUBINDEX 3u
 #define HQ_ENTITY_CANOPEN_GAME_ACTIVE_INDEX 0x2001u
 #define HQ_ENTITY_CANOPEN_FAILSAFE_INDEX 0x2002u
 #define HQ_ENTITY_CANOPEN_RESET_INDEX 0x2003u
+#define HQ_ENTITY_CANOPEN_FIFO_INDEX 0x2004u
+/* Subindices of the event FIFO object. */
+#define HQ_ENTITY_CANOPEN_FIFO_SEQ 1u
+#define HQ_ENTITY_CANOPEN_FIFO_ENTITY 2u
+#define HQ_ENTITY_CANOPEN_FIFO_CODE 3u
+#define HQ_ENTITY_CANOPEN_FIFO_LENGTH 4u
+#define HQ_ENTITY_CANOPEN_FIFO_DATA 5u
+#define HQ_ENTITY_CANOPEN_FIFO_ACK 6u
+#define HQ_ENTITY_CANOPEN_FIFO_NEWEST 7u
+#define HQ_ENTITY_CANOPEN_FIFO_LOST 8u
+#define HQ_ENTITY_CANOPEN_FIFO_BOOT_ID 9u
 #define HQ_ENTITY_CANOPEN_TPDO_COMMUNICATION_BASE 0x1800u
 #define HQ_ENTITY_CANOPEN_TPDO_MAPPING_BASE 0x1A00u
-/* Data bytes of an event record: in a TPDO (no state), or read by SDO. */
-#define HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE 6u
+/* Data bytes of a FIFO record, and of a string field in it. */
 #define HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE 8u
+#define HQ_ENTITY_CANOPEN_EVENT_STRING_SIZE 6u
 /* A uid in the dictionary: one length byte and the raw bytes. */
 #define HQ_ENTITY_CANOPEN_UID_MAX_LEN 7u
 #define HQ_ENTITY_CANOPEN_UID_SIZE (1u + HQ_ENTITY_CANOPEN_UID_MAX_LEN)
@@ -56,6 +78,14 @@ typedef struct {
 	uint8_t *strings;
 } hq_entity_canopen_command_slot_t;
 
+typedef struct {
+	uint32_t seq;
+	uint8_t entity;
+	uint8_t code;
+	uint8_t length;
+	uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE];
+} hq_entity_canopen_event_t;
+
 struct hq_entity_canopen_context {
 	hq_entity_t *dev;
 	hq_entity_canopen_config_t config;
@@ -75,6 +105,14 @@ struct hq_entity_canopen_context {
 	OD_extension_t game_extension;
 	OD_entry_t *reset_entry;
 	OD_extension_t reset_extension;
+	/* NULL for a device without events. */
+	OD_entry_t *fifo_entry;
+	OD_extension_t fifo_extension;
+	hq_entity_canopen_event_t fifo[CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO];
+	size_t fifo_oldest;
+	size_t fifo_count;
+	uint32_t fifo_seq; /* of the newest queued event; 0: none yet */
+	uint32_t events_lost;
 	bool callbacks_registered;
 	bool od_error;
 	bool stepped;
@@ -169,7 +207,7 @@ static bool has_uid_state(const hq_entity_desc_t *entity)
 static size_t entity_tpdo_count(const hq_entity_desc_t *entity)
 {
 	if (entity->state_count == 0u) {
-		return entity->event_count > 0u ? 1u : 0u;
+		return 0u;
 	}
 	return has_uid_state(entity) && entity->state_count > 1u ? 2u : 1u;
 }
@@ -839,6 +877,154 @@ static void request_tpdo(hq_entity_canopen_context_t *adapter,
 	}
 }
 
+/* The TPDO of the event FIFO follows those of the entities. */
+static void request_fifo_tpdo(hq_entity_canopen_context_t *adapter)
+{
+	const hq_entity_device_desc_t *desc = adapter->dev->desc;
+	size_t number = 0u;
+	size_t index;
+
+	for (index = 0; index < desc->entity_count; index++) {
+		number += entity_tpdo_count(&desc->entities[index]);
+	}
+	if (adapter->co != NULL) {
+		CO_TPDOsendRequest(&adapter->co->TPDO[number]);
+	}
+}
+
+/* Show the oldest record, or an empty one, and the two counters. */
+static ODR_t fifo_publish(hq_entity_canopen_context_t *adapter)
+{
+	static const hq_entity_canopen_event_t none = { 0 };
+	const hq_entity_canopen_event_t *record =
+		adapter->fifo_count > 0u ? &adapter->fifo[adapter->fifo_oldest] :
+					   &none;
+	OD_entry_t *entry = adapter->fifo_entry;
+	uint16_t lost = adapter->events_lost > UINT16_MAX ?
+				UINT16_MAX : (uint16_t)adapter->events_lost;
+	bool ok;
+
+	ok = OD_set_u32(entry, HQ_ENTITY_CANOPEN_FIFO_SEQ, record->seq, true) ==
+		     ODR_OK &&
+	     OD_set_u8(entry, HQ_ENTITY_CANOPEN_FIFO_ENTITY, record->entity,
+		       true) == ODR_OK &&
+	     OD_set_u8(entry, HQ_ENTITY_CANOPEN_FIFO_CODE, record->code, true) ==
+		     ODR_OK &&
+	     OD_set_u8(entry, HQ_ENTITY_CANOPEN_FIFO_LENGTH, record->length,
+		       true) == ODR_OK &&
+	     OD_set_value(entry, HQ_ENTITY_CANOPEN_FIFO_DATA,
+			  (void *)record->data, sizeof(record->data),
+			  true) == ODR_OK &&
+	     OD_set_u32(entry, HQ_ENTITY_CANOPEN_FIFO_NEWEST, adapter->fifo_seq,
+			true) == ODR_OK &&
+	     OD_set_u16(entry, HQ_ENTITY_CANOPEN_FIFO_LOST, lost, true) == ODR_OK;
+	return ok ? ODR_OK : ODR_DEV_INCOMPAT;
+}
+
+/*
+ * A full FIFO drops the new event: the oldest record never changes while the
+ * master reads it object by object.
+ */
+static void fifo_push(hq_entity_canopen_context_t *adapter,
+		      hq_entity_canopen_event_t *event)
+{
+	if (adapter->fifo_count == CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO) {
+		adapter->events_lost++;
+	} else {
+		/* Zero means "no record". */
+		if (++adapter->fifo_seq == 0u) {
+			adapter->fifo_seq = 1u;
+		}
+		event->seq = adapter->fifo_seq;
+		adapter->fifo[(adapter->fifo_oldest + adapter->fifo_count) %
+			      CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO] = *event;
+		adapter->fifo_count++;
+	}
+	if (fifo_publish(adapter) != ODR_OK) {
+		adapter->od_error = true;
+		return;
+	}
+	request_fifo_tpdo(adapter);
+}
+
+/* Only the acknowledge object is written: any other seq than the oldest one is
+ * ignored. */
+static ODR_t fifo_write(OD_stream_t *stream, const void *buf, OD_size_t count,
+			OD_size_t *count_written)
+{
+	hq_entity_canopen_context_t *adapter = stream->object;
+	uint32_t seq;
+	ODR_t result;
+
+	if (stream->subIndex != HQ_ENTITY_CANOPEN_FIFO_ACK) {
+		return ODR_READONLY;
+	}
+	result = OD_writeOriginal(stream, buf, count, count_written);
+	if (result != ODR_OK) {
+		return result;
+	}
+	seq = read_uint(stream->dataOrig, sizeof(seq));
+	if (adapter->fifo_count == 0u ||
+	    seq != adapter->fifo[adapter->fifo_oldest].seq) {
+		return ODR_OK;
+	}
+	adapter->fifo_oldest = (adapter->fifo_oldest + 1u) %
+			       CONFIG_HQ_ENTITY_CANOPEN_EVENT_FIFO;
+	adapter->fifo_count--;
+	return fifo_publish(adapter);
+}
+
+/*
+ * Tells the boots of a node apart, so that the event_id of the gateway does not
+ * repeat. The uptime would: it restarts from zero.
+ */
+static uint32_t random_boot_id(void)
+{
+#ifdef ESP_PLATFORM
+	return esp_random();
+#else
+	uint32_t value = 0u;
+
+	if (getrandom(&value, sizeof(value), GRND_NONBLOCK) !=
+	    (ssize_t)sizeof(value)) {
+		value = (uint32_t)time(NULL);
+	}
+	return value;
+#endif
+}
+
+static hq_entity_canopen_result_t bind_fifo(hq_entity_canopen_context_t *adapter)
+{
+	const hq_entity_device_desc_t *desc = adapter->dev->desc;
+	size_t index;
+
+	for (index = 0; index < desc->entity_count; index++) {
+		if (desc->entities[index].event_count > 0u) {
+			break;
+		}
+	}
+	if (index == desc->entity_count) {
+		return HQ_ENTITY_CANOPEN_OK;
+	}
+	adapter->fifo_entry = OD_find(OD, HQ_ENTITY_CANOPEN_FIFO_INDEX);
+	if (adapter->fifo_entry == NULL) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	adapter->fifo_extension.object = adapter;
+	adapter->fifo_extension.read = OD_readOriginal;
+	adapter->fifo_extension.write = fifo_write;
+	if (OD_set_u32(adapter->fifo_entry, HQ_ENTITY_CANOPEN_FIFO_BOOT_ID,
+		       adapter->config.boot_id != 0u ? adapter->config.boot_id :
+						       random_boot_id(),
+		       true) != ODR_OK ||
+	    OD_extension_init(adapter->fifo_entry, &adapter->fifo_extension) !=
+		    ODR_OK ||
+	    fifo_publish(adapter) != ODR_OK) {
+		return HQ_ENTITY_CANOPEN_ERR_OD;
+	}
+	return HQ_ENTITY_CANOPEN_OK;
+}
+
 static void state_changed(hq_entity_t *dev, const char *entity_id,
 			  const char *field_id,
 			  const hq_entity_value_t *value, void *user)
@@ -890,12 +1076,12 @@ static const hq_entity_event_desc_t *find_event_description(
 	return NULL;
 }
 
-/* capacity is the size of the record's data object; data holds the largest. */
+/* data holds capacity bytes; length receives the number of bytes used. */
 static ODR_t
 encode_event_data(const hq_entity_desc_t *entity, const char *event_id,
 		  const hq_entity_value_t *values, size_t count,
 		  uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE],
-		  size_t capacity)
+		  size_t capacity, size_t *length)
 {
 	const hq_entity_event_desc_t *description =
 		find_event_description(entity, event_id);
@@ -911,7 +1097,7 @@ encode_event_data(const hq_entity_desc_t *entity, const char *event_id,
 			const hq_entity_field_desc_t *field = &description->data[index];
 			size_t width = is_uid_field(field) ?
 					       HQ_ENTITY_CANOPEN_UID_SIZE :
-					       field_width(field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+					       field_width(field, HQ_ENTITY_CANOPEN_EVENT_STRING_SIZE);
 			ODR_t result;
 
 			if (width == 0u || offset + width > capacity ||
@@ -928,12 +1114,13 @@ encode_event_data(const hq_entity_desc_t *entity, const char *event_id,
 			}
 			result = encode_value(data + offset, capacity - offset,
 					      field, &values[index],
-					      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE, false);
+					      HQ_ENTITY_CANOPEN_EVENT_STRING_SIZE, false);
 			if (result != ODR_OK) {
 				return result;
 			}
 			offset += width;
 		}
+		*length = offset;
 		return ODR_OK;
 	}
 	for (index = 0; index < count; index++) {
@@ -945,18 +1132,19 @@ encode_event_data(const hq_entity_desc_t *entity, const char *event_id,
 		if (field.type == HQ_ENTITY_VALUE_ENUM) {
 			return ODR_TYPE_MISMATCH;
 		}
-		width = field_width(&field, HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE);
+		width = field_width(&field, HQ_ENTITY_CANOPEN_EVENT_STRING_SIZE);
 		if (width == 0u || offset + width > capacity) {
 			return ODR_DATA_LONG;
 		}
 		result = encode_value(data + offset, capacity - offset,
 				      &field, &values[index],
-				      HQ_ENTITY_CANOPEN_EVENT_DATA_SIZE, false);
+				      HQ_ENTITY_CANOPEN_EVENT_STRING_SIZE, false);
 		if (result != ODR_OK) {
 			return result;
 		}
 		offset += width;
 	}
+	*length = offset;
 	return ODR_OK;
 }
 
@@ -989,13 +1177,11 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 {
 	hq_entity_canopen_context_t *adapter = user;
 	const hq_entity_desc_t *entity;
-	OD_entry_t *entry;
-	uint8_t sequence = 0u;
 	uint8_t code = 0u;
 	uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE];
-	OD_IO_t io;
 	size_t entity_index;
 	size_t index;
+	size_t length = 0u;
 	ODR_t result;
 
 	(void)dev;
@@ -1018,35 +1204,21 @@ static void entity_event(hq_entity_t *dev, const char *entity_id,
 	if (event_uid_refused(entity, event_id, values, count)) {
 		return;
 	}
-	entry = OD_find(OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
-	result = OD_getSub(entry, 3u, &io, true);
-	if (result == ODR_OK &&
-	    io.stream.dataLength > HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE) {
-		result = ODR_DEV_INCOMPAT;
-	}
-	if (result == ODR_OK) {
-		result = encode_event_data(entity, event_id, values, count, data,
-					   io.stream.dataLength);
-	}
-	if (result == ODR_OK) {
-		result = OD_set_u8(entry, 2u, code, true);
-	}
-	if (result == ODR_OK) {
-		result = OD_set_value(entry, 3u, data, io.stream.dataLength,
-				      true);
-	}
-	/* Commit last: a reader observing a new sequence reads matching code/data. */
-	if (result == ODR_OK) {
-		result = OD_get_u8(entry, 1u, &sequence, true);
-	}
-	if (result == ODR_OK) {
-		sequence++;
-		result = OD_set_u8(entry, 1u, sequence, true);
-	}
+	result = encode_event_data(entity, event_id, values, count, data,
+				   sizeof(data), &length);
 	if (result != ODR_OK) {
 		adapter->od_error = true;
-	} else if (entity->state_count == 0u) {
-		request_tpdo(adapter, entity_index, false);
+		return;
+	}
+	{
+		hq_entity_canopen_event_t record = {
+			.entity = (uint8_t)entity_index,
+			.code = code,
+			.length = (uint8_t)length,
+		};
+
+		memcpy(record.data, data, sizeof(record.data));
+		fifo_push(adapter, &record);
 	}
 }
 
@@ -1163,6 +1335,9 @@ static void release(hq_entity_canopen_context_t *adapter)
 	}
 	if (adapter->reset_entry != NULL) {
 		(void)OD_extension_init(adapter->reset_entry, NULL);
+	}
+	if (adapter->fifo_entry != NULL) {
+		(void)OD_extension_init(adapter->fifo_entry, NULL);
 	}
 	if (adapter->commands != NULL) {
 		for (index = 0; index < adapter->command_count; index++) {
@@ -1348,21 +1523,6 @@ static hq_entity_canopen_result_t synchronize_od(
 				return HQ_ENTITY_CANOPEN_ERR_OD;
 			}
 		}
-		if (entity->event_count > 0u) {
-			OD_entry_t *entry = OD_find(
-				OD, (uint16_t)(HQ_ENTITY_CANOPEN_EVENT_BASE + entity_index));
-			uint8_t data[HQ_ENTITY_CANOPEN_EVENT_RECORD_DATA_SIZE] = { 0 };
-			OD_IO_t io;
-
-			if (OD_set_u8(entry, 1u, 0u, true) != ODR_OK ||
-			    OD_set_u8(entry, 2u, 0u, true) != ODR_OK ||
-			    OD_getSub(entry, 3u, &io, true) != ODR_OK ||
-			    io.stream.dataLength > sizeof(data) ||
-			    OD_set_value(entry, 3u, data, io.stream.dataLength,
-					 true) != ODR_OK) {
-				return HQ_ENTITY_CANOPEN_ERR_OD;
-			}
-		}
 		if (entity_tpdo_count(entity) > 0u) {
 			size_t number = tpdo_number(desc, entity_index, true);
 
@@ -1484,6 +1644,10 @@ hq_entity_canopen_result_t hq_entity_canopen_start(
 	if (result != HQ_ENTITY_CANOPEN_OK) {
 		goto fail;
 	}
+	result = bind_fifo(adapter);
+	if (result != HQ_ENTITY_CANOPEN_OK) {
+		goto fail;
+	}
 	if (allocate_command_queue(adapter) != 0) {
 		result = HQ_ENTITY_CANOPEN_ERR_NO_RESOURCE;
 		goto fail;
@@ -1590,6 +1754,12 @@ uint32_t hq_entity_canopen_rejected_uids(const hq_entity_t *dev)
 {
 	return s_adapter.started && s_adapter.dev == dev ?
 		       s_adapter.rejected_uids : 0u;
+}
+
+uint32_t hq_entity_canopen_events_lost(const hq_entity_t *dev)
+{
+	return s_adapter.started && s_adapter.dev == dev ?
+		       s_adapter.events_lost : 0u;
 }
 
 void hq_entity_canopen_stop(hq_entity_t *dev)

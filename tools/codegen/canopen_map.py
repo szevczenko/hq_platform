@@ -28,12 +28,14 @@ from contract import (
 STATE_BASE = 0x2100
 COMMAND_BASE = 0x2200
 PARAMETER_BASE = 0x2300
-EVENT_BASE = 0x2400
 IDENTITY_INDEX = 0x1018
 LIVENESS_TIMEOUT_INDEX = 0x2000
 GAME_ACTIVE_INDEX = 0x2001
 FAILSAFE_INDEX = 0x2002
 RESET_INDEX = 0x2003
+#: The event FIFO of a device with events: the oldest unacknowledged record,
+#: the acknowledge object and the two values of the FIFO TPDO.
+EVENT_FIFO_INDEX = 0x2004
 #: Implicit device commands that are invoked through a device object instead of
 #: a command record. ``configure`` has neither: it writes a parameter object.
 IMPLICIT_COMMAND_INDICES = {
@@ -55,11 +57,17 @@ RESERVED_COB_ID_BASE_RANGES = (
     (0x700, 0x7FF, "heartbeat/LSS"),
 )
 MAX_TPDO_SIZE = 8
-#: Data bytes of an event record that travels in a TPDO beside ``seq`` and
-#: ``code`` (an entity without state).
-EVENT_DATA_SIZE = 6
-#: Data bytes of an event record that is read by SDO (an entity with state).
-EVENT_RECORD_DATA_SIZE = 8
+#: Most TPDOs of entities the gateway decodes (``HQ_INTEGRATION_ENTITIES_MAX``);
+#: the TPDO of the event FIFO is handled apart and does not count.
+MAX_ENTITY_TPDOS = 8
+#: State document member of a CAN child that no entity may take as its id.
+EVENTS_LOST_MEMBER = "events_lost"
+#: Member of the data of a CAN child event that the gateway adds itself.
+EVENT_ID_MEMBER = "event_id"
+#: Data bytes of a record of the event FIFO.
+EVENT_DATA_SIZE = 8
+#: Bytes a string event field takes; the uid is :data:`UID_WIRE_SIZE`.
+EVENT_STRING_SIZE = 6
 #: Longest RFID uid on CAN, in raw bytes.
 UID_MAX_LENGTH = 7
 #: A uid on CAN: one length byte and :data:`UID_MAX_LENGTH` data bytes.
@@ -98,7 +106,7 @@ class EventField:
 class EventMapping:
     """The numeric code and data layout of one declared event."""
 
-    index: int
+    entity_index: int
     entity: str
     id: str
     code: int
@@ -115,7 +123,10 @@ class TPDOEntry:
 
 @dataclass(frozen=True)
 class TPDO:
-    """One entity's transmit PDO and its packed payload layout."""
+    """One transmit PDO and its packed payload layout.
+
+    ``entity`` is empty for the device TPDO of the event FIFO.
+    """
 
     entity: str
     number: int
@@ -130,6 +141,10 @@ class TPDO:
     @property
     def mapping_index(self) -> int:
         return TPDO_MAPPING_BASE + self.number - 1
+
+    @property
+    def event_fifo(self) -> bool:
+        return not self.entity
 
 
 @dataclass(frozen=True)
@@ -212,10 +227,6 @@ def _wire_spec(field: ValueField, string_size: int | None) -> tuple[str, int | N
     if is_uid(field):
         return "octet_string", UID_WIRE_SIZE
     return _field_spec(field, string_size)
-
-
-def _event_data_size(entity: Entity) -> int:
-    return EVENT_RECORD_DATA_SIZE if entity.state else EVENT_DATA_SIZE
 
 
 def _state_tpdo_groups(entity: Entity) -> list[list[int]]:
@@ -312,12 +323,17 @@ def validate_mapping(device: DeviceContract) -> list[str]:
         for event in _event_definitions(entity):
             event_size = 0
             for field in event.data:
-                _data_type, size = _wire_spec(field, EVENT_DATA_SIZE)
+                if field.id == EVENT_ID_MEMBER:
+                    error(
+                        f"{where} event '{event.id}' has a data field "
+                        f"'{EVENT_ID_MEMBER}', which the gateway adds itself"
+                    )
+                _data_type, size = _wire_spec(field, EVENT_STRING_SIZE)
                 event_size += size or 0
-            if event_size > _event_data_size(entity):
+            if event_size > EVENT_DATA_SIZE:
                 error(
                     f"{where} event '{event.id}' needs {event_size} data bytes; "
-                    f"the event record provides at most {_event_data_size(entity)}"
+                    f"the event record provides at most {EVENT_DATA_SIZE}"
                 )
         if entity.state:
             tpdo_count += len(_state_tpdo_groups(entity))
@@ -326,8 +342,20 @@ def validate_mapping(device: DeviceContract) -> list[str]:
                     f"{where} state needs {state_size} TPDO bytes; "
                     f"the maximum is {MAX_TPDO_SIZE}"
                 )
-        elif entity.events:
-            tpdo_count += 1
+
+    for entity in device.entities:
+        if entity.id == EVENTS_LOST_MEMBER:
+            error(
+                f"entity id '{EVENTS_LOST_MEMBER}' is taken by the event FIFO "
+                "overflow counter in the state document"
+            )
+    if tpdo_count > MAX_ENTITY_TPDOS:
+        error(
+            f"entities need {tpdo_count} TPDOs; the gateway decodes at most "
+            f"{MAX_ENTITY_TPDOS}"
+        )
+    if any(entity.events for entity in device.entities):
+        tpdo_count += 1  # the event FIFO
 
     for command in commands:
         if len(command.params) + 1 > MAX_SUBINDEX:
@@ -405,6 +433,35 @@ def _fixed_object(
     )
 
 
+def _event_fifo_objects() -> list[ObjectEntry]:
+    """Objects of the event FIFO; its TPDO maps ``newest`` and ``lost``."""
+
+    layout = (
+        ("seq", "uint32", 4, "ro"),
+        ("entity", "uint8", 1, "ro"),
+        ("code", "uint8", 1, "ro"),
+        ("length", "uint8", 1, "ro"),
+        ("data", "octet_string", EVENT_DATA_SIZE, "ro"),
+        ("ack", "uint32", 4, "wo"),
+        ("newest", "uint32", 4, "ro"),
+        ("lost", "uint16", 2, "ro"),
+        ("boot_id", "uint32", 4, "ro"),
+    )
+    return [
+        _fixed_object(
+            EVENT_FIFO_INDEX,
+            f"event_fifo.{member}",
+            data_type,
+            size,
+            access,
+            "fifo",
+            subindex=subindex,
+            member=member,
+        )
+        for subindex, (member, data_type, size, access) in enumerate(layout, start=1)
+    ]
+
+
 def default_product_code(device_id: str) -> int:
     """Product code of a contract without an override: a hash of its identifier.
 
@@ -474,56 +531,14 @@ def map_device(device: DeviceContract) -> CanopenMapping:
         ]
         objects.extend(state_objects)
 
-        event_index = EVENT_BASE + entity_index
-        event_objects: list[ObjectEntry] = []
-        if entity.events:
-            event_objects = [
-                _fixed_object(
-                    event_index,
-                    f"{entity.id}.event.seq",
-                    "uint8",
-                    1,
-                    "ro",
-                    "event",
-                    entity=entity.id,
-                    wire_name=f"{entity.id}.event",
-                    member="seq",
-                ),
-                _fixed_object(
-                    event_index,
-                    f"{entity.id}.event.code",
-                    "uint8",
-                    1,
-                    "ro",
-                    "event",
-                    subindex=2,
-                    entity=entity.id,
-                    wire_name=f"{entity.id}.event",
-                    member="code",
-                ),
-                _fixed_object(
-                    event_index,
-                    f"{entity.id}.event.data",
-                    "octet_string",
-                    _event_data_size(entity),
-                    "ro",
-                    "event",
-                    subindex=3,
-                    entity=entity.id,
-                    wire_name=f"{entity.id}.event",
-                    member="data",
-                ),
-            ]
-            objects.extend(event_objects)
-
         for code, event in enumerate(_event_definitions(entity), start=1):
             fields: list[EventField] = []
             offset = 0
             for field in event.data:
-                data_type, size = _wire_spec(field, EVENT_DATA_SIZE)
+                data_type, size = _wire_spec(field, EVENT_STRING_SIZE)
                 fields.append(EventField(field.id, data_type, size or 0, offset))
                 offset += size or 0
-            events.append(EventMapping(event_index, entity.id, event.id, code, tuple(fields)))
+            events.append(EventMapping(entity_index, entity.id, event.id, code, tuple(fields)))
 
         if state_objects:
             for group in _state_tpdo_groups(entity):
@@ -541,15 +556,23 @@ def map_device(device: DeviceContract) -> CanopenMapping:
                         offset,
                     )
                 )
-        elif event_objects:
-            entries = [
-                TPDOEntry(event_objects[0], 0),
-                TPDOEntry(event_objects[1], 1),
-                TPDOEntry(event_objects[2], 2),
-            ]
-            tpdos.append(
-                TPDO(entity.id, len(tpdos) + 1, cob_ids[len(tpdos)], tuple(entries), 8)
+
+    if events:
+        fifo = _event_fifo_objects()
+        objects.extend(fifo)
+        newest, lost = (
+            next(obj for obj in fifo if obj.member == member)
+            for member in ("newest", "lost")
+        )
+        tpdos.append(
+            TPDO(
+                "",
+                len(tpdos) + 1,
+                cob_ids[len(tpdos)],
+                (TPDOEntry(newest, 0), TPDOEntry(lost, newest.size or 0)),
+                (newest.size or 0) + (lost.size or 0),
             )
+        )
 
     for command_index, command in enumerate(_commands(device)):
         index = COMMAND_BASE + command_index
