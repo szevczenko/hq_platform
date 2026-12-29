@@ -345,6 +345,55 @@ static void test_invalid_stored_value_keeps_the_other_parameters(void)
 	drop_storage(image);
 }
 
+/* The store holds the longest string a contract can allow (max_length 255). */
+static void test_longest_string_parameter_survives_a_restart(void)
+{
+	static const hq_entity_field_desc_t banner = {
+		.id = "banner",
+		.type = HQ_ENTITY_VALUE_STRING,
+		.max_length = 255u,
+	};
+	static hq_entity_value_t
+		storage[HQ_CONTRACT_ER_MULTI_IO_STORAGE_COUNT + 1u +
+			HQ_ENTITY_STRING_SLOTS(256u)];
+	hq_entity_device_desc_t contract = hq_contract_er_multi_io_entity_table;
+	er_device_config_t config;
+	hq_entity_value_t value = { .type = HQ_ENTITY_VALUE_STRING };
+	char text[256];
+	char image[64];
+
+	er_device_deinit(&s_device);
+	mount_fresh_storage(image, sizeof(image));
+	memset(text, 'x', sizeof(text) - 1u);
+	text[sizeof(text) - 1u] = '\0';
+	contract.parameters = &banner;
+	contract.parameter_count = 1u;
+	memset(&config, 0, sizeof(config));
+	config.contract = &contract;
+	config.storage = storage;
+	config.storage_capacity = sizeof(storage) / sizeof(storage[0]);
+	config.channels = s_channels;
+	config.channel_count = sizeof(s_channels) / sizeof(s_channels[0]);
+	config.integration = &s_integration;
+	config.storage_dir = "er_node";
+
+	TEST_ASSERT_TRUE(er_device_init(&s_device, &config));
+	value.as.string = text;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_set(&s_device.dev, NULL, "banner",
+						  &value));
+	er_device_deinit(&s_device);
+
+	TEST_ASSERT_TRUE(er_device_init(&s_device, &config));
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_device.dev, NULL, "banner",
+						  &value));
+	TEST_ASSERT_EQUAL_STRING(text, value.as.string);
+
+	er_device_deinit(&s_device);
+	drop_storage(image);
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -357,5 +406,6 @@ int main(void)
 	RUN_TEST(test_first_boot_uses_contract_defaults);
 	RUN_TEST(test_configured_parameters_survive_a_restart);
 	RUN_TEST(test_invalid_stored_value_keeps_the_other_parameters);
+	RUN_TEST(test_longest_string_parameter_survives_a_restart);
 	return UNITY_END();
 }

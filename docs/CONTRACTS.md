@@ -820,12 +820,19 @@ while every other type emits a `_DEFAULT` literal of its C type (`60000u`,
 `true`, `"text"`).
 
 `HQ_CONTRACT_<ID>_REV` is computed by `contract.contract_rev()`: the SHA-256 of
-the canonical JSON (sorted keys, no whitespace) of
-`{"device": <device document>, "entities": {<type>: <type document>}}` covering
-every entity type the device references. Key order in the YAML does not change
-it; a change of the device contract or of a referenced entity type does. It is
-the `contract_rev` of the `meta` payload and the revision object of the CANopen
-identity.
+the canonical JSON (sorted keys, no whitespace) of the effective contract:
+
+- `format`: `CONTRACT_FORMAT_VERSION`, raised when the generator changes its
+  wire output in a way the other members do not show;
+- `defaults`: the default string `max_length` (32), TPDO event timer (1000 ms)
+  and TPDO1..4 COB-ID bases, and the commands that drive an output;
+- `device`, `entities`: the device document and every entity type document it
+  references, as written;
+- `model`: the model built from them, including the implicit device commands.
+
+Key order in the YAML does not change it; a change of any member above does. It
+is the `contract_rev` of the `meta` payload and the revision object of the
+CANopen identity.
 
 Every symbol is prefixed with the contract identifier and the headers are
 self-contained C99, so two generated headers can be included by the same

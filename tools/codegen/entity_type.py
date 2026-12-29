@@ -151,6 +151,7 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
                 item,
                 f"{source}: state '{item['id']}'",
                 allow_required=False,
+                stored=True,
             )
         )
 
@@ -194,6 +195,7 @@ def _semantic_errors(document: Mapping[str, Any], source: Path) -> list[str]:
                 param,
                 f"{source}: parameter '{param['id']}'",
                 allow_required=False,
+                stored=True,
             )
         )
 

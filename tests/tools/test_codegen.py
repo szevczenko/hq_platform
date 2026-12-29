@@ -608,6 +608,39 @@ def test_contract_revision_changes_with_a_referenced_entity_type(tmp_path):
     )
 
 
+def _revision_of(tmp_path) -> str:
+    entity_dir = write_entities(tmp_path, base_entity_type())
+    path = write_device(tmp_path, base_device())
+    return contract.load_device(path, entities_dirs=[entity_dir]).contract_rev
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("CONTRACT_FORMAT_VERSION", 1000),
+        ("STRING_DEFAULT_MAX_LENGTH", 48),
+        ("DEFAULT_TPDO_EVENT_TIMER_MS", 2000),
+        ("DEFAULT_TPDO_COB_IDS", (0x180, 0x280)),
+        ("OUTPUT_DRIVING_COMMANDS", {"output": ("set",)}),
+    ],
+)
+def test_contract_revision_covers_what_the_generator_adds(tmp_path, monkeypatch, name, value):
+    original = _revision_of(tmp_path)
+    assert _revision_of(tmp_path) == original
+
+    monkeypatch.setattr(contract, name, value)
+    assert _revision_of(tmp_path) != original
+
+
+def test_contract_revision_covers_the_implicit_commands(tmp_path, monkeypatch):
+    original = _revision_of(tmp_path)
+    implicit = contract.implicit_commands()
+    added = contract.Command(id="identify", description="Blink.")
+
+    monkeypatch.setattr(contract, "implicit_commands", lambda: (*implicit, added))
+    assert _revision_of(tmp_path) != original
+
+
 def test_generate_cli_is_the_documented_command(tmp_path):
     """``python tools/codegen/generate.py <contract> --out <dir>`` works standalone."""
 
@@ -3659,6 +3692,27 @@ def test_a_changed_mapping_in_one_generator_is_detected(tmp_path, monkeypatch, m
 # --------------------------------------------------------------------------
 # String lengths and the entity storage
 # --------------------------------------------------------------------------
+
+
+def test_event_data_string_default_needs_no_max_length(tmp_path):
+    """Event data is not stored, so the stored string limit does not apply."""
+
+    document = base_entity_type()
+    document["events"] = [
+        {"id": "tag_detected", "data": [{"id": "uid", "type": "string", "default": "x" * 64}]}
+    ]
+    parsed = entity_type.load_entity_type(write_entity_type(tmp_path, document))
+
+    assert parsed.events[0].data[0].default == "x" * 64
+    assert parsed.events[0].data[0].max_length is None
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e39])
+@pytest.mark.parametrize("member", ["default", "min", "max"])
+def test_non_finite_float_literals_are_rejected(tmp_path, member, value):
+    document = base_device()
+    document["parameters"].append({"id": "gain", "type": "float", member: value})
+    assert "not a finite number" in invalid(document, tmp_path)
 
 
 def test_string_max_length_is_emitted_and_sizes_the_storage(tmp_path):

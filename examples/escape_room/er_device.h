@@ -56,8 +56,11 @@ typedef struct er_device_config {
 } er_device_config_t;
 
 #define ER_DEVICE_STORAGE_DIR_CAPACITY 32u
-/** Longest stored string or enum value, including the terminator. */
-#define ER_DEVICE_STORED_TEXT_CAPACITY 128u
+/**
+ * Longest stored string or enum value, including the terminator: the largest
+ * max_length of a contract string (255) fits.
+ */
+#define ER_DEVICE_STORED_TEXT_CAPACITY 256u
 
 /** Context of the parameter store; private to er_device.c. */
 typedef struct er_device_param_store {

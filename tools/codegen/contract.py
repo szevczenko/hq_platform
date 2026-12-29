@@ -25,8 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import asdict, dataclass, field as dataclass_field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -55,6 +54,17 @@ DEFAULT_TPDO_EVENT_TIMER_MS = 1000
 #: Bytes a stored string holds when the contract sets no ``max_length``; equals
 #: HQ_ENTITY_STRING_DEFAULT_MAX_LENGTH of hq_entity.h.
 STRING_DEFAULT_MAX_LENGTH = 32
+
+#: COB-ID bases of TPDO1..TPDO4 (CiA 301 predefined connection set).
+DEFAULT_TPDO_COB_IDS = (0x180, 0x280, 0x380, 0x480)
+#: Commands, by entity type, that move an output (``drives_output``).
+OUTPUT_DRIVING_COMMANDS = {"output": ("set", "pulse")}
+#: Version of the rules that turn a contract into what goes on the wire. Raise it
+#: when the generator changes that output in a way the values hashed by
+#: :func:`contract_rev` do not show (PDO layout, encodings, object indices).
+CONTRACT_FORMAT_VERSION = 1
+#: Largest finite value of the C ``float`` generated for a float field.
+FLOAT_MAX = float.fromhex("0x1.fffffep+127")
 
 #: Value range of the C type generated for each integer field type.
 INTEGER_RANGES = {"uint": (0, 2**32 - 1), "int": (-(2**31), 2**31 - 1)}
@@ -442,7 +452,7 @@ def _semantic_errors(
             errors.extend(_field_errors(item, f"{where} param '{item['id']}'", allow_required=True))
 
     for param in document["parameters"]:
-        errors.extend(_field_errors(param, f"{source}: parameter '{param['id']}'", allow_required=False))
+        errors.extend(_field_errors(param, f"{source}: parameter '{param['id']}'", allow_required=False, stored=True))
 
     return errors
 
@@ -589,7 +599,11 @@ def _unique_ids(ids: Sequence[str], where: Path | str, what: str) -> list[str]:
     return errors
 
 
-def _field_errors(raw: Mapping[str, Any], where: str, allow_required: bool) -> list[str]:
+def _field_errors(
+    raw: Mapping[str, Any], where: str, allow_required: bool, *, stored: bool = False
+) -> list[str]:
+    """Check one value field; ``stored`` marks a state field or a parameter."""
+
     errors: list[str] = []
     values = list(raw.get("values", []))
     if len(set(values)) != len(values):
@@ -600,9 +614,8 @@ def _field_errors(raw: Mapping[str, Any], where: str, allow_required: bool) -> l
         errors.append(f"{where}: 'min' ({raw['min']}) is greater than 'max' ({raw['max']})")
     field = _build_field(raw)
     errors.extend(_default_errors(field, where))
-    # allow_required marks a command parameter; every other field is stored.
     if (
-        not allow_required
+        stored
         and field.type == "string"
         and field.max_length is None
         and isinstance(field.default, str)
@@ -621,10 +634,11 @@ def _range_errors(field: ValueField, where: str) -> list[str]:
 
     limits = [("min", field.minimum), ("max", field.maximum)]
     if field.type == "float":
+        # A default is reported by _default_errors().
         return [
             f"{where}: {key} {value!r} is not a finite number"
             for key, value in limits
-            if isinstance(value, float) and not math.isfinite(value)
+            if value is not None and not _is_finite_float(value)
         ]
     if field.type not in INTEGER_RANGES:
         return []
@@ -657,15 +671,19 @@ def value_errors(field: ValueField, value: Any, where: str) -> list[str]:
     errors = _typed_value_errors(field, value, where, "value")
     if errors:
         return errors
-    if field.type == "float" and isinstance(value, float) and not math.isfinite(value):
-        errors.append(f"{where}: value {value!r} is not a finite number")
-    elif field.type in INTEGER_RANGES:
+    if field.type in INTEGER_RANGES:
         low, high = INTEGER_RANGES[field.type]
         if not low <= value <= high:
             errors.append(
                 f"{where}: value {value!r} is outside the {field.type} range {low}..{high}"
             )
     return errors
+
+
+def _is_finite_float(value: float | int) -> bool:
+    """Whether ``value`` is a finite C ``float``; false for NaN and infinity."""
+
+    return -FLOAT_MAX <= value <= FLOAT_MAX
 
 
 def _default_errors(field: ValueField, where: str) -> list[str]:
@@ -690,6 +708,8 @@ def _typed_value_errors(
     elif field.type == "float":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             errors.append(f"{where}: {label} {value!r} is not a number")
+        elif not _is_finite_float(value):
+            errors.append(f"{where}: {label} {value!r} is not a finite number")
     elif field.type == "string":
         if not isinstance(value, str):
             errors.append(f"{where}: {label} {value!r} is not a string")
@@ -795,19 +815,34 @@ def implicit_commands() -> tuple[Command, ...]:
 
 
 def contract_rev(
+    device: DeviceContract,
     device_document: Mapping[str, Any],
     entity_type_documents: Mapping[str, Mapping[str, Any]],
 ) -> str:
     """Revision of one device contract: 8 hex digits of the contract SHA-256.
 
-    The hash covers the device document and every entity type document it
-    references, serialized as canonical JSON: keys sorted and no whitespace, so
-    a change of key order does not change the revision while a change of any
-    referenced type does.
+    The hash covers the effective contract: the device document and every entity
+    type document it references, the model built from them (with the implicit
+    device commands), the format version and the defaults that reach the wire.
+    It is serialized as canonical JSON (keys sorted, no whitespace), so a change
+    of key order does not change the revision.
     """
 
+    model = asdict(replace(device, contract_rev="", source=None))
+    del model["source"]
     canonical = json.dumps(
-        {"device": device_document, "entities": dict(entity_type_documents)},
+        {
+            "format": CONTRACT_FORMAT_VERSION,
+            "defaults": {
+                "string_max_length": STRING_DEFAULT_MAX_LENGTH,
+                "tpdo_event_timer_ms": DEFAULT_TPDO_EVENT_TIMER_MS,
+                "tpdo_cob_ids": DEFAULT_TPDO_COB_IDS,
+                "output_driving_commands": OUTPUT_DRIVING_COMMANDS,
+            },
+            "device": device_document,
+            "entities": dict(entity_type_documents),
+            "model": model,
+        },
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -859,8 +894,7 @@ def _build_device(
             declared.document if declared is not None and declared.document is not None else {}
         )
 
-    revision = contract_rev(document, referenced_documents)
-    return DeviceContract(
+    model = DeviceContract(
         schema_version=document["schema_version"],
         id=device["id"],
         name=device["name"],
@@ -877,7 +911,9 @@ def _build_device(
         )
         + implicit_commands(),
         parameters=tuple(_build_field(item) for item in document["parameters"]),
-        contract_rev=revision,
         source=source,
         canopen=_build_canopen(document.get("canopen")),
+    )
+    return replace(
+        model, contract_rev=contract_rev(model, document, referenced_documents)
     )

@@ -28,6 +28,7 @@ from typing import Any, Sequence
 
 from asyncapi import TOPIC_PREFIX, MqttContract, Topic
 from contract import (
+    OUTPUT_DRIVING_COMMANDS,
     STRING_DEFAULT_MAX_LENGTH,
     Command,
     ContractError,
@@ -524,10 +525,6 @@ def _render_entity_events(name: str, events: Sequence[Event]) -> list[str]:
     return out
 
 
-#: Commands, by entity type, that move an output.
-_OUTPUT_DRIVING_COMMANDS = {"output": ("set", "pulse")}
-
-
 def _render_entity_commands(
     name: str, commands: Sequence[Command], entity_type: str = ""
 ) -> list[str]:
@@ -545,7 +542,7 @@ def _render_entity_commands(
         out.append(f"\t\t.description = {_c_string(command.description)},")
         out.append(f"\t\t.params = {_table_pointer(params_name, len(command.params))},")
         out.append(f"\t\t.param_count = {len(command.params)}u,")
-        if command.id in _OUTPUT_DRIVING_COMMANDS.get(entity_type, ()):
+        if command.id in OUTPUT_DRIVING_COMMANDS.get(entity_type, ()):
             out.append("\t\t.drives_output = true,")
         out.append("\t},")
     out.append("};")

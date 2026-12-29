@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from contract import (
+    DEFAULT_TPDO_COB_IDS,
     DEFAULT_TPDO_EVENT_TIMER_MS,
     Command,
     ContractError,
@@ -45,7 +46,6 @@ IMPLICIT_COMMAND_INDICES = {
 
 TPDO_COMMUNICATION_BASE = 0x1800
 TPDO_MAPPING_BASE = 0x1A00
-DEFAULT_TPDO_COB_IDS = (0x180, 0x280, 0x380, 0x480)
 #: Inclusive ranges of TPDO COB-ID *bases* that are never allowed: NMT/zero,
 #: SYNC and EMCY, the RPDO1 command frames the gateway transmits, both SDO
 #: ranges, and the heartbeat/LSS range.
