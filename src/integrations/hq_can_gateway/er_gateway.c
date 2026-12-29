@@ -570,6 +570,14 @@ static void start_waiting_nodes(er_gateway_t *gw)
 			(void)hq_can_send(gw->config.can, &frame,
 					  ER_GATEWAY_TX_TIMEOUT_MS);
 		}
+		if ((event & 0x100u) != 0u && state == ER_NMT_OPERATIONAL) {
+			er_gateway_node_t *node =
+				er_gateway_find_node(gw, (uint8_t)id);
+
+			if (node != NULL && node->game_wait_operational) {
+				atomic_store(&node->game_retry_now, true);
+			}
+		}
 	}
 }
 

@@ -608,6 +608,10 @@ message:
   a device parameter;
 * `events_lost` (`{"count": n}`) is an extra member of `entities` of a CAN
   child whose event FIFO overflowed (`docs/CAN.md`);
+* `game_sync` (`{"pending": true}`) is an extra member of `entities` of a CAN
+  child to which the gateway could not yet write the game state; the gateway
+  answers `game` with `ok` when it has accepted it and retries each node
+  (`docs/CAN.md`);
 * `rejected_nodes` (node ids without a slot) and `oversize_state_nodes` (how
   many nodes have a state too large to publish) are members a CAN gateway adds
   to its own document.

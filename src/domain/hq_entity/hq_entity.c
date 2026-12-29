@@ -720,9 +720,11 @@ static hq_entity_status_t hq_entity_commit_param(
 	return HQ_ENTITY_OK;
 }
 
-hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
-					const char *param,
-					const hq_entity_value_t *value)
+static hq_entity_status_t hq_entity_set_param(hq_entity_t *dev,
+					      const char *entity,
+					      const char *param,
+					      const hq_entity_value_t *value,
+					      bool persist, bool *changed)
 {
 	hq_entity_field_ref_t ref;
 	hq_entity_value_t normalized;
@@ -745,7 +747,50 @@ hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
 	if (!hq_entity_valid_stored(ref.field, &normalized)) {
 		return HQ_ENTITY_ERR_INVALID_PARAM;
 	}
-	return hq_entity_commit_param(dev, &ref, &normalized, true);
+	if (changed != NULL) {
+		*changed = !hq_entity_value_equal(ref.field->type,
+						  &dev->storage[ref.index],
+						  &normalized);
+	}
+	return hq_entity_commit_param(dev, &ref, &normalized, persist);
+}
+
+hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
+					const char *param,
+					const hq_entity_value_t *value)
+{
+	return hq_entity_set_param(dev, entity, param, value, true, NULL);
+}
+
+hq_entity_status_t hq_entity_param_apply(hq_entity_t *dev, const char *entity,
+					  const char *param,
+					  const hq_entity_value_t *value,
+					  bool *changed)
+{
+	if (changed != NULL) {
+		*changed = false;
+	}
+	return hq_entity_set_param(dev, entity, param, value, false, changed);
+}
+
+hq_entity_status_t hq_entity_param_save(hq_entity_t *dev, const char *entity,
+					 const char *param)
+{
+	hq_entity_field_ref_t ref;
+	char key[HQ_ENTITY_PARAM_KEY_CAPACITY];
+	hq_entity_status_t status = hq_entity_find_param(dev, entity, param, &ref);
+
+	if (status != HQ_ENTITY_OK || dev->param_store.save == NULL) {
+		return status;
+	}
+	status = hq_entity_param_key(&ref, key, sizeof(key));
+	if (status != HQ_ENTITY_OK) {
+		return status;
+	}
+	return dev->param_store.save(dev->param_store.context, key,
+				     &dev->storage[ref.index]) == HQ_ENTITY_OK ?
+		       HQ_ENTITY_OK :
+		       HQ_ENTITY_ERR_STORE;
 }
 
 hq_entity_status_t hq_entity_param_get(const hq_entity_t *dev,

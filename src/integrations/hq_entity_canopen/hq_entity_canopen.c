@@ -6,6 +6,7 @@
 #include "301/CO_ODinterface.h"
 #include "CANopen.h"
 #include "hq_config.h"
+#include "osal_log.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_random.h"
@@ -69,6 +70,8 @@ typedef struct {
 	/* Scratch for one SDO write; the entity runtime keeps its own copy. */
 	char *string_data;
 	size_t string_capacity;
+	bool save_pending; /**< Written over SDO, not yet in the store */
+	bool save_failed;
 } hq_entity_canopen_parameter_binding_t;
 
 typedef struct {
@@ -118,6 +121,7 @@ struct hq_entity_canopen_context {
 	bool stepped;
 	bool started;
 	uint32_t rejected_uids;
+	uint32_t param_save_failures;
 	uint32_t last_step_ms;
 };
 
@@ -805,9 +809,17 @@ static ODR_t parameter_write(OD_stream_t *stream, const void *buf,
 	result = load_original(binding->entry, 1u, binding->field, candidate,
 			       candidate_capacity, &value);
 	if (result == ODR_OK) {
-		status = hq_entity_param_set(binding->adapter->dev, entity_id,
-					     binding->field->id, &value);
+		bool changed = false;
+
+		/* A flash write here would outlast the SDO timeout of the
+		 * master: hq_entity_canopen_step() saves. */
+		status = hq_entity_param_apply(binding->adapter->dev, entity_id,
+					       binding->field->id, &value,
+					       &changed);
 		if (status == HQ_ENTITY_OK) {
+			if (changed || binding->save_failed) {
+				binding->save_pending = true;
+			}
 			result = sync_parameter(binding);
 			return result;
 		}
@@ -1318,9 +1330,45 @@ static int allocate_command_queue(hq_entity_canopen_context_t *adapter)
 	return 0;
 }
 
+/* Save one parameter written over SDO. False when none is left. */
+static bool save_next_parameter(hq_entity_canopen_context_t *adapter)
+{
+	size_t index;
+
+	for (index = 0; index < adapter->parameter_count; index++) {
+		hq_entity_canopen_parameter_binding_t *binding =
+			&adapter->parameters[index];
+		const char *entity_id;
+
+		if (!binding->save_pending) {
+			continue;
+		}
+		entity_id = binding->entity != NULL ? binding->entity->id : NULL;
+		binding->save_pending = false;
+		binding->save_failed =
+			hq_entity_param_save(adapter->dev, entity_id,
+					     binding->field->id) != HQ_ENTITY_OK;
+		if (binding->save_failed) {
+			adapter->param_save_failures++;
+			osal_log_warning("[entity-canopen] parameter %s%s%s not "
+					 "saved",
+					 entity_id != NULL ? entity_id : "",
+					 entity_id != NULL ? "." : "",
+					 binding->field->id);
+		}
+		return true;
+	}
+	return false;
+}
+
 static void release(hq_entity_canopen_context_t *adapter)
 {
 	size_t index;
+
+	if (adapter->parameters != NULL) {
+		while (save_next_parameter(adapter)) {
+		}
+	}
 
 	if (adapter->callbacks_registered && adapter->dev != NULL) {
 		(void)hq_entity_on_state_change(adapter->dev, NULL, NULL);
@@ -1743,6 +1791,8 @@ hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
 		keep_first_error(&result, HQ_ENTITY_CANOPEN_ERR_OD);
 	}
 	CO_process_TPDO(adapter->co, syncWas, elapsed_us, NULL);
+	/* One a step: the stack answers between two writes of the flash. */
+	(void)save_next_parameter(adapter);
 	if (adapter->od_error) {
 		keep_first_error(&result, HQ_ENTITY_CANOPEN_ERR_OD);
 		adapter->od_error = false;
@@ -1754,6 +1804,12 @@ uint32_t hq_entity_canopen_rejected_uids(const hq_entity_t *dev)
 {
 	return s_adapter.started && s_adapter.dev == dev ?
 		       s_adapter.rejected_uids : 0u;
+}
+
+uint32_t hq_entity_canopen_param_save_failures(const hq_entity_t *dev)
+{
+	return s_adapter.started && s_adapter.dev == dev ?
+		       s_adapter.param_save_failures : 0u;
 }
 
 uint32_t hq_entity_canopen_events_lost(const hq_entity_t *dev)

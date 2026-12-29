@@ -185,6 +185,35 @@ written parameters.
 
 `game` (`0x2001`) and the parameter objects do not depend on the NMT state.
 
+A parameter written over SDO is in use when the node answers; the node saves it
+to its parameter store afterwards, in its step, one parameter a step, so that
+the flash write does not count against the SDO timeout of the master. A failed
+save does not abort the write: it is logged and counted
+(`hq_entity_canopen_param_save_failures()`), and writing the parameter again
+retries it. A power cut between the answer and the save loses the new value.
+
+#### Game state in the gateway
+
+The `game` command of the gateway is answered `ok` as soon as the gateway has
+accepted it. It does not wait for the nodes, and the result says nothing about
+them. The gateway keeps the game state and writes `0x2001` of every identified
+node until that node acknowledges it:
+
+* after an abort or a timeout the write is repeated with a back-off from 100 ms,
+  doubled up to 5 s; after `0x08000021` it is repeated when the node's heartbeat
+  reports NMT operational;
+* a node that is identified again (boot-up), or heard again after its heartbeat
+  timed out, is written the current state; nothing is written to a silent node;
+* the write is not a queued command, so the commands of the node are served
+  between two attempts.
+
+While a write to a node has failed and not yet succeeded, the state document of
+the child holds `"game_sync": {"pending": true}` beside the entity objects; no
+entity may have that id. A child without a decoded state document (unsupported
+or revision mismatch) has no such member; the gateway logs the first failure.
+A `game` command addressed to one child writes that node once and does not
+change the state the gateway keeps.
+
 Event codes are 1-based in each entity's event declaration order. An event
 travels in one record of the event FIFO, with a data area of 8 bytes. Each
 event's fields are packed from offset zero of that area; `EventMapping` records

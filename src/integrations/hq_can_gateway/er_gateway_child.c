@@ -125,6 +125,7 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	node->child_initial_field_index = 0u;
 	node->child_initial_sdo_active = false;
 	node->child_initial_sdo_done = false;
+	node->child_silent = false;
 	reset_fifo(node);
 }
 
@@ -162,6 +163,7 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	node->child_initial_field_index = 0u;
 	node->child_initial_sdo_active = false;
 	node->child_initial_sdo_done = false;
+	node->child_silent = false;
 	reset_fifo(node);
 }
 
@@ -425,6 +427,15 @@ build_state_document(const hq_can_gateway_device_t *device,
 		if (lost == NULL ||
 		    cJSON_AddNumberToObject(lost, "count",
 					    node->child_events_lost) == NULL) {
+			goto done;
+		}
+	}
+	/* Only while a write of the game state has failed. */
+	if (node->game_sync_failed) {
+		cJSON *sync = json_entity(root, "game_sync");
+
+		if (sync == NULL ||
+		    cJSON_AddBoolToObject(sync, "pending", true) == NULL) {
 			goto done;
 		}
 	}
@@ -916,14 +927,23 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	bool command_pending;
 	size_t index;
 
-	command_pending = er_gateway_command_step(gw, node, elapsed_us);
-	if (!node->child_added) {
-		return;
-	}
 	online = atomic_load_explicit(&bus->heartbeat_seen, memory_order_acquire) &&
 		 elapsed_ms(now, atomic_load_explicit(&bus->last_heartbeat_ms,
 						      memory_order_acquire)) <
 			 gw->config.node_timeout_ms;
+	if (node->child_added && !online) {
+		node->child_silent = true;
+	} else if (node->child_added && node->child_silent) {
+		/* Back without a boot-up: what it missed is unknown. */
+		node->child_silent = false;
+		er_gateway_command_resync(gw, node);
+		node->child_fifo.pending = true;
+		node->child_fifo.retry_wait = false;
+	}
+	command_pending = er_gateway_command_step(gw, node, elapsed_us, online);
+	if (!node->child_added) {
+		return;
+	}
 	if (!node->child_online_valid || online != node->child_online) {
 		if (hq_integration_set_child_online(node->device_id, online) ==
 		    HQ_INTEGRATION_OK) {
@@ -935,8 +955,9 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	if (device == NULL) {
 		return;
 	}
-	initial_pending = command_pending && node->child_command_active &&
-			  !node->child_initial_sdo_done;
+	initial_pending = !node->child_initial_sdo_done &&
+			  (node->game_sdo_active ||
+			   (command_pending && node->child_command_active));
 	if (!initial_pending) {
 		initial_pending = initial_state_sdo_step(gw, node, device, elapsed_us);
 	}

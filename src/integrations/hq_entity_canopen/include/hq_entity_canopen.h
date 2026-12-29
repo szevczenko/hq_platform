@@ -64,7 +64,9 @@ hq_entity_canopen_result_t hq_entity_canopen_start(
  * snapshot their parameters and enqueue work in the OD write callback; this
  * function performs the corresponding hq_entity_dispatch() calls. Parameter
  * and 0x2001 writes are applied synchronously by their OD callbacks, so SDO
- * rejection can return an abort in the same stack iteration. State and event
+ * rejection can return an abort in the same stack iteration. A changed
+ * parameter is saved later, one a step, so that the SDO answer does not wait
+ * for the store. State and event
  * callbacks update OD storage immediately and request the mapped TPDO where
  * applicable. RPDO and TPDO processing surrounds the queued command drain.
  *
@@ -82,6 +84,12 @@ hq_entity_canopen_result_t hq_entity_canopen_step(hq_entity_t *dev,
  * its event. Returns how many were refused since start.
  */
 uint32_t hq_entity_canopen_rejected_uids(const hq_entity_t *dev);
+
+/**
+ * How many parameters written over SDO could not be saved since start. The
+ * value is in use all the same; writing it again retries the save.
+ */
+uint32_t hq_entity_canopen_param_save_failures(const hq_entity_t *dev);
 
 /**
  * Every event of the device is queued in the event FIFO (object 0x2004,
