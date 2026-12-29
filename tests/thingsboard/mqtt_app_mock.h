@@ -148,6 +148,11 @@ void mqtt_app_mock_set_link_dropping(bool dropping);
 /* Withhold the PUBACK of tracked publications: they stay pending until a
  * disconnect. Otherwise a tracked publication is delivered at once. */
 void mqtt_app_mock_set_hold_pubacks(bool hold);
+/* Tracked publications the mock still holds room for: neither released nor
+ * read as finished. */
+int mqtt_app_mock_tracked_in_use(void);
+/* Report the oldest pending tracked publication as lost. */
+void mqtt_app_mock_lose_oldest_tracked(void);
 
 /* Park the next successful publication of @p topic: the publish blocks after
  * its record was written (so a reader sees it) and before it returns, until

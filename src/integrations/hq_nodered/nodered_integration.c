@@ -710,7 +710,7 @@ static nodered_pending_command_t *s_pending_commands;
  */
 static uintptr_t s_last_defer_token;
 
-static void expire_pending_commands_locked(void);
+static void expire_pending_commands_locked(uintptr_t repeated_token);
 
 static nodered_pending_command_t *pending_command_new(const char *device_id,
 						      const char *name,
@@ -1714,10 +1714,23 @@ static bool flush_child_events(nodered_child_t *child)
 	return true;
 }
 
-/** Drop the whole record of @p child: its pending documents are released and
- *  the slot is empty again. The caller holds the pump lock. */
+/** Give up the clears of @p child that are still tracked: their room in the
+ *  transport's table is not left to an eviction. */
+static void release_child_clears(nodered_child_t *child)
+{
+	for (size_t index = 0; index < NODERED_CHILD_CLEARS; index++) {
+		if (child->clear_tickets[index] != 0u) {
+			mqtt_app_publish_release(child->clear_tickets[index]);
+			child->clear_tickets[index] = 0u;
+		}
+	}
+}
+
+/** Drop the whole record of @p child: its pending documents and tracked clears
+ *  are released and the slot is empty again. The caller holds the pump lock. */
 static void clear_child_slot(nodered_child_t *child)
 {
+	release_child_clears(child);
 	discard_child_pending_events(child);
 	memset(child, 0, sizeof(*child));
 }
@@ -1796,6 +1809,8 @@ static void confirm_child_removal(nodered_child_t *child)
 		}
 	}
 	if (lost) {
+		/* The restart sends every clear again, under new tickets. */
+		release_child_clears(child);
 		child->pending = NODERED_CHILD_REMOVAL;
 	}
 }
@@ -1968,7 +1983,7 @@ static bool flush_pending_announcements_locked(void)
 	}
 
 	/* The retry of the timeouts on a platform without the retry timer. */
-	expire_pending_commands_locked();
+	expire_pending_commands_locked(0u);
 
 	state_lock();
 	connected = s_integration.connected;
@@ -2085,9 +2100,9 @@ static bool flush_pending_announcements(void)
 /**
  * The work of one retry period: hand the pending announcements to the
  * transport and time the deferred commands out. A period with nothing pending
- * costs the pending scan alone, and a disconnected session is left alone (the
- * next connect republishes everything anyway), except that the deferred
- * commands keep timing out.
+ * costs the pending scan alone, and a disconnected session is left alone: the
+ * next connect republishes everything, and no deferred command expires before
+ * it.
  */
 static void run_pending_retry(void)
 {
@@ -2097,7 +2112,7 @@ static void run_pending_retry(void)
 	 * operation: a child slot is never read beside a removal or an API
 	 * update holding the pump lock. */
 	pump_lock();
-	expire_pending_commands_locked();
+	expire_pending_commands_locked(0u);
 	state_lock();
 	connected = s_integration.initialized && s_integration.connected;
 	state_unlock();
@@ -3335,17 +3350,24 @@ static void command_window_store(const char *device_id,
 }
 
 /**
- * Answer every deferred command that was not completed in time with `timeout`
- * and release it. The answer enters the idempotency window like any result, so
- * a redelivery does not execute the command again. The caller holds the pump
- * lock.
+ * Answer every deferred command that was not completed in time with `timeout`,
+ * or with the completion held for it, and release it. The answer enters the
+ * idempotency window like any result, so a redelivery does not execute the
+ * command again.
+ *
+ * Without a session nothing expires: the answer would be lost, and the command
+ * may have run with its completion still on the way. An answer the transport
+ * refuses stays for the next call. A held completion that @p repeated_token
+ * names is left to its caller, who is repeating it now. The caller holds the
+ * pump lock.
  */
-static void expire_pending_commands_locked(void)
+static void expire_pending_commands_locked(uintptr_t repeated_token)
 {
 	nodered_pending_command_t **link = &s_pending_commands;
 	uint32_t now_ms;
 
-	if (s_pending_commands == NULL) {
+	if (s_pending_commands == NULL || !integration_is_connected() ||
+	    !mqtt_app_is_connected()) {
 		return;
 	}
 	now_ms = uptime_ms();
@@ -3353,11 +3375,11 @@ static void expire_pending_commands_locked(void)
 		nodered_pending_command_t *pending = *link;
 
 		if ((uint32_t)(now_ms - pending->deferred_ms) <
-		    NODERED_DEFERRED_TIMEOUT_MS) {
+			    NODERED_DEFERRED_TIMEOUT_MS ||
+		    (pending->held && pending->token == repeated_token)) {
 			link = &pending->next;
 			continue;
 		}
-		*link = pending->next;
 		/* A completion that could not be sent is still the result. */
 		nodered_command_outcome_t outcome =
 			NODERED_COMMAND_OUTCOME_TIMEOUT;
@@ -3371,12 +3393,37 @@ static void expire_pending_commands_locked(void)
 				"[nodered] command %s not completed in time",
 				pending->command_id);
 		}
+		bool sent = false;
+
 		outcome = publish_command_outcome(
 			pending->device_id, pending->name, pending->corr_id,
-			outcome, response, NULL);
+			outcome, response, &sent);
+		if (!sent) {
+			link = &pending->next;
+			continue;
+		}
+		*link = pending->next;
 		command_window_store(pending->device_id, pending->command_id,
 				     outcome, response);
 		free(pending);
+	}
+}
+
+/**
+ * A new session: a command without a completion gets a full deadline again,
+ * because its caller could not report it while the session was down. A held
+ * completion keeps its deadline, so an overdue one is published at once. The
+ * caller holds the pump lock.
+ */
+static void restart_pending_deadlines_locked(void)
+{
+	nodered_pending_command_t *pending;
+
+	for (pending = s_pending_commands; pending != NULL;
+	     pending = pending->next) {
+		if (!pending->held) {
+			pending->deferred_ms = uptime_ms();
+		}
 	}
 }
 
@@ -3434,7 +3481,7 @@ static void handle_command_message(const char *device_id, const char *name,
 	if (name_length == 0u) {
 		return;
 	}
-	expire_pending_commands_locked();
+	expire_pending_commands_locked(0u);
 
 	s_command_corr_id[0] = '\0';
 	/* See the heartbeat callback: an embedded NUL would make the JSON parser
@@ -3899,6 +3946,8 @@ static void nodered_integration_on_connect(void)
 	 * The pending flags, the queueing and the flush run under the pump lock
 	 * like every other mutation plus flush of the announcement state. */
 	pump_lock();
+
+	restart_pending_deadlines_locked();
 
 	/* The session starts here: the transport callbacks read this state under
 	 * the same lock. */
@@ -4407,7 +4456,7 @@ hq_integration_result_t hq_integration_publish_deferred_result(
 		return HQ_INTEGRATION_ERR_NOT_INITIALIZED;
 	}
 	/* A completion that comes too late finds its command answered. */
-	expire_pending_commands_locked();
+	expire_pending_commands_locked((uintptr_t)defer_token);
 	pending = s_pending_commands;
 	while (pending != NULL && pending->token != (uintptr_t)defer_token) {
 		previous = pending;
