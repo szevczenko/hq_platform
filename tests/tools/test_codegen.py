@@ -2631,10 +2631,7 @@ def test_canopen_mapping_derives_all_indices_from_declaration_order(tmp_path):
         ("light.timeout_ms", 0x2301),
     ]
 
-    assert _canopen_entry(mapping, 0x2400).member == "seq"
-    assert _canopen_entry(mapping, 0x2400).name == "light.event.seq"
-    assert _canopen_entry(mapping, 0x2400, 2).name == "light.event.code"
-    assert _canopen_entry(mapping, 0x2400, 3).size == 8
+    assert not any(0x2400 <= item.index < 0x2500 for item in mapping.objects)
     assert [(event.id, event.code) for event in mapping.events] == [("state_changed", 1)]
 
     assert [tpdo.event_fifo for tpdo in mapping.tpdos] == [False, True]
@@ -2679,7 +2676,8 @@ def test_canopen_uid_tpdos_have_distinct_index_header_names():
     assert "HQ_CONTRACT_ER_RFID_NODE_CANOPEN_ENTITY_RFID_TPDO_UID_SIZE 8u" in header
 
 
-def test_canopen_uid_event_needs_an_entity_with_state(tmp_path):
+def test_canopen_event_only_entity_has_no_tpdo_of_its_own(tmp_path):
+    """An entity without state gets no TPDO: its events use the FIFO, 8 bytes."""
     entity = base_entity_type()
     entity["state"] = []
     entity["events"] = [{"id": "tag", "data": [{"id": "uid", "type": "string"}]}]
@@ -2687,29 +2685,18 @@ def test_canopen_uid_event_needs_an_entity_with_state(tmp_path):
     entity["parameters"] = []
     device = _canopen_device(tmp_path, base_device(), entity)
 
-    with pytest.raises(contract.ContractError) as error:
-        canopen_map.map_device(device)
-    assert "needs 8 data bytes" in str(error.value)
+    mapping = canopen_map.map_device(device)
+    assert [tpdo.event_fifo for tpdo in mapping.tpdos] == [True]
+    assert [(f.id, f.size) for f in mapping.events[0].data] == [("uid", 8)]
 
 
-def test_canopen_event_only_entity_uses_an_eight_byte_event_tpdo(tmp_path):
+def test_canopen_rejects_an_event_data_field_named_event_id(tmp_path):
     entity = base_entity_type()
-    entity["state"] = []
-    entity["events"] = ["ping"]
-    entity["commands"] = []
-    entity["parameters"] = []
+    entity["events"] = [{"id": "tag", "data": [{"id": "event_id", "type": "uint"}]}]
     device = _canopen_device(tmp_path, base_device(), entity)
 
-    mapping = canopen_map.map_device(device)
-    tpdo = mapping.tpdos[0]
-    assert tpdo.size == 8
-    assert [entry.offset for entry in tpdo.entries] == [0, 1, 2]
-    assert [entry.object.member for entry in tpdo.entries] == ["seq", "code", "data"]
-    assert [entry.object.name.rsplit(".", 1)[-1] for entry in tpdo.entries] == [
-        "seq",
-        "code",
-        "data",
-    ]
+    with pytest.raises(contract.ContractError, match="the gateway adds"):
+        canopen_map.map_device(device)
 
 
 def test_canopen_event_fifo_has_an_object_and_a_tpdo_of_its_own():
@@ -2717,7 +2704,9 @@ def test_canopen_event_fifo_has_an_object_and_a_tpdo_of_its_own():
     mapping = canopen_map.map_device(device)
 
     members = [obj.member for obj in mapping.objects if obj.index == 0x2004]
-    assert members == ["seq", "entity", "code", "length", "data", "ack", "newest", "lost"]
+    assert members == [
+        "seq", "entity", "code", "length", "data", "ack", "newest", "lost", "boot_id"
+    ]
     fifo = mapping.tpdos[-1]
     assert fifo.event_fifo and (fifo.number, fifo.size) == (3, 6)
     assert [(entry.object.member, entry.offset) for entry in fifo.entries] == [
@@ -2773,7 +2762,7 @@ def test_canopen_rejects_state_that_does_not_fit_one_tpdo(tmp_path):
         canopen_map.map_device(device)
 
 
-def test_canopen_rejects_event_data_over_six_bytes(tmp_path):
+def test_canopen_rejects_event_data_over_eight_bytes(tmp_path):
     entity = base_entity_type()
     entity["state"] = []
     entity["events"] = [
@@ -2782,6 +2771,7 @@ def test_canopen_rejects_event_data_over_six_bytes(tmp_path):
             "data": [
                 {"id": "first", "type": "uint"},
                 {"id": "second", "type": "uint"},
+                {"id": "third", "type": "uint"},
             ],
         }
     ]
@@ -2789,8 +2779,8 @@ def test_canopen_rejects_event_data_over_six_bytes(tmp_path):
 
     with pytest.raises(contract.ContractError) as error:
         canopen_map.map_device(device)
-    assert "event 'large' needs 8 data bytes" in str(error.value)
-    assert "at most 6" in str(error.value)
+    assert "event 'large' needs 12 data bytes" in str(error.value)
+    assert "at most 8" in str(error.value)
 
 
 def _five_tpdo_device(tmp_path, extra_cob_ids=None):
@@ -3257,7 +3247,9 @@ def test_gateway_table_cli_generates_multiple_device_layouts(tmp_path):
     assert '.field = "uid"' in source
     assert ".type = HQ_CAN_GATEWAY_VALUE_HEX" in source
     assert ".size = 8u" in source
-    assert ".index = 0x2400u" in source
+    assert ".entity_index = " in source
+    assert ".event_fifo_cob_id_base = 0x" in source
+    assert ".index = 0x2400u" not in source
     assert '.entity = "rfid"' in source
     assert '.name = "tag_detected"' in source
     assert '.name = "tag_removed"' in source

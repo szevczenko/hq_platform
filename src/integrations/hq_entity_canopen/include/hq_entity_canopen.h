@@ -32,6 +32,9 @@ typedef struct hq_entity_canopen_config {
 	uint32_t product_code;
 	uint32_t contract_rev;
 	uint32_t serial_number;
+	/** Identity of this boot, read by the master beside the events (object
+	 *  0x2004:9). Zero draws a random number; tests set a known one. */
+	uint32_t boot_id;
 	size_t command_queue_size; /**< Zero selects the default of eight. */
 } hq_entity_canopen_config_t;
 

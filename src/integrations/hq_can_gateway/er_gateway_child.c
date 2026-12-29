@@ -8,7 +8,18 @@
 #include "cJSON.h"
 #include "osal_log.h"
 
-#define ER_GATEWAY_CHILD_EVENT_POLL_MS 50u
+/* The event FIFO object of a node and its subindices (docs/CAN.md). */
+#define ER_GATEWAY_FIFO_INDEX 0x2004u
+#define ER_GATEWAY_FIFO_SUB_SEQ 1u
+#define ER_GATEWAY_FIFO_SUB_ENTITY 2u
+#define ER_GATEWAY_FIFO_SUB_CODE 3u
+#define ER_GATEWAY_FIFO_SUB_LENGTH 4u
+#define ER_GATEWAY_FIFO_SUB_DATA 5u
+#define ER_GATEWAY_FIFO_SUB_ACK 6u
+#define ER_GATEWAY_FIFO_SUB_LOST 8u
+#define ER_GATEWAY_FIFO_SUB_BOOT_ID 9u
+/* Pause after a failed transfer of the FIFO. */
+#define ER_GATEWAY_FIFO_RETRY_MS 100u
 
 static const hq_can_gateway_device_t *node_device(const er_gateway_node_t *node)
 {
@@ -50,19 +61,40 @@ static bool is_fifo_frame(const hq_can_gateway_device_t *device,
 	       can_id == (uint32_t)device->event_fifo_cob_id_base + node_id;
 }
 
-static void process_fifo_frame(er_gateway_node_t *node,
-			       const hal_can_frame_t *frame)
+static uint32_t read_le(const uint8_t *data, size_t width)
 {
-	uint16_t lost;
+	uint32_t value = 0u;
+	size_t index;
 
-	if (frame->len < HQ_CAN_GATEWAY_FIFO_TPDO_SIZE) {
-		return;
+	for (index = 0u; index < width; index++) {
+		value |= (uint32_t)data[index] << (index * 8u);
 	}
-	lost = (uint16_t)(frame->data[4] | ((uint16_t)frame->data[5] << 8));
+	return value;
+}
+
+static void set_events_lost(er_gateway_node_t *node, uint16_t lost)
+{
 	if (lost != node->child_events_lost) {
 		node->child_events_lost = lost;
 		node->child_state_dirty = true;
 	}
+}
+
+static void process_fifo_frame(er_gateway_node_t *node,
+			       const hal_can_frame_t *frame)
+{
+	if (frame->len < HQ_CAN_GATEWAY_FIFO_TPDO_SIZE) {
+		return;
+	}
+	node->child_fifo.newest = read_le(frame->data, 4u);
+	set_events_lost(node, (uint16_t)read_le(&frame->data[4], 2u));
+}
+
+/* Nothing is known of the FIFO: it is read as soon as the node is ready. */
+static void reset_fifo(er_gateway_node_t *node)
+{
+	memset(&node->child_fifo, 0, sizeof(node->child_fifo));
+	node->child_fifo.pending = true;
 }
 
 void er_gateway_child_init_node(er_gateway_node_t *node)
@@ -81,7 +113,6 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	memset(node->child_tpdos, 0, sizeof(node->child_tpdos));
 	memset(&node->child, 0, sizeof(node->child));
 	memset(node->child_last_state, 0, sizeof(node->child_last_state));
-	memset(node->child_event_record, 0, sizeof(node->child_event_record));
 	node->contract_rev[0] = '\0';
 	node->child_added = false;
 	node->child_revision_mismatch = false;
@@ -94,19 +125,13 @@ void er_gateway_child_init_node(er_gateway_node_t *node)
 	node->child_initial_field_index = 0u;
 	node->child_initial_sdo_active = false;
 	node->child_initial_sdo_done = false;
-	node->child_event_cursor = 0u;
-	node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
-	node->child_event_subindex = 0u;
-	node->child_event_verify = false;
-	node->child_event_verify_seq = 0u;
-	node->child_event_last_poll_ms = 0u;
-	node->child_event_poll_valid = false;
+	reset_fifo(node);
 }
 
 void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 {
 	er_gateway_command_reset(gw, node);
-	if (node->child_initial_sdo_active || node->child_event_subindex != 0u) {
+	if (node->child_initial_sdo_active || node->child_fifo.sdo_active) {
 		CO_SDOclientClose(er_gateway_sdo_client(gw, node));
 	}
 	atomic_store_explicit(&node->child_ready, false, memory_order_release);
@@ -125,7 +150,6 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	memset(node->child_tpdos, 0, sizeof(node->child_tpdos));
 	memset(&node->child, 0, sizeof(node->child));
 	memset(node->child_last_state, 0, sizeof(node->child_last_state));
-	memset(node->child_event_record, 0, sizeof(node->child_event_record));
 	node->contract_rev[0] = '\0';
 	node->child_added = false;
 	node->child_revision_mismatch = false;
@@ -138,13 +162,7 @@ void er_gateway_child_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	node->child_initial_field_index = 0u;
 	node->child_initial_sdo_active = false;
 	node->child_initial_sdo_done = false;
-	node->child_event_cursor = 0u;
-	node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
-	node->child_event_subindex = 0u;
-	node->child_event_verify = false;
-	node->child_event_verify_seq = 0u;
-	node->child_event_last_poll_ms = 0u;
-	node->child_event_poll_valid = false;
+	reset_fifo(node);
 }
 
 void er_gateway_child_identified(er_gateway_t *gw, er_gateway_node_t *node)
@@ -381,7 +399,7 @@ build_state_document(const hq_can_gateway_device_t *device,
 		size_t value_count = 0u;
 		size_t value_index;
 
-		if (!state->valid || tpdo->event) {
+		if (!state->valid) {
 			continue;
 		}
 		if (hq_can_gateway_decode_tpdo(tpdo, state->data, state->length,
@@ -470,9 +488,10 @@ static void publish_state(er_gateway_t *gw, er_gateway_node_t *node,
 	node->child_state_dirty = false;
 }
 
+/* The data of one child event: the fields of the record and the event_id. */
 static bool build_event_data(const hq_can_gateway_event_t *event,
 			     const uint8_t data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE],
-			     char *output, size_t capacity)
+			     const char *event_id, char *output, size_t capacity)
 {
 	hq_can_gateway_tpdo_t layout;
 	hq_can_gateway_value_t values[HQ_CAN_GATEWAY_EVENT_DATA_SIZE];
@@ -486,7 +505,8 @@ static bool build_event_data(const hq_can_gateway_event_t *event,
 	layout.size = HQ_CAN_GATEWAY_EVENT_DATA_SIZE;
 	layout.fields = event->fields;
 	layout.field_count = event->field_count;
-	if (hq_can_gateway_decode_tpdo(&layout, data,
+	if (event->field_count > 0u &&
+	    hq_can_gateway_decode_tpdo(&layout, data,
 				       HQ_CAN_GATEWAY_EVENT_DATA_SIZE, values,
 				       HQ_CAN_GATEWAY_EVENT_DATA_SIZE,
 				       &value_count) != HQ_CAN_GATEWAY_DECODE_OK) {
@@ -502,6 +522,10 @@ static bool build_event_data(const hq_can_gateway_event_t *event,
 			return false;
 		}
 	}
+	if (cJSON_AddStringToObject(root, "event_id", event_id) == NULL) {
+		cJSON_Delete(root);
+		return false;
+	}
 	printed = cJSON_PrintUnformatted(root);
 	if (printed != NULL && strlen(printed) < capacity) {
 		memcpy(output, printed, strlen(printed) + 1u);
@@ -512,106 +536,39 @@ static bool build_event_data(const hq_can_gateway_event_t *event,
 	return ok;
 }
 
-static bool flush_event(er_gateway_node_t *node,
-			er_gateway_child_tpdo_state_t *state, size_t index)
+/*
+ * Publish the record held in RAM. False keeps it for the next step; a record
+ * the tables cannot describe is dropped, so that it does not block the FIFO.
+ */
+static bool publish_record(er_gateway_node_t *node,
+			   const hq_can_gateway_device_t *device)
 {
-	const hq_can_gateway_device_t *device = node_device(node);
-	const hq_can_gateway_tpdo_t *tpdo = device->tpdos[index];
-	const hq_can_gateway_event_t *event;
-	const char *entity;
+	const er_gateway_event_fifo_t *fifo = &node->child_fifo;
+	const hq_can_gateway_event_t *event = NULL;
+	char event_id[ER_GATEWAY_DEVICE_ID_MAX + 24u];
 	char data_json[ER_GATEWAY_CHILD_EVENT_JSON_MAX];
-	const char *data_argument = NULL;
+	size_t index;
 
-	if (tpdo->field_count == 0u || tpdo->fields == NULL ||
-	    tpdo->fields[0].entity == NULL) {
-		return false;
-	}
-	entity = tpdo->fields[0].entity;
-	event = hq_can_gateway_find_event(device, entity, state->pending_code);
-	if (event == NULL) {
-		state->event_seq = state->pending_seq;
-		state->event_seq_valid = true;
-		state->event_pending = false;
-		return true;
-	}
-	if (event->field_count > 0u) {
-		if (!build_event_data(event, state->pending_data, data_json,
-				      sizeof(data_json))) {
-			return false;
-		}
-		data_argument = data_json;
-	}
-	if (hq_integration_publish_child_event(node->device_id, event->entity,
-					       event->name, data_argument) !=
-	    HQ_INTEGRATION_OK) {
-		return false;
-	}
-	state->event_seq = state->pending_seq;
-	state->event_seq_valid = true;
-	state->event_pending = false;
-	return true;
-}
-
-static bool process_event_record(er_gateway_node_t *node, size_t index,
-				 uint8_t sequence, uint8_t code,
-				 const uint8_t data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE])
-{
-	er_gateway_child_tpdo_state_t *state = &node->child_tpdos[index];
-
-	if (state->event_pending && !flush_event(node, state, index)) {
-		return false;
-	}
-	if (!state->event_seq_valid) {
-		state->event_seq = sequence;
-		state->event_seq_valid = true;
-		return true;
-	}
-	if (state->event_seq == sequence) {
-		return true;
-	}
-	state->pending_seq = sequence;
-	state->pending_code = code;
-	memcpy(state->pending_data, data, HQ_CAN_GATEWAY_EVENT_DATA_SIZE);
-	state->event_pending = true;
-	return flush_event(node, state, index);
-}
-
-static bool process_event_frame(er_gateway_node_t *node, size_t index,
-				const hal_can_frame_t *frame)
-{
-	const hq_can_gateway_device_t *device = node_device(node);
-	const hq_can_gateway_tpdo_t *tpdo = device->tpdos[index];
-	hq_can_gateway_value_t values[HAL_CAN_MAX_DATA_LEN];
-	const hq_can_gateway_value_t *seq = NULL;
-	const hq_can_gateway_value_t *code = NULL;
-	const hq_can_gateway_value_t *data = NULL;
-	uint8_t record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE] = { 0 };
-	size_t value_count = 0u;
-	size_t index_value;
-
-	if (hq_can_gateway_decode_tpdo(tpdo, frame->data, frame->len, values,
-				       HAL_CAN_MAX_DATA_LEN,
-				       &value_count) != HQ_CAN_GATEWAY_DECODE_OK) {
-		return true;
-	}
-	for (index_value = 0u; index_value < value_count; index_value++) {
-		const char *field = values[index_value].field->field;
-
-		if (strcmp(field, "seq") == 0) {
-			seq = &values[index_value];
-		} else if (strcmp(field, "code") == 0) {
-			code = &values[index_value];
-		} else if (strcmp(field, "data") == 0) {
-			data = &values[index_value];
+	for (index = 0u; index < device->event_count; index++) {
+		if (device->events[index]->entity_index == fifo->entity &&
+		    device->events[index]->code == fifo->code) {
+			event = device->events[index];
+			break;
 		}
 	}
-	if (seq == NULL || code == NULL || data == NULL ||
-	    data->as.bytes.length != HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE) {
+	(void)snprintf(event_id, sizeof(event_id), "%s-%08" PRIx32 "-%" PRIu32,
+		       node->device_id, fifo->boot_id, fifo->seq);
+	if (event == NULL || !build_event_data(event, fifo->data, event_id,
+					       data_json, sizeof(data_json))) {
+		osal_log_warning("[er-gateway] CAN node %u: event %" PRIu32
+				 " (entity %u, code %u) dropped",
+				 (unsigned)node->node_id, fifo->seq,
+				 (unsigned)fifo->entity, (unsigned)fifo->code);
 		return true;
 	}
-	memcpy(record, data->as.bytes.data, data->as.bytes.length);
-	return process_event_record(node, index, (uint8_t)seq->as.uint_value,
-				    (uint8_t)code->as.uint_value, record);
+	return hq_integration_publish_child_event(node->device_id, event->entity,
+						  event->name, data_json) ==
+	       HQ_INTEGRATION_OK;
 }
 
 static void initial_state_next_tpdo(er_gateway_node_t *node)
@@ -633,7 +590,7 @@ static bool start_initial_state_read(er_gateway_t *gw, er_gateway_node_t *node,
 		er_gateway_child_tpdo_state_t *state = &node->child_tpdos[index];
 		const hq_can_gateway_tpdo_field_t *field;
 
-		if (tpdo == NULL || tpdo->event || tpdo->field_count == 0u ||
+		if (tpdo == NULL || tpdo->field_count == 0u ||
 		    tpdo->fields == NULL || tpdo->size > sizeof(state->data)) {
 			initial_state_next_tpdo(node);
 			continue;
@@ -717,172 +674,236 @@ static bool initial_state_sdo_step(er_gateway_t *gw, er_gateway_node_t *node,
 	return start_initial_state_read(gw, node, device);
 }
 
-static size_t tpdo_for_event(const hq_can_gateway_device_t *device,
-			     const hq_can_gateway_event_t *event)
+/* Subindex and size of the object each step transfers. */
+static uint8_t fifo_object(uint8_t step, size_t *size)
 {
+	switch (step) {
+	case ER_GATEWAY_FIFO_BOOT_ID:
+		*size = 4u;
+		return ER_GATEWAY_FIFO_SUB_BOOT_ID;
+	case ER_GATEWAY_FIFO_SEQ:
+		*size = 4u;
+		return ER_GATEWAY_FIFO_SUB_SEQ;
+	case ER_GATEWAY_FIFO_ENTITY:
+		*size = 1u;
+		return ER_GATEWAY_FIFO_SUB_ENTITY;
+	case ER_GATEWAY_FIFO_CODE:
+		*size = 1u;
+		return ER_GATEWAY_FIFO_SUB_CODE;
+	case ER_GATEWAY_FIFO_LENGTH:
+		*size = 1u;
+		return ER_GATEWAY_FIFO_SUB_LENGTH;
+	case ER_GATEWAY_FIFO_DATA:
+		*size = HQ_CAN_GATEWAY_EVENT_DATA_SIZE;
+		return ER_GATEWAY_FIFO_SUB_DATA;
+	case ER_GATEWAY_FIFO_ACK:
+		*size = 4u;
+		return ER_GATEWAY_FIFO_SUB_ACK;
+	default:
+		*size = 2u;
+		return ER_GATEWAY_FIFO_SUB_LOST;
+	}
+}
+
+static bool fifo_start(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
+	er_gateway_event_fifo_t *fifo = &node->child_fifo;
+	size_t size;
+	uint8_t subindex = fifo_object(fifo->step, &size);
+	uint8_t seq[4];
 	size_t index;
 
-	for (index = 0u; index < device->tpdo_count &&
-			index < ER_GATEWAY_CHILD_TPDOS_MAX;
-		index++) {
-		const hq_can_gateway_tpdo_t *tpdo = device->tpdos[index];
-
-		if (tpdo->field_count > 0u && tpdo->fields != NULL &&
-		    tpdo->fields[0].entity != NULL &&
-		    strcmp(tpdo->fields[0].entity, event->entity) == 0) {
-			return index;
-		}
-	}
-	return ER_GATEWAY_CHILD_TPDOS_MAX;
-}
-
-static bool select_event_record(er_gateway_node_t *node,
-				const hq_can_gateway_device_t *device)
-{
-	while (node->child_event_cursor < device->event_count) {
-		const hq_can_gateway_event_t *event =
-			device->events[node->child_event_cursor];
-		size_t index = tpdo_for_event(device, event);
-
-		/* Event-only TPDOs need SDO just to seed their watermark. */
-		if (index < ER_GATEWAY_CHILD_TPDOS_MAX &&
-		    (!device->tpdos[index]->event ||
-		     !node->child_tpdos[index].event_seq_valid)) {
-			node->child_event_tpdo_index = index;
-			node->child_event_subindex = 1u;
-			node->child_event_verify = false;
-			return true;
-		}
-		node->child_event_cursor++;
-	}
-	node->child_event_cursor = 0u;
-	node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
-	return false;
-}
-
-static void finish_event_record(er_gateway_node_t *node,
-				const hq_can_gateway_device_t *device,
-				uint32_t now)
-{
-	uint16_t index = device->events[node->child_event_cursor]->index;
-
-	do {
-		node->child_event_cursor++;
-	} while (node->child_event_cursor < device->event_count &&
-		 device->events[node->child_event_cursor]->index == index);
-	if (node->child_event_cursor >= device->event_count) {
-		node->child_event_cursor = 0u;
-	}
-	node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
-	node->child_event_subindex = 0u;
-	node->child_event_last_poll_ms = now;
-	node->child_event_poll_valid = true;
-}
-
-static bool start_event_read(er_gateway_t *gw, er_gateway_node_t *node,
-			     const hq_can_gateway_device_t *device)
-{
-	const hq_can_gateway_event_t *event =
-		device->events[node->child_event_cursor];
-	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
-
 	CO_SDOclientClose(client);
-	return CO_SDOclientUploadInitiate(client, event->index,
-					  node->child_event_subindex,
-					  gw->config.sdo_timeout_ms, false) ==
-	       CO_SDO_RT_ok_communicationEnd;
+	if (fifo->step == ER_GATEWAY_FIFO_ACK) {
+		for (index = 0u; index < sizeof(seq); index++) {
+			seq[index] = (uint8_t)(fifo->seq >> (index * 8u));
+		}
+		if (CO_SDOclientDownloadInitiate(client, ER_GATEWAY_FIFO_INDEX,
+						 subindex, size,
+						 gw->config.sdo_timeout_ms,
+						 false) !=
+		    CO_SDO_RT_ok_communicationEnd) {
+			return false;
+		}
+		(void)CO_SDOclientDownloadBufWrite(client, seq, sizeof(seq));
+	} else {
+		if (fifo->step == ER_GATEWAY_FIFO_SEQ) {
+			fifo->probed = fifo->newest;
+		}
+		if (CO_SDOclientUploadInitiate(client, ER_GATEWAY_FIFO_INDEX,
+					       subindex,
+					       gw->config.sdo_timeout_ms,
+					       false) !=
+		    CO_SDO_RT_ok_communicationEnd) {
+			return false;
+		}
+	}
+	fifo->sdo_active = true;
+	return true;
 }
 
-static void event_sdo_step(er_gateway_t *gw, er_gateway_node_t *node,
-			   const hq_can_gateway_device_t *device, uint32_t now,
-			   uint32_t elapsed_us, bool online, bool blocked)
+/* Take the value an upload returned and choose the next step. */
+static void fifo_uploaded(er_gateway_node_t *node, const uint8_t *data)
+{
+	er_gateway_event_fifo_t *fifo = &node->child_fifo;
+	uint32_t value;
+
+	switch (fifo->step) {
+	case ER_GATEWAY_FIFO_BOOT_ID:
+		value = read_le(data, 4u);
+		if (value != fifo->boot_id) {
+			/* Another boot counts its events from the start. */
+			fifo->boot_id = value;
+			fifo->published = 0u;
+		}
+		fifo->step = ER_GATEWAY_FIFO_SEQ;
+		break;
+	case ER_GATEWAY_FIFO_SEQ:
+		fifo->seq = read_le(data, 4u);
+		if (fifo->seq == 0u) {
+			fifo->step = ER_GATEWAY_FIFO_LOST;
+		} else if (fifo->seq == fifo->published) {
+			/* Only the acknowledge was lost. */
+			fifo->step = ER_GATEWAY_FIFO_ACK;
+		} else {
+			memset(fifo->data, 0, sizeof(fifo->data));
+			fifo->step = ER_GATEWAY_FIFO_ENTITY;
+		}
+		break;
+	case ER_GATEWAY_FIFO_ENTITY:
+		fifo->entity = data[0];
+		fifo->step = ER_GATEWAY_FIFO_CODE;
+		break;
+	case ER_GATEWAY_FIFO_CODE:
+		fifo->code = data[0];
+		fifo->step = ER_GATEWAY_FIFO_LENGTH;
+		break;
+	case ER_GATEWAY_FIFO_LENGTH:
+		fifo->length = data[0];
+		fifo->step = fifo->length > 0u ? ER_GATEWAY_FIFO_DATA :
+						 ER_GATEWAY_FIFO_PUBLISH;
+		break;
+	case ER_GATEWAY_FIFO_DATA:
+		/* Bytes beyond the length are zero on the node. */
+		memcpy(fifo->data, data, sizeof(fifo->data));
+		fifo->step = ER_GATEWAY_FIFO_PUBLISH;
+		break;
+	default:
+		set_events_lost(node, (uint16_t)read_le(data, 2u));
+		fifo->pending = false;
+		fifo->drained = fifo->probed;
+		fifo->step = ER_GATEWAY_FIFO_IDLE;
+		break;
+	}
+}
+
+/*
+ * Read and acknowledge the records of the event FIFO, one SDO transfer at a
+ * time. The transfers of a record follow each other; the client is free while a
+ * record waits to be published and between two records, which is when a command
+ * gets it (@p blocked).
+ */
+static void fifo_step(er_gateway_t *gw, er_gateway_node_t *node,
+		      const hq_can_gateway_device_t *device, uint32_t now,
+		      uint32_t elapsed_us, bool online, bool blocked)
 {
 	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
-	CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
-	CO_SDO_return_t result;
-	size_t expected;
-	size_t offset;
-	size_t read_size = 0u;
+	er_gateway_event_fifo_t *fifo = &node->child_fifo;
 
+	if (device->event_fifo_cob_id_base == 0u) {
+		return;
+	}
 	if (!online) {
-		if (node->child_event_subindex != 0u) {
+		if (fifo->sdo_active) {
 			CO_SDOclientClose(client);
-			node->child_event_subindex = 0u;
-			node->child_event_tpdo_index = ER_GATEWAY_CHILD_TPDOS_MAX;
-			node->child_event_verify = false;
+			fifo->sdo_active = false;
 		}
+		/*
+		 * A record that was read whole is still published. It is
+		 * acknowledged when the node is heard again.
+		 */
+		if (fifo->step == ER_GATEWAY_FIFO_PUBLISH) {
+			if (!publish_record(node, device)) {
+				return;
+			}
+			fifo->published = fifo->seq;
+		}
+		fifo->step = ER_GATEWAY_FIFO_IDLE;
 		return;
 	}
-	if (blocked || device->event_count == 0u) {
-		return;
+	if (fifo->step == ER_GATEWAY_FIFO_IDLE) {
+		if (blocked || (!fifo->pending && fifo->newest == fifo->drained) ||
+		    (fifo->retry_wait &&
+		     elapsed_ms(now, fifo->retry_ms) < ER_GATEWAY_FIFO_RETRY_MS)) {
+			return;
+		}
+		fifo->retry_wait = false;
+		fifo->pending = true;
+		fifo->step = ER_GATEWAY_FIFO_BOOT_ID;
 	}
-	if (node->child_event_subindex != 0u) {
-		result = CO_SDOclientUpload(client, elapsed_us, false, &abort_code,
-					    NULL, NULL, NULL);
+	for (;;) {
+		CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
+		uint8_t data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE] = { 0 };
+		CO_SDO_return_t result;
+		size_t size;
+		bool started = false;
+
+		if (fifo->step == ER_GATEWAY_FIFO_PUBLISH) {
+			if (!publish_record(node, device)) {
+				return;
+			}
+			fifo->published = fifo->seq;
+			fifo->step = ER_GATEWAY_FIFO_ACK;
+		}
+		if (!fifo->sdo_active) {
+			if (blocked) {
+				return;
+			}
+			if (!fifo_start(gw, node)) {
+				break;
+			}
+			started = true;
+		}
+		(void)fifo_object(fifo->step, &size);
+		if (fifo->step == ER_GATEWAY_FIFO_ACK) {
+			result = CO_SDOclientDownload(client,
+						      started ? 0u : elapsed_us,
+						      false, false, &abort_code,
+						      NULL, NULL);
+		} else {
+			result = CO_SDOclientUpload(client,
+						    started ? 0u : elapsed_us,
+						    false, &abort_code, NULL,
+						    NULL, NULL);
+		}
 		if (result > 0) {
 			return;
 		}
-		offset = (size_t)node->child_event_subindex - 1u;
-		expected = node->child_event_subindex == 3u ?
-				   HQ_CAN_GATEWAY_EVENT_DATA_SIZE : 1u;
-		if (result == 0) {
-			read_size = CO_SDOclientUploadBufRead(
-				client, &node->child_event_record[offset], expected);
+		if (result == 0 && fifo->step != ER_GATEWAY_FIFO_ACK &&
+		    CO_SDOclientUploadBufRead(client, data, size) != size) {
+			result = CO_SDO_RT_endedWithClientAbort;
 		}
 		CO_SDOclientClose(client);
-		/* The data object holds 6 or 8 bytes, the rest reads as zero. */
-		if (result < 0 || read_size > expected ||
-		    (node->child_event_subindex == 3u ?
-			     read_size < HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE :
-			     read_size != expected)) {
-			finish_event_record(node, device, now);
+		fifo->sdo_active = false;
+		if (result < 0) {
+			break;
+		}
+		if (fifo->step == ER_GATEWAY_FIFO_ACK) {
+			fifo->drained = fifo->seq;
+			fifo->step = ER_GATEWAY_FIFO_IDLE;
 			return;
 		}
-		memset(&node->child_event_record[offset + read_size], 0,
-		       expected - read_size);
-		if (node->child_event_verify) {
-			/* Sequence re-read after the data read: a change means an
-			 * event was committed mid-sample, so discard it. */
-			node->child_event_verify = false;
-			if (node->child_event_record[0] != node->child_event_verify_seq) {
-				finish_event_record(node, device, now);
-				return;
-			}
-			(void)process_event_record(node, node->child_event_tpdo_index,
-						   node->child_event_record[0],
-						   node->child_event_record[1],
-						   &node->child_event_record[2]);
-			finish_event_record(node, device, now);
+		fifo_uploaded(node, data);
+		if (fifo->step == ER_GATEWAY_FIFO_IDLE) {
 			return;
 		}
-		if (node->child_event_subindex < 3u) {
-			node->child_event_subindex++;
-			if (!start_event_read(gw, node, device)) {
-				finish_event_record(node, device, now);
-			}
-			return;
-		}
-		node->child_event_verify = true;
-		node->child_event_verify_seq = node->child_event_record[0];
-		node->child_event_subindex = 1u;
-		if (!start_event_read(gw, node, device)) {
-			finish_event_record(node, device, now);
-		}
-		return;
+		elapsed_us = 0u;
 	}
-	if (node->child_event_poll_valid &&
-	    elapsed_ms(now, node->child_event_last_poll_ms) <
-		    ER_GATEWAY_CHILD_EVENT_POLL_MS) {
-		return;
-	}
-	if (!select_event_record(node, device)) {
-		node->child_event_last_poll_ms = now;
-		node->child_event_poll_valid = true;
-		return;
-	}
-	if (!start_event_read(gw, node, device)) {
-		finish_event_record(node, device, now);
-	}
+	/* A failed transfer: the record is read again from the start. */
+	fifo->step = ER_GATEWAY_FIFO_IDLE;
+	fifo->retry_wait = true;
+	fifo->retry_ms = now;
 }
 
 void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
@@ -891,7 +912,6 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	const hq_can_gateway_device_t *device;
 	er_gateway_bus_node_t *bus = &gw->bus[node->node_id];
 	bool online;
-	bool blocked = false;
 	bool initial_pending;
 	bool command_pending;
 	size_t index;
@@ -923,16 +943,7 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 	if (!initial_pending) {
 		atomic_store_explicit(&node->child_ready, true, memory_order_release);
 	}
-	for (index = 0u; index < device->tpdo_count &&
-			index < ER_GATEWAY_CHILD_TPDOS_MAX;
-		index++) {
-		if (node->child_tpdos[index].event_pending &&
-		    !flush_event(node, &node->child_tpdos[index], index)) {
-			blocked = true;
-			break;
-		}
-	}
-	while (!blocked) {
+	for (;;) {
 		unsigned int tail = atomic_load_explicit(&node->child_frame_tail,
 							 memory_order_relaxed);
 		unsigned int head = atomic_load_explicit(&node->child_frame_head,
@@ -959,29 +970,18 @@ void er_gateway_child_step(er_gateway_t *gw, er_gateway_node_t *node,
 			continue;
 		}
 		index = tpdo_index(device, node->node_id, frame.id);
-		if (index >= ER_GATEWAY_CHILD_TPDOS_MAX) {
+		if (index >= ER_GATEWAY_CHILD_TPDOS_MAX ||
+		    frame.len < device->tpdos[index]->size) {
 			continue;
 		}
-		if (device->tpdos[index]->event) {
-			if (!node->child_tpdos[index].event_seq_valid) {
-				continue;
-			}
-			blocked = !process_event_frame(node, index, &frame);
-		} else {
-			er_gateway_child_tpdo_state_t *state = &node->child_tpdos[index];
-
-			if (frame.len < device->tpdos[index]->size) {
-				continue;
-			}
-			memcpy(state->data, frame.data, frame.len);
-			state->length = frame.len;
-			state->valid = true;
-			node->child_state_dirty = true;
-		}
+		memcpy(node->child_tpdos[index].data, frame.data, frame.len);
+		node->child_tpdos[index].length = frame.len;
+		node->child_tpdos[index].valid = true;
+		node->child_state_dirty = true;
 	}
-	event_sdo_step(gw, node, device, now, elapsed_us, online,
-		       blocked || initial_pending ||
-			       (command_pending && node->child_event_subindex == 0u));
+	fifo_step(gw, node, device, now, elapsed_us, online,
+		  initial_pending ||
+			  (command_pending && !node->child_fifo.sdo_active));
 	if (!initial_pending) {
 		publish_state(gw, node, device);
 	}

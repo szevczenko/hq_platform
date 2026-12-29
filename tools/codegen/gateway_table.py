@@ -133,12 +133,6 @@ def _render_device(
                         f"'{obj.name}'"
                     ) from exc
                 type_name = _wire_type_name(obj.data_type, contract_field)
-            elif obj.kind == "event":
-                type_name = (
-                    "HQ_CAN_GATEWAY_VALUE_BYTES"
-                    if obj.member == "data"
-                    else "HQ_CAN_GATEWAY_VALUE_UINT"
-                )
             else:
                 raise contract.ContractError(
                     f"{_source(device)}: unsupported TPDO object kind '{obj.kind}'"
@@ -179,14 +173,12 @@ def _render_device(
 
         tpdo_name = f"{prefix}_tpdo"
         tpdo_names.append(tpdo_name)
-        is_event = all(entry.object.kind == "event" for entry in tpdo.entries)
         definitions.extend(
             [
                 f"static const hq_can_gateway_tpdo_t {tpdo_name} = {{",
                 f"\t.number = {tpdo.number}u,",
                 f"\t.cob_id_base = 0x{tpdo.cob_id:X}u,",
                 f"\t.size = {tpdo.size}u,",
-                f"\t.event = {'true' if is_event else 'false'},",
                 f"\t.fields = {field_name},",
                 f"\t.field_count = {len(tpdo.entries)}u,",
                 "};",
@@ -250,7 +242,7 @@ def _render_device(
         definitions.extend(
             [
                 f"static const hq_can_gateway_event_t {event_name} = {{",
-                f"\t.index = 0x{event.index:X}u,",
+                f"\t.entity_index = {event.entity_index}u,",
                 f"\t.entity = {_c_string(event.entity)},",
                 f"\t.name = {_c_string(event.id)},",
                 f"\t.code = {event.code}u,",

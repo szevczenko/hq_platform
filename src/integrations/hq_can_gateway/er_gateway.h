@@ -3,6 +3,8 @@
  * @brief CANopen node discovery and entity child-device gateway.
  *
  * Generated contract tables define every TPDO, event, command and parameter.
+ * Events are read from the FIFO of a node, record by record, over the same SDO
+ * client that serves commands, and acknowledged after publication.
  * The gateway identifies nodes, starts them with NMT, publishes them through
  * hq_integration child-device calls and forwards the game-controller heartbeat.
  *
@@ -100,13 +102,39 @@ typedef struct er_gateway_child_tpdo_state {
 	bool valid;
 	uint8_t length;
 	uint8_t data[HAL_CAN_MAX_DATA_LEN];
-	bool event_seq_valid;
-	uint8_t event_seq;
-	bool event_pending;
-	uint8_t pending_seq;
-	uint8_t pending_code;
-	uint8_t pending_data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE];
 } er_gateway_child_tpdo_state_t;
+
+/** Reading of one record of the event FIFO of a node. */
+typedef enum er_gateway_fifo_step {
+	ER_GATEWAY_FIFO_IDLE = 0,
+	ER_GATEWAY_FIFO_BOOT_ID,
+	ER_GATEWAY_FIFO_SEQ,
+	ER_GATEWAY_FIFO_ENTITY,
+	ER_GATEWAY_FIFO_CODE,
+	ER_GATEWAY_FIFO_LENGTH,
+	ER_GATEWAY_FIFO_DATA,
+	ER_GATEWAY_FIFO_PUBLISH, /**< No transfer: the record is in RAM */
+	ER_GATEWAY_FIFO_ACK,
+	ER_GATEWAY_FIFO_LOST /**< After the last record */
+} er_gateway_fifo_step_t;
+
+typedef struct er_gateway_event_fifo {
+	uint8_t step; /**< er_gateway_fifo_step_t */
+	bool sdo_active;
+	bool pending; /**< Records may be left on the node */
+	bool retry_wait;
+	uint8_t entity;
+	uint8_t code;
+	uint8_t length;
+	uint8_t data[HQ_CAN_GATEWAY_EVENT_DATA_SIZE];
+	uint32_t retry_ms;
+	uint32_t newest;  /**< Seq of the newest event, from the TPDO */
+	uint32_t probed;  /**< @c newest when the last seq read started */
+	uint32_t drained; /**< Value of @c newest that a drain has covered */
+	uint32_t seq;     /**< Of the record being read */
+	uint32_t published; /**< Seq of the last published record; 0: none */
+	uint32_t boot_id; /**< Of the node */
+} er_gateway_event_fifo_t;
 
 typedef struct er_gateway_command_slot {
 	const hq_can_gateway_command_t *command;
@@ -173,14 +201,7 @@ typedef struct er_gateway_node {
 	size_t child_initial_field_index;
 	bool child_initial_sdo_active;
 	bool child_initial_sdo_done;
-	size_t child_event_cursor;
-	size_t child_event_tpdo_index;
-	uint8_t child_event_subindex;
-	bool child_event_verify;
-	uint8_t child_event_verify_seq;
-	uint8_t child_event_record[HQ_CAN_GATEWAY_EVENT_DATA_SIZE + 2u];
-	uint32_t child_event_last_poll_ms;
-	bool child_event_poll_valid;
+	er_gateway_event_fifo_t child_fifo;
 	atomic_uint child_command_head;
 	atomic_uint child_command_tail;
 	er_gateway_command_slot_t child_commands[CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];

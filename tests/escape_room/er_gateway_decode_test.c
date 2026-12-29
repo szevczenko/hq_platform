@@ -34,7 +34,6 @@ static void test_multi_io_output_tpdo_decodes_bool_and_uint(void)
 	TEST_ASSERT_NOT_NULL(tpdo);
 	TEST_ASSERT_EQUAL_UINT(1u, tpdo->number);
 	TEST_ASSERT_EQUAL_UINT(5u, tpdo->size);
-	TEST_ASSERT_FALSE(tpdo->event);
 	TEST_ASSERT_EQUAL_UINT(2u, tpdo->field_count);
 	TEST_ASSERT_EQUAL_STRING("out1", tpdo->fields[0].entity);
 	TEST_ASSERT_EQUAL_STRING("on", tpdo->fields[0].field);
@@ -120,7 +119,7 @@ static void test_rfid_event_definitions_include_code_and_data_layout(void)
 
 	event = hq_can_gateway_find_event(device, "rfid", 1u);
 	TEST_ASSERT_NOT_NULL(event);
-	TEST_ASSERT_EQUAL_UINT(0x2400u, event->index);
+	TEST_ASSERT_EQUAL_UINT(0u, event->entity_index);
 	TEST_ASSERT_EQUAL_STRING("tag_detected", event->name);
 	TEST_ASSERT_EQUAL_UINT(1u, event->field_count);
 	TEST_ASSERT_EQUAL_STRING("uid", event->fields[0].field);

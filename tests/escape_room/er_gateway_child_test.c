@@ -29,31 +29,27 @@
 #define CHILD2_ID "node-89abcdef"
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 
+/* Event data of the hand-made table: six characters. */
+#define UID_TEXT_SIZE 6u
+/* What the gateway adds to the data of an event of the first boot. */
+#define EVENT_ID(seq) ",\"event_id\":\"" CHILD_ID "-0000b001-" seq "\"}"
+#define FAKE_BOOT_ID 0x0000b001u
+#define FAKE_FIFO_MAX 16u
+#define FIFO_TPDO_BASE 0x480u
+
 static const hq_can_gateway_tpdo_field_t s_state_fields[] = {
 	{ .entity = "out1", .field = "on", .type = HQ_CAN_GATEWAY_VALUE_BOOL,
 	  .offset = 0u, .size = 1u, .sdo_index = 0x2100u, .sdo_subindex = 1u },
 	{ .entity = "out1", .field = "level", .type = HQ_CAN_GATEWAY_VALUE_UINT,
 	  .offset = 1u, .size = 4u, .sdo_index = 0x2100u, .sdo_subindex = 2u },
 };
-static const hq_can_gateway_tpdo_field_t s_record_fields[] = {
-	{ .entity = "reader", .field = "seq", .type = HQ_CAN_GATEWAY_VALUE_UINT,
-	  .offset = 0u, .size = 1u },
-	{ .entity = "reader", .field = "code", .type = HQ_CAN_GATEWAY_VALUE_UINT,
-	  .offset = 1u, .size = 1u },
-	{ .entity = "reader", .field = "data", .type = HQ_CAN_GATEWAY_VALUE_BYTES,
-	  .offset = 2u, .size = HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE },
-};
 static const hq_can_gateway_tpdo_field_t s_event_data_fields[] = {
 	{ .entity = "reader", .field = "uid", .type = HQ_CAN_GATEWAY_VALUE_STRING,
-	  .offset = 0u, .size = HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE },
+	  .offset = 0u, .size = UID_TEXT_SIZE },
 };
 static const hq_can_gateway_tpdo_t s_state_tpdo = {
 	.number = 1u, .cob_id_base = 0x180u, .size = 5u,
 	.fields = s_state_fields, .field_count = ARRAY_SIZE(s_state_fields),
-};
-static const hq_can_gateway_tpdo_t s_event_tpdo = {
-	.number = 2u, .cob_id_base = 0x280u, .size = 8u, .event = true,
-	.fields = s_record_fields, .field_count = ARRAY_SIZE(s_record_fields),
 };
 static const hq_can_gateway_tpdo_field_t s_sdo_range_fields[] = {
 	{ .entity = "out1", .field = "on", .type = HQ_CAN_GATEWAY_VALUE_BOOL,
@@ -68,14 +64,16 @@ static const hq_can_gateway_tpdo_t s_sdo_range_tpdo = {
 	.fields = s_sdo_range_fields, .field_count = ARRAY_SIZE(s_sdo_range_fields),
 };
 static const hq_can_gateway_tpdo_t *const s_tpdos[] = {
-	&s_state_tpdo, &s_event_tpdo, &s_sdo_range_tpdo,
+	&s_state_tpdo, &s_sdo_range_tpdo,
 };
 static const hq_can_gateway_event_t s_tag_detected = {
-	.index = 0x2401u, .entity = "reader", .name = "tag_detected", .code = 1u,
+	.entity_index = 1u, .entity = "reader", .name = "tag_detected",
+	.code = 1u,
 	.fields = s_event_data_fields, .field_count = ARRAY_SIZE(s_event_data_fields),
 };
 static const hq_can_gateway_event_t s_tag_removed = {
-	.index = 0x2401u, .entity = "reader", .name = "tag_removed", .code = 2u,
+	.entity_index = 1u, .entity = "reader", .name = "tag_removed",
+	.code = 2u,
 };
 static const hq_can_gateway_event_t *const s_events[] = {
 	&s_tag_detected, &s_tag_removed,
@@ -116,7 +114,7 @@ static const hq_can_gateway_device_t s_devices[] = {
 				      "{\"id\":\"reader\",\"type\":\"rfid_reader\"}]",
 		.tpdos = s_tpdos,
 		.tpdo_count = ARRAY_SIZE(s_tpdos),
-		.event_fifo_cob_id_base = 0x480u,
+		.event_fifo_cob_id_base = FIFO_TPDO_BASE,
 		.commands = s_commands,
 		.command_count = ARRAY_SIZE(s_commands),
 		.parameters = s_parameters,
@@ -141,12 +139,29 @@ static atomic_uint s_nmt_starts;
 static atomic_bool s_block_identity_sdo;
 static atomic_bool s_early_tpdos;
 static atomic_bool s_block_event_sdo;
+static atomic_bool s_block_ack;
 static atomic_bool s_block_initial_sdo;
 static atomic_bool s_initial_uid_empty;
 static atomic_uint s_initial_on;
 static atomic_uint s_initial_level;
-static atomic_uint s_event_record[HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE + 2u];
-static atomic_uint s_event_sdo_reads[4];
+/* The event FIFO of the fake node, filled by the test and read by the CAN
+ * receive task. */
+typedef struct {
+	uint32_t seq;
+	uint8_t entity;
+	uint8_t code;
+	uint8_t length;
+	uint8_t data[8];
+} fake_event_t;
+static pthread_mutex_t s_fifo_lock = PTHREAD_MUTEX_INITIALIZER;
+static fake_event_t s_fifo[FAKE_FIFO_MAX];
+static size_t s_fifo_count;
+static uint32_t s_fifo_seq;
+static uint32_t s_fifo_boot;
+static uint16_t s_fifo_lost;
+/* Uploads of the FIFO object by subindex, and accepted acknowledges. */
+static atomic_uint s_event_sdo_reads[10];
+static atomic_uint s_fifo_acks;
 static atomic_uint s_state_sdo_reads[3];
 static uint16_t s_fake_sdo_index;
 static uint8_t s_fake_sdo_subindex;
@@ -174,6 +189,74 @@ static uint32_t fake_now(void *context)
 {
 	(void)context;
 	return atomic_load(&s_now_ms);
+}
+
+static void put_le(uint8_t *data, size_t width, uint32_t value)
+{
+	size_t index;
+
+	for (index = 0u; index < width; index++) {
+		data[index] = (uint8_t)(value >> (index * 8u));
+	}
+}
+
+/* The object dictionary of the event FIFO, as docs/CAN.md describes it. */
+static size_t fake_fifo_value(uint8_t subindex, uint8_t *data)
+{
+	static const fake_event_t none;
+	const fake_event_t *head;
+	size_t size = 0u;
+
+	pthread_mutex_lock(&s_fifo_lock);
+	head = s_fifo_count > 0u ? &s_fifo[0] : &none;
+	switch (subindex) {
+	case 1u:
+		put_le(data, size = 4u, head->seq);
+		break;
+	case 2u:
+		put_le(data, size = 1u, head->entity);
+		break;
+	case 3u:
+		put_le(data, size = 1u, head->code);
+		break;
+	case 4u:
+		put_le(data, size = 1u, head->length);
+		break;
+	case 5u:
+		memcpy(data, head->data, size = sizeof(head->data));
+		break;
+	case 8u:
+		put_le(data, size = 2u, s_fifo_lost);
+		break;
+	case 9u:
+		put_le(data, size = 4u, s_fifo_boot);
+		break;
+	default:
+		break;
+	}
+	pthread_mutex_unlock(&s_fifo_lock);
+	return size;
+}
+
+static void fake_fifo_acknowledge(uint32_t seq)
+{
+	pthread_mutex_lock(&s_fifo_lock);
+	if (s_fifo_count > 0u && s_fifo[0].seq == seq) {
+		s_fifo_count--;
+		memmove(&s_fifo[0], &s_fifo[1], s_fifo_count * sizeof(s_fifo[0]));
+		atomic_fetch_add(&s_fifo_acks, 1u);
+	}
+	pthread_mutex_unlock(&s_fifo_lock);
+}
+
+static size_t fake_fifo_count(void)
+{
+	size_t count;
+
+	pthread_mutex_lock(&s_fifo_lock);
+	count = s_fifo_count;
+	pthread_mutex_unlock(&s_fifo_lock);
+	return count;
 }
 
 static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data,
@@ -210,17 +293,8 @@ static size_t fake_sdo_value(uint16_t index, uint8_t subindex, uint8_t *data,
 			return sizeof(uid);
 		}
 	}
-	if (index >= 0x2400u && index < 0x2500u && subindex >= 1u &&
-	    subindex <= 3u) {
-		if (subindex < 3u) {
-			data[0] = (uint8_t)atomic_load(&s_event_record[subindex - 1u]);
-			return 1u;
-		}
-		for (offset = 0u; offset < HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE;
-		     offset++) {
-			data[offset] = (uint8_t)atomic_load(&s_event_record[offset + 2u]);
-		}
-		return HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE;
+	if (index == 0x2004u) {
+		return fake_fifo_value(subindex, data);
 	}
 	return 0u;
 }
@@ -294,8 +368,7 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		size_t size;
 
 		if ((atomic_load(&s_block_initial_sdo) && index == 0x2100u) ||
-		    (atomic_load(&s_block_event_sdo) && index >= 0x2400u &&
-		     index < 0x2500u)) {
+		    (atomic_load(&s_block_event_sdo) && index == 0x2004u)) {
 			return;
 		}
 		size = fake_sdo_value(index, subindex, data, identity);
@@ -329,7 +402,25 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 		uint16_t index = (uint16_t)frame->data[1] |
 				 ((uint16_t)frame->data[2] << 8);
 
-		if (index == 0x2001u || (index >= 0x2200u && index < 0x2400u)) {
+		if (index == 0x2004u && frame->data[3] == 6u) {
+			hal_can_frame_t response = { 0 };
+
+			if (atomic_load(&s_block_ack)) {
+				return;
+			}
+			fake_fifo_acknowledge((uint32_t)frame->data[4] |
+					      ((uint32_t)frame->data[5] << 8) |
+					      ((uint32_t)frame->data[6] << 16) |
+					      ((uint32_t)frame->data[7] << 24));
+			response.id = 0x580u + node_id;
+			response.len = 8u;
+			response.data[0] = 0x60u;
+			response.data[1] = frame->data[1];
+			response.data[2] = frame->data[2];
+			response.data[3] = frame->data[3];
+			(void)hq_can_send(can, &response, 0u);
+		} else if (index == 0x2001u ||
+			   (index >= 0x2200u && index < 0x2400u)) {
 			unsigned int position = atomic_load(&s_command_write_count);
 			command_write_t recorded;
 			hal_can_frame_t response = { 0 };
@@ -442,9 +533,12 @@ void setUp(void)
 	atomic_init(&s_initial_uid_empty, false);
 	atomic_init(&s_initial_on, 0u);
 	atomic_init(&s_initial_level, 0u);
-	for (index = 0u; index < ARRAY_SIZE(s_event_record); index++) {
-		atomic_init(&s_event_record[index], 0u);
-	}
+	s_fifo_count = 0u;
+	s_fifo_seq = 0u;
+	s_fifo_boot = FAKE_BOOT_ID;
+	s_fifo_lost = 0u;
+	atomic_init(&s_fifo_acks, 0u);
+	atomic_init(&s_block_ack, false);
 	for (index = 0u; index < ARRAY_SIZE(s_event_sdo_reads); index++) {
 		atomic_init(&s_event_sdo_reads[index], 0u);
 	}
@@ -529,27 +623,43 @@ static void send_state(void)
 	send_frame(0x180u + NODE_ID, payload, sizeof(payload));
 }
 
-static void set_sdo_event_record(uint8_t seq, uint8_t code, const char data[6])
+/* The TPDO of the FIFO: newest seq and lost events. */
+static void send_fifo_tpdo(void)
 {
-	size_t index;
+	uint8_t payload[6];
 
-	atomic_store(&s_event_record[0], seq);
-	atomic_store(&s_event_record[1], code);
-	for (index = 0u; index < HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE; index++) {
-		atomic_store(&s_event_record[index + 2u],
-			     data != NULL ? (uint8_t)data[index] : 0u);
-	}
+	pthread_mutex_lock(&s_fifo_lock);
+	put_le(&payload[0], 4u, s_fifo_seq);
+	put_le(&payload[4], 2u, s_fifo_lost);
+	pthread_mutex_unlock(&s_fifo_lock);
+	send_frame(FIFO_TPDO_BASE + NODE_ID, payload, sizeof(payload));
 }
 
-static void send_event(uint8_t seq, uint8_t code, const char data[6])
+/* Queue an event on the fake node, without announcing it. */
+static void queue_event(uint8_t entity, uint8_t code, const void *data,
+			uint8_t length)
 {
-	uint8_t payload[8] = { seq, code, 0u, 0u, 0u, 0u, 0u, 0u };
+	fake_event_t *event;
 
-	set_sdo_event_record(seq, code, data);
-	if (data != NULL) {
-		memcpy(&payload[2], data, 6u);
+	pthread_mutex_lock(&s_fifo_lock);
+	TEST_ASSERT_TRUE(s_fifo_count < FAKE_FIFO_MAX);
+	event = &s_fifo[s_fifo_count++];
+	memset(event, 0, sizeof(*event));
+	event->seq = ++s_fifo_seq;
+	event->entity = entity;
+	event->code = code;
+	event->length = length;
+	if (length > 0u) {
+		memcpy(event->data, data, length);
 	}
-	send_frame(0x280u + NODE_ID, payload, sizeof(payload));
+	pthread_mutex_unlock(&s_fifo_lock);
+}
+
+/* An event of the "reader" entity of the hand-made table. */
+static void send_event(uint8_t code, const char *text)
+{
+	queue_event(1u, code, text, text != NULL ? UID_TEXT_SIZE : 0u);
+	send_fifo_tpdo();
 }
 
 static void pump(unsigned int duration_ms)
@@ -668,35 +778,31 @@ static bool one_result(void)
 	return hq_integration_stub.result_count == 1u;
 }
 
-static bool initial_event_record_processed(void)
+/* The gateway has read the FIFO to its end. */
+static bool fifo_idle(void)
 {
-	const er_gateway_child_tpdo_state_t *state =
-		&er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[0];
+	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE_ID);
 
-	return state->event_seq_valid && state->event_seq == 4u;
-}
-
-static bool event_watermark_ready(void)
-{
-	const er_gateway_child_tpdo_state_t *state =
-		&er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[1];
-
-	return state->event_seq_valid && state->event_seq == 4u;
+	return node != NULL && !node->child_fifo.pending &&
+	       node->child_fifo.step == ER_GATEWAY_FIFO_IDLE;
 }
 
 static void identify_node(void)
 {
 	send_heartbeat(ER_NMT_BOOTUP);
-	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+	/*
+	 * On a loaded host an SDO answer can miss the short timeout; the wait
+	 * covers the retry of the identification.
+	 */
+	TEST_ASSERT_TRUE(wait_for(child_present, 3000u));
 	send_heartbeat(ER_NMT_OPERATIONAL);
-	TEST_ASSERT_TRUE(wait_for(child_ready, 1000u));
+	TEST_ASSERT_TRUE(wait_for(child_ready, 3000u));
 }
 
 static void identify_command_node(void)
 {
-	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
-	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
+	TEST_ASSERT_TRUE(wait_for(fifo_idle, 1000u));
 }
 
 static void identify_second_unsupported_node(void)
@@ -844,11 +950,14 @@ static void test_lost_events_are_reported_in_the_child_state(void)
 {
 	static const uint8_t fifo[] = { 9u, 0u, 0u, 0u, 3u, 0u };
 
-	identify_node();
+	identify_command_node();
 	send_heartbeat(ER_NMT_OPERATIONAL);
 	TEST_ASSERT_TRUE(wait_for(child_online, 100u));
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
-	send_frame(0x480u + NODE_ID, fifo, sizeof(fifo));
+	pthread_mutex_lock(&s_fifo_lock);
+	s_fifo_lost = 3u;
+	pthread_mutex_unlock(&s_fifo_lock);
+	send_frame(FIFO_TPDO_BASE + NODE_ID, fifo, sizeof(fifo));
 	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
 	TEST_ASSERT_EQUAL_STRING(
 		"{\"out1\":{\"on\":false,\"level\":0},\"events_lost\":{\"count\":3}}",
@@ -868,36 +977,176 @@ static void test_sdo_response_frame_is_not_decoded_as_state(void)
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 }
 
-static void test_event_record_seq_change_publishes_child_events(void)
+static bool eight_events(void)
 {
-	set_sdo_event_record(4u, 1u, "OLD123");
-	identify_node();
-	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
-	TEST_ASSERT_TRUE(er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[1].event_seq_valid);
-	TEST_ASSERT_EQUAL_UINT(4u, er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[1].event_seq);
+	return hq_integration_stub.child_event_count == 8u && fifo_idle();
+}
+
+static bool three_events(void)
+{
+	return hq_integration_stub.child_event_count == 3u;
+}
+
+static bool one_ack(void)
+{
+	return atomic_load(&s_fifo_acks) == 1u;
+}
+
+static bool fifo_read(void)
+{
+	return fake_fifo_count() == 0u && fifo_idle();
+}
+
+static void test_event_fifo_change_publishes_child_events(void)
+{
+	identify_command_node();
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
 
 	hq_integration_stub.child_event_failures_left = 100;
-	send_event(5u, 1u, "ABC123");
+	send_event(1u, "ABC123");
 	pump(30u);
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+	/* Not published, so not acknowledged. */
+	TEST_ASSERT_EQUAL_UINT(1u, fake_fifo_count());
 	hq_integration_stub.child_event_failures_left = 0;
-	TEST_ASSERT_TRUE(wait_for(one_event, 100u));
+	TEST_ASSERT_TRUE(wait_for(fifo_read, 1000u));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
 	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_event_ids[0]);
 	TEST_ASSERT_EQUAL_STRING("reader", hq_integration_stub.child_event_entities[0]);
 	TEST_ASSERT_EQUAL_STRING("tag_detected", hq_integration_stub.child_event_names[0]);
-	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"" EVENT_ID("1"),
 				 hq_integration_stub.child_event_data[0]);
-	TEST_ASSERT_EQUAL_UINT32(1u, hq_integration_stub.child_event_seq[0]);
 
-	send_event(5u, 2u, "IGNORE");
-	pump(20u);
-	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
-	send_event(6u, 2u, NULL);
-	TEST_ASSERT_TRUE(wait_for(two_events, 100u));
+	/* A repeated TPDO with the same newest seq reads nothing. */
+	atomic_store(&s_event_sdo_reads[1], 0u);
+	send_fifo_tpdo();
+	pump(60u);
+	TEST_ASSERT_EQUAL_UINT(0u, atomic_load(&s_event_sdo_reads[1]));
+
+	send_event(2u, NULL);
+	TEST_ASSERT_TRUE(wait_for(two_events, 1000u));
 	TEST_ASSERT_EQUAL_STRING("tag_removed", hq_integration_stub.child_event_names[1]);
-	TEST_ASSERT_FALSE(hq_integration_stub.child_event_has_data[1]);
-	TEST_ASSERT_EQUAL_UINT32(2u, hq_integration_stub.child_event_seq[1]);
+	/* An event without fields carries its identity alone. */
+	TEST_ASSERT_EQUAL_STRING("{\"event_id\":\"" CHILD_ID "-0000b001-2\"}",
+				 hq_integration_stub.child_event_data[1]);
+}
+
+static void test_burst_of_events_is_published_in_order(void)
+{
+	static const char *const uids[] = { "UID001", "UID002", "UID003",
+					    "UID004", "UID005", "UID006",
+					    "UID007", "UID008" };
+	char expected[96];
+	size_t index;
+
+	identify_command_node();
+	for (index = 0u; index < ARRAY_SIZE(uids); index++) {
+		queue_event(1u, 1u, uids[index], UID_TEXT_SIZE);
+	}
+	send_fifo_tpdo();
+	TEST_ASSERT_TRUE(wait_for(eight_events, 3000u));
+	for (index = 0u; index < ARRAY_SIZE(uids); index++) {
+		(void)snprintf(expected, sizeof(expected),
+			       "{\"uid\":\"%s\",\"event_id\":\"" CHILD_ID
+			       "-0000b001-%u\"}",
+			       uids[index], (unsigned int)(index + 1u));
+		TEST_ASSERT_EQUAL_STRING(expected,
+					 hq_integration_stub.child_event_data[index]);
+	}
+	TEST_ASSERT_EQUAL_UINT(8u, atomic_load(&s_fifo_acks));
+	TEST_ASSERT_EQUAL_UINT(0u, fake_fifo_count());
+}
+
+/* Events queued before the gateway knew the node were never published. */
+static void test_events_queued_before_identification_are_published(void)
+{
+	queue_event(1u, 1u, "EARLY1", UID_TEXT_SIZE);
+	identify_node();
+	TEST_ASSERT_TRUE(wait_for(one_event, 1000u));
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"EARLY1\"" EVENT_ID("1"),
+				 hq_integration_stub.child_event_data[0]);
+}
+
+static void test_lost_acknowledge_does_not_publish_twice(void)
+{
+	identify_command_node();
+	atomic_store(&s_block_ack, true);
+	send_event(1u, "ABC123");
+	TEST_ASSERT_TRUE(wait_for(one_event, 1000u));
+	pump(400u);
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
+	TEST_ASSERT_EQUAL_UINT(1u, fake_fifo_count());
+	atomic_store(&s_block_ack, false);
+	TEST_ASSERT_TRUE(wait_for(fifo_read, 2000u));
+	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
+}
+
+static void test_command_is_served_between_the_records_of_a_burst(void)
+{
+	unsigned int index;
+
+	identify_command_node();
+	for (index = 0u; index < 8u; index++) {
+		queue_event(1u, 1u, "BURST1", UID_TEXT_SIZE);
+	}
+	send_fifo_tpdo();
+	TEST_ASSERT_TRUE(wait_for(one_ack, 1000u));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_COMMAND_DEFERRED,
+		integration_stub_deliver_child_command(CHILD_ID, "out1.set",
+						       "{\"on\":true}"));
+	TEST_ASSERT_TRUE(wait_for(one_result, 2000u));
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+			      hq_integration_stub.result_outcomes[0]);
+	TEST_ASSERT_TRUE(hq_integration_stub.child_event_count < 8u);
+	TEST_ASSERT_TRUE(wait_for(eight_events, 3000u));
+}
+
+static void test_node_reboot_in_the_middle_of_a_burst(void)
+{
+	identify_command_node();
+	queue_event(1u, 1u, "BOOT01", UID_TEXT_SIZE);
+	queue_event(1u, 1u, "BOOT02", UID_TEXT_SIZE);
+	queue_event(1u, 1u, "BOOT03", UID_TEXT_SIZE);
+	/* The first record is published, its acknowledge never arrives. */
+	atomic_store(&s_block_ack, true);
+	send_fifo_tpdo();
+	TEST_ASSERT_TRUE(wait_for(one_event, 1000u));
+
+	/* The node restarts: empty FIFO, new boot id, seq from 1 again. */
+	pthread_mutex_lock(&s_fifo_lock);
+	s_fifo_count = 0u;
+	s_fifo_seq = 0u;
+	s_fifo_boot = 0x0000b002u;
+	pthread_mutex_unlock(&s_fifo_lock);
+	atomic_store(&s_block_ack, false);
+	send_heartbeat(ER_NMT_BOOTUP);
+	queue_event(1u, 1u, "NEW001", UID_TEXT_SIZE);
+	pump(20u);
+	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(two_events, 2000u));
+	/* Same seq as the event of the previous boot, published all the same. */
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"NEW001\",\"event_id\":\"" CHILD_ID
+				 "-0000b002-1\"}",
+				 hq_integration_stub.child_event_data[1]);
+	send_event(1u, "NEW002");
+	TEST_ASSERT_TRUE(wait_for(three_events, 1000u));
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"NEW002\",\"event_id\":\"" CHILD_ID
+				 "-0000b002-2\"}",
+				 hq_integration_stub.child_event_data[2]);
+}
+
+static void test_overflow_of_the_node_is_in_the_child_state(void)
+{
+	s_fifo_lost = 2u;
+	identify_command_node();
+	/* Read by SDO: no TPDO of the FIFO was sent. */
+	TEST_ASSERT_TRUE(wait_for(two_states, 500u));
+	TEST_ASSERT_EQUAL_STRING(
+		"{\"out1\":{\"on\":false,\"level\":0},"
+		"\"events_lost\":{\"count\":2}}",
+		hq_integration_stub.child_states[1]);
 }
 
 static void test_operational_entry_tpdo_is_not_needed_for_initial_state(void)
@@ -905,7 +1154,6 @@ static void test_operational_entry_tpdo_is_not_needed_for_initial_state(void)
 	atomic_store(&s_early_tpdos, true);
 	atomic_store(&s_initial_on, 1u);
 	atomic_store(&s_initial_level, 300u);
-	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
 
 	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_nmt_starts));
@@ -917,34 +1165,30 @@ static void test_operational_entry_tpdo_is_not_needed_for_initial_state(void)
 				 hq_integration_stub.child_states[0]);
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
 
-	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
-	send_event(5u, 1u, "ABC123");
-	TEST_ASSERT_TRUE(wait_for(one_event, 100u));
-	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
+	TEST_ASSERT_TRUE(wait_for(fifo_idle, 1000u));
+	send_event(1u, "ABC123");
+	TEST_ASSERT_TRUE(wait_for(one_event, 1000u));
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"" EVENT_ID("1"),
 				 hq_integration_stub.child_event_data[0]);
 	pump(30u);
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 }
 
-static void test_state_frame_is_accepted_before_event_watermark(void)
+static void test_state_frame_is_accepted_while_the_fifo_is_read(void)
 {
 	atomic_store(&s_block_event_sdo, true);
-	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
-	TEST_ASSERT_FALSE(er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[1].event_seq_valid);
 
 	send_state();
 	TEST_ASSERT_TRUE(wait_for(two_states, 100u));
 	TEST_ASSERT_EQUAL_STRING("{\"out1\":{\"on\":true,\"level\":300}}",
 				 hq_integration_stub.child_states[1]);
-	TEST_ASSERT_FALSE(er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[1].event_seq_valid);
+	TEST_ASSERT_FALSE(fifo_idle());
 
 	atomic_store(&s_block_event_sdo, false);
-	TEST_ASSERT_TRUE(wait_for(event_watermark_ready, 1000u));
-	send_event(5u, 1u, "ABC123");
-	TEST_ASSERT_TRUE(wait_for(one_event, 100u));
-	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"ABC123\"}",
-				 hq_integration_stub.child_event_data[0]);
+	TEST_ASSERT_TRUE(wait_for(fifo_idle, 2000u));
+	send_event(1u, "ABC123");
+	TEST_ASSERT_TRUE(wait_for(one_event, 1000u));
 }
 
 static void test_generated_empty_uid_is_published_as_empty_text(void)
@@ -956,7 +1200,6 @@ static void test_generated_empty_uid_is_published_as_empty_text(void)
 	s_identity[2] = device->product_code;
 	s_identity[3] = device->revision;
 	atomic_store(&s_initial_uid_empty, true);
-	set_sdo_event_record(4u, 1u, "OLD123");
 	identify_node();
 
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
@@ -964,56 +1207,43 @@ static void test_generated_empty_uid_is_published_as_empty_text(void)
 				 hq_integration_stub.child_states[0]);
 }
 
-static void test_generated_state_entity_reads_event_record_over_sdo(void)
+static void test_generated_table_reads_the_event_fifo(void)
 {
+	static const uint8_t uid[8] = { 3u, 0x04u, 0xa1u, 0xb2u };
 	const hq_can_gateway_device_t *device = &hq_can_gateway_table[1];
 
 	TEST_ASSERT_EQUAL_STRING("er_rfid_node", device->device_type);
-	TEST_ASSERT_FALSE(device->tpdos[0]->event);
 	TEST_ASSERT_EQUAL_UINT(2u, device->tpdo_count);
 	TEST_ASSERT_EQUAL_STRING("rfid", device->tpdos[0]->fields[0].entity);
 	TEST_ASSERT_EQUAL_UINT(0x2100u, device->tpdos[0]->fields[0].sdo_index);
 	TEST_ASSERT_EQUAL_UINT(1u, device->tpdos[0]->fields[0].sdo_subindex);
 	TEST_ASSERT_EQUAL_UINT(2u, device->tpdos[1]->fields[0].sdo_subindex);
-	TEST_ASSERT_EQUAL_UINT(0x2400u, device->events[0]->index);
+	TEST_ASSERT_EQUAL_UINT(0u, device->events[0]->entity_index);
+	TEST_ASSERT_EQUAL_UINT(0x380u, device->event_fifo_cob_id_base);
 	s_gateway.config.devices = hq_can_gateway_table;
 	s_gateway.config.device_count = HQ_CAN_GATEWAY_TABLE_COUNT;
 	s_gateway.config.node_timeout_ms = 1000u;
 	s_identity[2] = device->product_code;
 	s_identity[3] = device->revision;
-	set_sdo_event_record(4u, 1u, "OLD123");
-	identify_node();
+	identify_command_node();
 	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_state_count);
 	TEST_ASSERT_EQUAL_STRING("{\"rfid\":{\"present\":true,\"uid\":\"04a1b2c3\"}}",
 				 hq_integration_stub.child_states[0]);
-	TEST_ASSERT_TRUE(wait_for(initial_event_record_processed, 1000u));
-	TEST_ASSERT_GREATER_OR_EQUAL_UINT(2u, atomic_load(&s_event_sdo_reads[1]));
-	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_event_sdo_reads[2]));
-	TEST_ASSERT_GREATER_OR_EQUAL_UINT(1u, atomic_load(&s_event_sdo_reads[3]));
 	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
-	TEST_ASSERT_EQUAL_UINT(4u, er_gateway_find_node(&s_gateway, NODE_ID)->child_event_record[0]);
-	TEST_ASSERT_EQUAL_UINT(1u, er_gateway_find_node(&s_gateway, NODE_ID)->child_event_record[1]);
-	TEST_ASSERT_EQUAL_MEMORY("OLD123", &er_gateway_find_node(&s_gateway, NODE_ID)->child_event_record[2],
-				  HQ_CAN_GATEWAY_EVENT_TPDO_DATA_SIZE);
-	TEST_ASSERT_TRUE(er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[0].event_seq_valid);
-	TEST_ASSERT_EQUAL_UINT(4u, er_gateway_find_node(&s_gateway, NODE_ID)->child_tpdos[0].event_seq);
 
-	set_sdo_event_record(5u, 1u, "\x03\x04\xa1\xb2\0");
-	TEST_ASSERT_TRUE(wait_for(one_event, 2000u));
+	queue_event(0u, 1u, uid, sizeof(uid));
+	queue_event(0u, 2u, NULL, 0u);
+	/* The COB-ID of this table's FIFO TPDO. */
+	send_frame(0x380u + NODE_ID, (const uint8_t[]){ 2u, 0u, 0u, 0u, 0u, 0u },
+		   6u);
+	TEST_ASSERT_TRUE(wait_for(two_events, 2000u));
 	TEST_ASSERT_EQUAL_STRING(CHILD_ID, hq_integration_stub.child_event_ids[0]);
 	TEST_ASSERT_EQUAL_STRING("rfid", hq_integration_stub.child_event_entities[0]);
 	TEST_ASSERT_EQUAL_STRING("tag_detected",
 				 hq_integration_stub.child_event_names[0]);
-	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"04a1b2\"}",
+	TEST_ASSERT_EQUAL_STRING("{\"uid\":\"04a1b2\"" EVENT_ID("1"),
 				 hq_integration_stub.child_event_data[0]);
-
-	set_sdo_event_record(5u, 2u, "IGNORE");
-	pump(150u);
-	TEST_ASSERT_EQUAL_UINT(1u, hq_integration_stub.child_event_count);
-	set_sdo_event_record(6u, 2u, NULL);
-	TEST_ASSERT_TRUE(wait_for(two_events, 2000u));
 	TEST_ASSERT_EQUAL_STRING("tag_removed", hq_integration_stub.child_event_names[1]);
-	TEST_ASSERT_FALSE(hq_integration_stub.child_event_has_data[1]);
 }
 
 static void test_controller_heartbeat_controls_can_forwarding(void)
@@ -1116,7 +1346,6 @@ static void test_game_command_replays_to_late_and_reconnected_nodes(void)
 
 static void test_queued_child_command_does_not_block_initial_sdo(void)
 {
-	set_sdo_event_record(4u, 1u, "OLD123");
 	atomic_store(&s_block_initial_sdo, true);
 	send_heartbeat(ER_NMT_BOOTUP);
 	TEST_ASSERT_TRUE(wait_for(child_present, 500u));
@@ -1484,7 +1713,6 @@ static void test_table_holds_max_nodes_spread_over_the_id_range(void)
 			      hq_can_subscribe(&s_node_can, &filter,
 					       fake_spread_on_frame, NULL,
 					       &consumer));
-	set_sdo_event_record(4u, 1u, "OLD123");
 	for (index = 0u; index < ARRAY_SIZE(s_spread_ids); index++) {
 		send_node_heartbeat(s_spread_ids[index], ER_NMT_BOOTUP);
 		pump(100u);
@@ -1568,7 +1796,6 @@ static void test_ninth_node_is_rejected_until_a_slot_frees_up(void)
 			      hq_can_subscribe(&s_node_can, &filter,
 					       count_ninth_requests, NULL,
 					       &counter));
-	set_sdo_event_record(4u, 1u, "OLD123");
 	for (index = 0u; index < ARRAY_SIZE(s_spread_ids); index++) {
 		send_node_heartbeat(s_spread_ids[index], ER_NMT_BOOTUP);
 		pump(100u);
@@ -1850,8 +2077,9 @@ static void test_failed_publish_is_retried_with_online_and_events(void)
 	hq_integration_stub.child_event_failures_left = 100000;
 	hq_integration_stub.child_online_failures_left = 100000;
 	send_state();
-	send_event(5u, 1u, "ABC123");
-	pump(30u);
+	send_event(1u, "ABC123");
+	/* Long enough for the gateway to read the whole record. */
+	pump(150u);
 	atomic_fetch_add(&s_now_ms, 2000u);
 	pump(30u);
 	TEST_ASSERT_TRUE(child_online());
@@ -1913,11 +2141,17 @@ int main(void)
 	RUN_TEST(test_truncated_state_frame_is_ignored);
 	RUN_TEST(test_lost_events_are_reported_in_the_child_state);
 	RUN_TEST(test_sdo_response_frame_is_not_decoded_as_state);
-	RUN_TEST(test_event_record_seq_change_publishes_child_events);
+	RUN_TEST(test_event_fifo_change_publishes_child_events);
+	RUN_TEST(test_burst_of_events_is_published_in_order);
+	RUN_TEST(test_events_queued_before_identification_are_published);
+	RUN_TEST(test_lost_acknowledge_does_not_publish_twice);
+	RUN_TEST(test_command_is_served_between_the_records_of_a_burst);
+	RUN_TEST(test_node_reboot_in_the_middle_of_a_burst);
+	RUN_TEST(test_overflow_of_the_node_is_in_the_child_state);
 	RUN_TEST(test_operational_entry_tpdo_is_not_needed_for_initial_state);
-	RUN_TEST(test_state_frame_is_accepted_before_event_watermark);
+	RUN_TEST(test_state_frame_is_accepted_while_the_fifo_is_read);
 	RUN_TEST(test_generated_empty_uid_is_published_as_empty_text);
-	RUN_TEST(test_generated_state_entity_reads_event_record_over_sdo);
+	RUN_TEST(test_generated_table_reads_the_event_fifo);
 	RUN_TEST(test_controller_heartbeat_controls_can_forwarding);
 	RUN_TEST(test_game_command_updates_entity_and_every_node);
 	RUN_TEST(test_game_command_replays_to_late_and_reconnected_nodes);

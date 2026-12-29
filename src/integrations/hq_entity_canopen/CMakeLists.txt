@@ -7,6 +7,8 @@ if(ESP_PLATFORM)
     SRCS ${HQ_ENTITY_CANOPEN_SOURCES}
     INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
     REQUIRES hq_entity hq_can hq_canopen
+    # esp_random() for the boot id.
+    PRIV_REQUIRES esp_hw_support
   )
 else()
   add_library(hq_entity_canopen STATIC ${HQ_ENTITY_CANOPEN_SOURCES})
