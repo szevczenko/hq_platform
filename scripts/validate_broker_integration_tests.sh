@@ -53,7 +53,9 @@
 #                                   the availability of the session at both ends
 #                                   (broker last will on an unclean kill,
 #                                   `offline` published by
-#                                   hq_integration_deinit() on a clean shutdown)
+#                                   hq_integration_deinit() on a clean shutdown),
+#                                   child commands and removal, and the
+#                                   re-announcement of children after a reconnect
 #   * hq_nodered_broker_tests --acl plaintext Mosquitto on 127.0.0.1:1892 with
 #                                   the ACL tests/hq_nodered/nodered_acl.json
 #                                   (gateway and child prefixes only): child
@@ -647,7 +649,7 @@ EOF
                 skip "hq_nodered_broker_tests found no broker (exit 77); not run"
             else
                 validate_unity_result "hq_nodered_broker_tests" \
-                    "$NR_BROKER_BIN" "$nrb_rc" "$nrblog" 4
+                    "$NR_BROKER_BIN" "$nrb_rc" "$nrblog" 6
             fi
         fi
         docker rm -f "$NR_BROKER" >/dev/null 2>&1
