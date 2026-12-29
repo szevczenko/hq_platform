@@ -738,7 +738,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes, tools gate passes.
 
-## [ ] TASK-682 — Gateway reads the event FIFO
+## [x] TASK-682 — Gateway reads the event FIFO
 
 Requirements:
 - `src/integrations/hq_can_gateway/er_gateway_child.c`: on a change of the newest event `seq` in the TPDO, read and acknowledge records until the FIFO is empty (one SDO transfer at a time, shared with commands), publish each as a child event with `event_id` = `<device_id>-<boot of node>-<seq>`,
