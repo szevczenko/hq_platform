@@ -49,13 +49,19 @@ the topic namespace and the MQTT client id and user name; `site_id` defaults to
 `default`. Both are validated against the topic alphabet (`a-z`, `0-9`, `_`,
 `-`).
 
-On **every** connect the device publishes, in this order and retained:
+On **every** connect the bridge first finishes pending child removals (`offline`
+and the empty retained clears of each tombstone). Then the device publishes, in
+this order and retained:
 
 1. `meta` — `{v, device_type, contract_rev, fw_version, name, entities}` from
    the contract identity of the configuration (`meta_entities_json` is the
    `entities` array, `[]` when absent);
 2. `availability` = `online`;
 3. the last state document of the device, when there is one.
+
+The announcements of the children follow, and then the child events that were
+refused earlier. What the transport did not take stays pending and is retried
+by the worker task in the same order.
 
 The state is retained by the broker, so a consumer that starts later rebuilds
 the same view from the three documents. The availability topic has the broker

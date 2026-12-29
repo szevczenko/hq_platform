@@ -101,9 +101,8 @@ the device contracts on the command line, and `contracts/entities/`) into one
 catalogue document. The first definition of a type or profile identifier wins.
 
 The CANopen object-dictionary mapping of the same entities, commands and
-parameters is added later by the CAN backlog (ARCH-12), which extends
-the device schema with a `canopen` section and the generator with the
-object-dictionary sources. It is deliberately not part of the format yet.
+parameters is derived by the generator (`docs/CAN.md`); the optional `canopen`
+section of a device descriptor (3.7) holds what cannot be derived.
 
 ## 3. Device contract (version 2)
 
@@ -134,6 +133,7 @@ entities:                    # at least one entity instance
     type: input
 commands: [...]              # device-level commands (may be empty)
 parameters: [...]            # device-level parameters (may be empty)
+canopen: {...}               # optional, see 3.7
 ```
 
 ### 3.1 Entities and entity types
@@ -245,8 +245,11 @@ is rejected. An entity type may declare `reset` or `game`: its wire name is
 listed under `device_commands` of the catalogue.
 
 Fail-safe is a latch. `reset` clears it, and so may the application (its
-heartbeat watchdog, when the heartbeat returns) while the game is still active. Clearing the latch moves no
-output and does not change whether the game is active. While it is latched,
+heartbeat watchdog, when the heartbeat returns) while the game is still active.
+Clearing the latch moves no output and does not change whether the game is
+active. Loss of the heartbeat sets the latch and keeps the game active; after a
+`reset` with the heartbeat still missing, the latch is set again one timeout
+later. While it is latched,
 `set` and `pulse` of an `output` entity are rejected with code `failsafe`;
 `configure` stays allowed and a changed parameter of an entity is applied to
 its fail-safe position at once.
@@ -366,8 +369,8 @@ document from every entity directory:
 `entity_types` maps a type identifier to the full entity type document;
 `profiles` maps a profile identifier to the merged profiles of the entity
 directories (first definition wins). The document is validated against
-`contracts/catalog.schema.json` before it is written. Node-RED catalogue
-loading and hot reload are planned separately (TASK-653).
+`contracts/catalog.schema.json` before it is written. The Node-RED package that
+loads the catalogue is not implemented yet.
 
 ### 3.6 Validation rules
 
@@ -377,8 +380,8 @@ loading and hot reload are planned separately (TASK-653).
 2. `schema_version` is 2 - a version 1 document (inline entity definitions)
    fails with a message that names its version;
 3. the document matches `contracts/devices/schema.json` (shape, required
-   members, value domains, unknown members rejected - a new section such as
-   `canopen` must be added to the schema first);
+   members, value domains, unknown members rejected - a new section must be
+   added to the schema first);
 4. every entity `type` resolves to a type document: the `--entities-dir`
    directories, the `entities/` directory of the device's contract tree and
    the repository `contracts/entities/` are searched in this order;
@@ -402,6 +405,30 @@ All findings of a document are reported in one error, not only the first one.
 Entity types are validated by the same rules in `tools/codegen/entity_type.py`
 (against `contracts/entities/schema.json`), profiles and catalogues by
 `tools/codegen/catalog.py` (against `contracts/catalog.schema.json`).
+
+### 3.7 The `canopen` section
+
+Optional, and only read by the CANopen outputs of the generator. Every member is
+optional and unknown members are rejected.
+
+```yaml
+canopen:
+  vendor_id: 0x1234              # identity 0x1018:1, default 0
+  product_code: 0x42             # identity 0x1018:2, default: hash of device.id
+  extra_tpdo_cob_ids: [0x1C0]    # COB-ID bases of TPDO5 onwards, in TPDO order
+  tpdo_event_timer_ms: 1000      # default 1000, 0 = off, at most 65535
+```
+
+| Member | Range | Meaning |
+| --- | --- | --- |
+| `vendor_id` | 0..4294967295 | CANopen vendor ID |
+| `product_code` | 0..4294967295 | overrides the default: the first 8 hex digits of SHA-256 of `device.id` |
+| `extra_tpdo_cob_ids` | list of 11-bit bases | needed when the mapping has more than four TPDOs; the accepted bases are listed in `docs/CAN.md` |
+| `tpdo_event_timer_ms` | 0..65535 | period after which an unchanged TPDO is repeated |
+
+The revision number of the identity is `contract_rev`, so it has no member. The
+CAN node id is not part of the contract: the node takes it at run time. All
+members written in a contract are part of `contract_rev`.
 
 ## 4. MQTT contract
 
@@ -572,12 +599,18 @@ message:
 ```
 
 * `failsafe` is true while the device is in its fail-safe state after the loss
-  of the game controller; a reset clears it;
+  of the game controller; a `reset` clears it, and so does a returning heartbeat
+  while the game is active;
 * `entities` maps every entity instance identifier of the contract to the named
   state fields of that instance;
 * `params`, when present, carries the configuration parameters, keyed by
   `<entity>.<parameter>` for an entity parameter and by the plain identifier for
-  a device parameter.
+  a device parameter;
+* `events_lost` (`{"count": n}`) is an extra member of `entities` of a CAN
+  child whose event FIFO overflowed (`docs/CAN.md`);
+* `rejected_nodes` (node ids without a slot) and `oversize_state_nodes` (how
+  many nodes have a state too large to publish) are members a CAN gateway adds
+  to its own document.
 
 #### 4.3.3 Command names
 
@@ -637,7 +670,10 @@ twice; `seq` and `event_id` are what makes it de-duplicable:
 * `event_id` is `<boot id>-<seq>`. The boot id identifies the start of the
   device (in `hq_nodered` a random number drawn at `hq_integration_init()`, in
   eight hex digits), so the first event after a restart is not de-duplicated as
-  an event of the previous boot.
+  an event of the previous boot;
+* the `data` of an event of a CAN child also holds an `event_id`,
+  `<device_id>-<node boot id>-<seq>` (`docs/CAN.md`), which stays the same when
+  the gateway reads the record again; de-duplicate CAN events on it.
 
 #### 4.3.6 `health`: periodic liveness and diagnostics
 
@@ -705,6 +741,29 @@ python tools/codegen/validate.py
 python tools/codegen/validate.py --contracts product/ --entities-dir shared/entities
 ```
 
+Options of `generate.py`:
+
+| Option | Meaning |
+| --- | --- |
+| `DEVICE.yaml ...` | device contracts to generate from |
+| `--out DIR` | write `hq_mqtt_topics.h` and `hq_contract_<id>.h` |
+| `--canopen-od DIR` | write `OD.c`, `OD.h` and `hq_contract_<id>_canopen.h`; exactly one device |
+| `--gateway-table FILE` | write one gateway decode table header for all given devices; at least one device |
+| `--catalog FILE` | write the Node-RED catalogue; needs no device |
+| `--asyncapi PATH` | MQTT contract used with `--out`, default `contracts/mqtt.asyncapi.yaml` |
+| `--entities-dir DIR` | extra entity type directory, repeatable (2.1) |
+| `-h`, `--help` | print the options |
+
+At least one device or `--catalog` is required, and a device needs `--out`,
+`--canopen-od` or `--gateway-table`.
+
+```bash
+# object dictionary of one CAN node and the gateway table of two node types
+python tools/codegen/generate.py contracts/devices/er_multi_io.yaml --canopen-od build/gen/canopen
+python tools/codegen/generate.py contracts/devices/er_multi_io.yaml \
+    contracts/devices/er_rfid_node.yaml --gateway-table build/gen/hq_can_gateway_table.h
+```
+
 Both tools resolve an entity `type` through the `--entities-dir` directories,
 then the `entities/` directory of the device's contract tree
 (`contracts/entities/` for the repository), then the repository
@@ -723,6 +782,8 @@ and profile document of the entity directories, and the MQTT contract.
 | `HQ_MQTT_TOPIC_COUNT` | Number of topics |
 | `HQ_MQTT_TOPIC_<CHANNEL>` | Topic template of one channel, e.g. `HQ_MQTT_TOPIC_DEVICE_STATE` |
 | `hq_mqtt_topic_meta_t`, `hq_mqtt_topic_table()` | Table of name, template, QoS and retention |
+
+`--canopen-od` and `--gateway-table` outputs are described in `docs/CAN.md`.
 
 `hq_contract_<id>.h` (from one device descriptor, includes the topic header):
 
@@ -827,8 +888,7 @@ compile-and-run check of the generated header.
 
 ## 7. Extending the format
 
-1. **New member of a device descriptor** (for example the `canopen` section of
-   ARCH-12): add it to `contracts/devices/schema.json`, extend
+1. **New member of a device descriptor**: add it to `contracts/devices/schema.json`, extend
    `tools/codegen/contract.py` (model plus semantic checks) and
    `tools/codegen/cheader.py` (rendering), and add tests. The schema rejects
    unknown members on purpose, so a document cannot carry a section the

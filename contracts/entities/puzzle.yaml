@@ -1,8 +1,7 @@
 # Entity type contract: puzzle (escape-room POC).
 #
 # Format: docs/CONTRACTS.md. Schema: contracts/entities/schema.json.
-# The state, events, commands and parameters are the puzzle entity and
-# commands of contracts/devices/puzzle_rfid.yaml.
+# contracts/devices/puzzle_rfid.yaml instantiates this type.
 
 schema_version: 1
 

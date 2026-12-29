@@ -41,8 +41,18 @@ the identity at the first heartbeat of a node in any NMT state, so nodes that
 already run when the gateway starts are found, and again at every boot-up. A
 failed identification is repeated while the node is heard, after 1 s, 2 s, 4 s
 and so on up to 30 s; the node keeps its slot meanwhile, until it falls silent
-and another node needs the slot. A second test node has a separately generated identity and
-COB-ID set because CANopenNode and its object dictionary are process-wide.
+and another node needs the slot. Every node runs the same object dictionary; the
+COB-ID bases in it get the node id added at run time. The dictionary is
+process-wide, so a process runs one CANopen node.
+
+The gateway serves node ids 1..31 and at most 8 nodes. A node without a slot is
+listed in `rejected_nodes` of the gateway's state; when the table is full, a
+silent node gives up its slot to a waiting one.
+
+The product code of a node is the first 8 hex digits of SHA-256 of the contract
+id, and its revision is `contract_rev`. A node with a known product code but
+another revision is published with `"revision_mismatch": true` in its meta, and
+its commands are answered with code `revision_mismatch`.
 
 ## MQTT entity and child-device path
 
@@ -119,7 +129,10 @@ ER_CAN_IFACE=vcan0 ER_MQTT_URL=mqtt://127.0.0.1:1883 \
 ```
 
 Use separate terminals for the node and gateway. `ER_NODE_ID` (1..127) selects the
-CANopen node id at run time; every node runs the same binary. The direct MQTT application uses
+CANopen node id of the POSIX node at run time; every node runs the same binary,
+and the gateway serves only 1..31. The ESP node stores its id in NVS: set it
+with the console command `node-id <1..31>` and restart (`node-id` alone shows
+it; the default is `CONFIG_ER_NODE_ID`, 1). The direct MQTT application uses
 `ER_DEVICE_ID` (default `multi_io1`), `ER_SITE`, `ER_ROOM`, `ER_MQTT_URL`, and
 `ER_HB_TIMEOUT_MS`; it does not need SocketCAN.
 
@@ -155,6 +168,17 @@ TWAI pins of the target file into their defconfig at configure time
 (`esp/target_pins.cmake`), so change them there, not with `menuconfig`. The root
 project does the same for the `escape_room_{node,gateway}_esp` profiles. An
 existing `sdkconfig` keeps its GPIO values; delete it to take new defaults.
+
+`defconfig/esp_can.defconfig` (the CAN demo profile, not these projects) keeps
+TWAI TX on GPIO5, which is a strapping pin on esp32, to match the bench wiring.
+
+An existing `sdkconfig` also hides other changed defaults:
+
+- the root project now uses `partitions.csv` (4 MB flash, two OTA slots);
+  delete an existing root `sdkconfig` to pick up the new partition table;
+- an existing gateway project `sdkconfig` keeps the old
+  `CONFIG_ER_GATEWAY_GM_TIMEOUT_MS=0` (the gateway acts as the game master)
+  until it is regenerated: delete it, or set the value in `menuconfig`.
 
 Flashing the CAN node, direct Wi-Fi node, and gateway images, CAN wiring, broker
 discovery, commands, and heartbeat loss are covered by the

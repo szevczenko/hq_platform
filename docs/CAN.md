@@ -12,13 +12,17 @@ The TWAI controller works at logic level: a CAN transceiver is always needed.
 
 | ESP32 pin (`esp_can` profile) | Transceiver | Notes |
 | ------------------- | ----------- | ----- |
-| GPIO5 (`CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO`) | TXD (labelled CAN TX on Waveshare boards) | the Kconfig default is 17 |
+| GPIO5 (`CONFIG_HQ_HAL_CAN_TWAI_TX_GPIO`) | TXD (labelled CAN TX on Waveshare boards) | the Kconfig default is 17; a strapping pin on esp32, see below |
 | GPIO4 (`CONFIG_HQ_HAL_CAN_TWAI_RX_GPIO`) | RXD (labelled CAN RX on Waveshare boards) | the Kconfig default is 18 |
 | 3V3 | VCC | use a 3.3 V transceiver (e.g. SN65HVD230); a 5 V TJA1050 needs a level shifter on RXD |
 | GND | GND | common ground with the other node |
 
 CANH/CANL go to the other node (CANH-CANH, CANL-CANL). The bus needs a 120 ohm
 termination at each of its two ends.
+
+`defconfig/esp_can.defconfig` keeps TWAI TX on GPIO5, which is a strapping pin
+on esp32, to match the bench wiring. On a new board prefer a pin without a
+strapping function.
 
 On a WROVER module or board (e.g. ESP-WROVER-KIT) GPIO16 and GPIO17 belong to
 PSRAM, and GPIO18 is shared with the LCD and the camera connector: choose other
@@ -151,6 +155,11 @@ is tracked and the gateway still writes `game` to it.
 | `0x2200 + k` | command `k` | write-only trigger at subindex 1, parameters at 2..N |
 | `0x2300 + k` | parameter `k` | read/write value at subindex 1 |
 
+Decision: every command and every parameter has an object of its own, allocated
+per item (`0x2200 + k`, `0x2300 + k`) from the declaration order. There is no
+shared command or parameter object that carries a selector, so the index alone
+names the item and each subindex keeps one fixed data type.
+
 Commands are numbered in device declaration order followed by each entity's
 commands in entity declaration order. The implicit commands have no command
 record: `configure` writes the selected parameter object directly, `game` writes
@@ -225,23 +234,6 @@ entity objects; no entity may have that id.
 The gateway decodes at most 8 entity TPDOs, so a contract that needs more is
 rejected; the FIFO TPDO does not count. It does count towards the COB-ID bases
 of `canopen.extra_tpdo_cob_ids`.
-
-An entity with state fields uses a TPDO containing those fields, packed without
-padding at consecutive byte offsets. A `uid` state field fills 8 bytes, so it
-gets a TPDO of its own, after the one with the other state fields.
-An entity with no state but with events uses a TPDO containing `seq`, `code`
-and `data` at offsets 0, 1 and 2. If an entity has both, state takes precedence
-and its event record remains available by SDO. An entity with neither has no
-TPDO. The RFID reader therefore has two TPDOs: `present`, then `uid`.
-
-The scalar widths used for packing are boolean 1 byte, `uint`/`int`/`float` 4
-bytes, and enum 1, 2 or 4 bytes according to its value count. A string state is
-accepted only when its field ID is `uid`. Other string event data occupies 6
-bytes. Command and parameter strings are SDO-only;
-their mapping size is `None` because the contract format declares no string
-length. A state payload over 8 bytes (without `uid`), event payload over its data area, non-`uid`
-string state, or exhausted index/subindex range is rejected with a
-`ContractError` naming the entity, command or event.
 
 #### Events in the gateway
 

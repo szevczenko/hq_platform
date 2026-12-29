@@ -1371,7 +1371,7 @@ def test_generated_headers_keep_the_consumed_entity_and_state_symbols(tmp_path):
     assert "HQ_CONTRACT_PUZZLE_RFID_STATE_LOCK_ON = 4" in puzzle
     assert "HQ_CONTRACT_PUZZLE_RFID_STATE_LOCK_LEVEL = 5" in puzzle
     assert "HQ_CONTRACT_PUZZLE_RFID_STATE_LOCK_LEVEL_UNIT" in puzzle
-    assert "HQ_CONTRACT_PUZZLE_RFID_CMD_SOLVE_PARAM_REASON_DEFAULT_NAME" in puzzle
+    assert "HQ_CONTRACT_PUZZLE_RFID_CMD_PUZZLE_SOLVE_PARAM_REASON_DEFAULT_NAME" in puzzle
     assert "HQ_CONTRACT_PUZZLE_RFID_PARAM_TIMEOUT_MS_DEFAULT" in puzzle
     assert "HQ_CONTRACT_PUZZLE_RFID_PARAM_LOCK_TYPE_VALUES" in puzzle
     assert '.id = "lock_level"' in puzzle

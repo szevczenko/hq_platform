@@ -1,6 +1,7 @@
 # Escape room — POC architecture
 
-Status: proposal, 2026-12-18. Not implemented. This document fixes the shape of
+Status: proposal of 2026-12-18. The firmware side is implemented; the Node-RED
+package (§7, §8) is not. This document fixes the shape of
 the proof of concept for the escape-room product family, says what belongs in
 `hq_platform` and what belongs in a product repository, and lists the work
 packages in the format of `docs/ARCHITECTURE_BACKLOG.md` §2.4. Decisions marked
@@ -178,7 +179,7 @@ Consequences for the contract format (work package ER-02):
 
 | Field | Source |
 | --- | --- |
-| `device_id` | `<prefix>-<12 hex digits of the base MAC>`, the same rule for CAN and Wi-Fi nodes. For a CAN node the gateway reads it from the CANopen identity object `0x1018` |
+| `device_id` | Wi-Fi node and gateway on ESP: `<prefix>-<12 hex digits of the base MAC>`. CAN node: `<prefix>-<8 hex digits of the serial number>`, built by the gateway from the CANopen identity object `0x1018`; the ESP node takes the serial from the low four octets of its base MAC |
 | `device_type` | The device contract identifier |
 | `contract_rev` | Hash of the device contract and its entity types, generated at build time |
 | `fw_version` | `hq_device_info` |
@@ -250,32 +251,37 @@ the game-controller heartbeat.
 | `hq/v1/<site>/<device>/health` | device → | no |
 | `hq/v1/<site>/<room>/gm/heartbeat` | Node-RED → | no |
 
-The `puzzle_*` channels (`.../<room>/<device>/puzzle/<id>/...`) are superseded
-by child devices. They stay in the contract until the reference gateway no
-longer uses them, then they are removed with a contract version bump.
+The `puzzle_*` channels (`.../<room>/<device>/puzzle/<id>/...`) were superseded
+by child devices and removed with contract 3.0.0.
 
-Open point for ER-02: `state_payload` in the AsyncAPI document is one entity
-per message (`entity`, `values`), while `hq_integration_publish_state()`
-publishes one document for the whole device. The package picks one; the
-proposal is one retained document per device with an object per entity,
-because a retained topic holds one message.
+`state` is one retained document per device with an object per entity, because
+a retained topic holds one message.
 
 ### 5.3 Commands
 
 - Node-RED sets `command_id` (idempotency key), `corr_id` and `expires_at`.
 - The device keeps the last N `command_id` values and answers a duplicate with
   the stored result without executing it again.
-- Every command gets a result on `/res` with `corr_id`, `ok`, `code`.
+- Every command gets a result on `/res` with `corr_id`, `ok`, `code`, also an
+  unknown command and a command that is never completed (`timeout`). `code` is
+  always a string; the list is in `docs/CONTRACTS.md` §4.3.
+- Every device has the implicit commands `configure`, `game` (`active: bool`)
+  and `reset`. The game is active only after `game {active: true}`; a heartbeat
+  alone never makes it active.
+- While the fail-safe latch is set, `set` and `pulse` are rejected with code
+  `failsafe`. `configure` stays allowed, and a changed `failsafe` parameter is
+  applied at once.
 - The command node in Node-RED has a timeout; no result within it is an error
   output, not a silent drop.
 - Wall clock: the device takes the time from `ts` of the game-controller
   heartbeat. Before the first heartbeat `expires_at` is not checked. No NTP
-  server is needed on the local network. (proposed)
+  server is needed on the local network.
 
-On CAN a command is an SDO write or an RPDO to the object the entity maps to;
-the gateway produces the `/res` message from the SDO response or from the state
-change it observes. One RPDO has one receive slot (F-13), so commands that must
-not coalesce use SDO.
+On CAN a command is an SDO write; commands are not mapped to RPDOs. The node
+validates it in the write, and the gateway produces the `/res` message from the
+SDO response: success means that the node accepted the command. A node that is
+not NMT operational aborts with `0x08000021` (reported as `sdo_abort`), and the
+fail-safe latch with `0x08000022` (reported as `failsafe`).
 
 ### 5.4 Liveness and fail-safe
 
@@ -284,17 +290,21 @@ Node-RED game node ──gm/heartbeat (MQTT, 1 s)──► gateway ──CAN hea
                    └────────────────────────────► Wi-Fi nodes (subscribe directly)
 ```
 
-- Every node runs `hq_liveness` on the heartbeat it receives.
-- The watchdog counts only while a game is running, as in the reference node
-  today: a node that boots before the controller unlocks nothing.
-- On timeout every output goes to its stored `failsafe` parameter and the
-  state carries a `failsafe` flag.
-- POC behaviour **(owner)**: losing Node-RED ends the game. The gateway is
-  built with `gm_timeout_ms > 0`, so it stops forwarding the heartbeat and the
-  CAN nodes time out too. After a restart Node-RED finds the flags and shows
-  the game as aborted; the operator resets.
+- Every node has one application watchdog (`hq_liveness`) on the heartbeat it
+  receives. It counts only while the game is active: a node that boots before
+  the controller unlocks nothing.
+- On timeout every output goes to its stored `failsafe` parameter, the state
+  carries the `failsafe` flag and the game stays active.
+- Fail-safe is a latch. It is cleared by `reset`, or by a heartbeat that returns
+  while the game is active. Clearing it moves no output and does not change the
+  game-active flag. After a `reset` with no heartbeat the latch is set again.
+  The rule is the same on CAN and on MQTT.
+- POC behaviour: losing Node-RED stops the game on every node. The gateway
+  forwards the CAN heartbeat only while the controller heartbeat is younger
+  than `gm_timeout_ms` (default 3000), so the CAN nodes time out too.
 - Later: the gateway keeps the game alive (`gm_timeout_ms = 0` plus a scenario
-  it can run). Nothing in the node changes.
+  it can run). Nothing in the node changes. `0` can already be chosen: the
+  gateway then always sends the CAN heartbeat.
 
 ### 5.5 Security in the POC
 
@@ -362,21 +372,31 @@ backend must cover both.
 
 ### 6.3 CANopen mapping
 
-- The device contract gets a `canopen` section (planned since ARCH-12); the
-  generator writes the object dictionary. The hand-written `canopen/OD.c` goes
-  away.
-- Entity state maps to TPDOs sent on change and on an event timer; commands map
-  to SDO or RPDO as in §5.3.
-- `rfid_reader.uid` in the POC: a length byte and up to 7 raw bytes in one TPDO,
+The details are in `docs/CAN.md`.
+
+- The generator writes the object dictionary from the device contract; the
+  optional `canopen` section is described in `docs/CONTRACTS.md` §3.7.
+- Entity state maps to TPDOs sent on change and on an event timer. Commands and
+  parameters are SDO only, one object per command and per parameter.
+- Events are queued in an event FIFO at `0x2004`. A TPDO carries the newest
+  `seq` and the count of lost events; the gateway reads the records by SDO and
+  acknowledges each. The node boot id is at `0x2004:9`, the gateway puts
+  `event_id` into the event `data`, and lost events show in the child state as
+  `"events_lost": {"count": n}`.
+- `rfid_reader.uid`: a length byte and up to 7 raw bytes in a TPDO of its own,
   lowercase hex on MQTT. That covers the 4-byte and 7-byte identifiers of the
   cards an RC522 reads; 10-byte identifiers are refused on CAN and are a
   documented limit.
-- Identity object `0x1018`: vendor, product code = contract identifier hash,
-  revision = `contract_rev`, serial = MAC-derived. The gateway reads it by SDO
-  when a node boots and knows from its compiled-in table of device contracts
-  how to decode that node. A node with an unknown product code is published
-  with `meta` only, flagged "unsupported by this gateway".
-- Node id in the POC: a Kconfig or stored value. LSS stays in F-13.
+- Identity object `0x1018`: vendor, product code = first 8 hex digits of SHA-256
+  of the contract id, revision = `contract_rev`, serial = MAC-derived on ESP.
+  The gateway reads it by SDO and knows from its compiled-in table of device
+  contracts how to decode the node. A node with an unknown product code is
+  published with `meta` only, flagged `unsupported`; a known product code with
+  another revision is flagged `revision_mismatch`.
+- The node id is set at run time and is never generated into the object
+  dictionary: NVS (console command `node-id`, default `ER_NODE_ID` of Kconfig)
+  on ESP, the `ER_NODE_ID` environment variable on POSIX. The gateway serves
+  ids 1..31. LSS stays in F-13.
 
 ### 6.4 Targets
 
@@ -539,6 +559,20 @@ Confirmed by the owner on 2026-12-18:
 | D3 | No node-local reactions in the POC |
 | D4 | RFID reader: RC522, Iduino ME138 module |
 | D5 | The integration is named `hq_nodered` (`HQ_INTEGRATION_NODERED`) |
+
+Decisions of the review of 2026-12-28 (R1–R4 confirmed by the owner, R1 as
+amended by the owner; R5–R8 proposed by the architect), all implemented:
+
+| Id | Decision |
+| --- | --- |
+| R1 | Fail-safe is a latch. It is cleared by the device command `reset`, or by the application watchdog when the controller heartbeat returns while the game is still active. Clearing the latch moves no output and does not change the game-active flag. Same rule on CAN and on MQTT |
+| R2 | While the latch is set, commands that drive an output (`set`, `pulse`) are rejected with code `failsafe`. `configure` stays allowed and a changed `failsafe` parameter is applied immediately |
+| R3 | `game` (`active: bool`) and `reset` are implicit device-level commands of every device, like `configure`. The game is active only after `game {active:true}`; a heartbeat alone never makes it active |
+| R4 | CANopen identity: product code = first 8 hex digits of SHA-256 of the contract id, revision = `contract_rev` |
+| R5 | The node id of a CAN node is set at run time (stored value, Kconfig default), never generated into the object dictionary |
+| R6 | The RFID uid travels on CAN as raw bytes (length + up to 7 bytes) and as a lowercase hex string on MQTT |
+| R7 | Every command gets a result on `/res`, including unknown commands and commands that never complete. `code` is always a string |
+| R8 | The gateway forwards the CAN game-master heartbeat only while the controller heartbeat is fresh, by default (3000 ms). `0` stays available as an explicit choice |
 
 Still an assumption:
 

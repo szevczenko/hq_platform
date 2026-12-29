@@ -1,11 +1,11 @@
-# Migration baseline (M0 / TASK-004) and post-M2/M3 state
+# Migration baseline (M0 / step 004) and post-M2/M3 state
 
 Reference results of the POSIX profiles, the unit-test suite, the size of the
 `osal_tests` binary and the `tools/check_deps.py` report, recorded **before**
 the structural changes of the migration (M0 exit criterion: *"baseline
 zielony"*, see `docs/archive/MIGRATION_PLAN.md`, section 4). The later sections record
 the same checks after the M2 decoupling stage, the M3 move/rename stage
-(TASK-017, TASK-018) and, in the **Final state (M6 / TASK-026)** section, the
+(step 017, step 018) and, in the **Final state (M6 / step 026)** section, the
 completed layering, the example projects and the image size report of the
 layout documented in `docs/ARCHITECTURE.md`.
 
@@ -13,14 +13,14 @@ Every number below was produced on this tree with the commands listed next to
 it; re-running them reproduces the stated results.
 
 The second part of this document (**Post-M2 state**) records the same checks
-after the decoupling stage (M2, TASK-009 … TASK-016), when the dependency
+after the decoupling stage (M2, steps 009 … 016), when the dependency
 graph reaches zero violations and the checker runs in blocking mode.
 
 ## Environment
 
 | Item | Value |
 | --- | --- |
-| Git commit | `3347ce4` (branch `migration`, last commit before TASK-004) |
+| Git commit | `3347ce4` (branch `migration`, last commit before step 004) |
 | Host | `Linux 7.2.10-200.fc44.x86_64` |
 | Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
 | CMake / CTest | 4.3.0 / 4.3.0 |
@@ -194,9 +194,9 @@ plan removes the `osal -> mongoose` dependency and the direct `cmd ->
 
 ---
 
-# Post-M2 state (TASK-016)
+# Post-M2 state (step 016)
 
-The same checks after the decoupling stage (M2 = TASK-009 … TASK-016). Two
+The same checks after the decoupling stage (M2 = steps 009 … 016). Two
 things changed compared with the M0 baseline:
 
 * `tools/check_deps.py` runs in **blocking mode** (`--strict`): in
@@ -217,7 +217,7 @@ things changed compared with the M0 baseline:
 
 | Item | Value |
 | --- | --- |
-| Git commit | `b2132c9` (branch `migration`, last commit before TASK-016) |
+| Git commit | `b2132c9` (branch `migration`, last commit before step 016) |
 | Host | `Linux 7.2.10-200.fc44.x86_64` |
 | Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
 | CMake / CTest | 4.3.0 / 4.3.0 |
@@ -257,7 +257,7 @@ Strict mode: no violations.
 
 Compared with the M0 baseline the `osal -> mongoose` edge and the direct
 `cmd -> {wifi, mongoose, thingsboard}` edges are gone (`hq_ota_http` and
-`hq_mqtt` were extracted in TASK-009 … TASK-015, `hq_cmd` registers the module
+`hq_mqtt` were extracted in steps 009 … 015, `hq_cmd` registers the module
 commands through providers). The five baseline violations are resolved, so the
 checker is a gate and not a report.
 
@@ -392,7 +392,7 @@ baseline: 30 tests). The six additional tests are the ones M2 introduced
 
 ---
 
-# Post-M3 state (TASK-017 / TASK-018)
+# Post-M3 state (step 017 / step 018)
 
 Stage M3 moved every component into its layer directory and applied the `hq_`
 prefix:
@@ -415,7 +415,7 @@ unit-test set, the dependency graph and the profiles are unchanged.
 
 | Item | Value |
 | --- | --- |
-| Git commit | `e559c0e` (branch `migration`, TASK-018, the tree this section describes) |
+| Git commit | `e559c0e` (branch `migration`, step 018, the tree this section describes) |
 | Host | `Linux 7.2.10-200.fc44.x86_64` |
 | Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
 | CMake / CTest | 4.3.0 / 4.3.0 |
@@ -508,12 +508,12 @@ The `osal_tests` binary remains **170 952 B** (`text` 132 160, `data` 1 456,
 
 ---
 
-# Final state (M6 / TASK-026)
+# Final state (M6 / step 026)
 
 The final state of the migration: the layer layout of M3, the domain and
 integration components of M4/M5, the example projects and their profiles, and
 the CI quality gate of M6. Everything below was produced on the tree of
-TASK-025 (`1b7e060`), which is the code state TASK-026 documents.
+Step 025 (`1b7e060`), which is the code state step 026 documents.
 
 Compared with the post-M3 section, M4/M5 added `hq_safety`, `hq_puzzle`,
 `hq_homeassistant` and the three example projects with their profiles
@@ -525,7 +525,7 @@ Compared with the post-M3 section, M4/M5 added `hq_safety`, `hq_puzzle`,
 
 | Item | Value |
 | --- | --- |
-| Git commit | `1b7e060` (branch `migration`, TASK-025; TASK-026 documents this tree) |
+| Git commit | `1b7e060` (branch `migration`, step 025; step 026 documents this tree) |
 | Host | `Linux 7.2.10-200.fc44.x86_64` |
 | Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
 | CMake / CTest | 4.3.0 / 4.3.0 |
@@ -788,20 +788,20 @@ does not depend on the network stack.
 | `osal_tests` size | 171 000 B |
 | Layer layout | `core`, `hal`, `io`, `domain`, `connectivity`, `integrations`, `tools` (fieldbus deferred) |
 
-# Home Assistant enablement (TASK-027–TASK-035)
+# Home Assistant enablement (steps 027–035)
 
 The Home Assistant product-enablement plan (`docs/archive/0002-ha-product-enablement.md`)
 landed on top of the M6 tree and closed the three gaps that blocked the
 `hq_led_lamp` migration: the verified-mTLS transport composition (G1), the
 broker last will (G2) and the dimmable light entity (G3). This section records
-the checks the closeout (TASK-035) ran, so the numbers above stay the M6
+the checks the closeout (step 035) ran, so the numbers above stay the M6
 baseline and this section is the HA baseline the product pins.
 
 ## Environment
 
 | Item | Value |
 | --- | --- |
-| Git commit | the TASK-035 commit (see `docs/archive/0002-ha-product-enablement.md`, "Closeout (TASK-035)") |
+| Git commit | the step 035 commit (see `docs/archive/0002-ha-product-enablement.md`, "Closeout (step 035)") |
 | Host | `Linux 7.2.10-200.fc44.x86_64` |
 | Compiler | `cc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2)` |
 | CMake / CTest | 4.3.0 / 4.3.0 |
