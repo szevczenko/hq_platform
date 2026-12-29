@@ -12,6 +12,8 @@
 #include "hal_posix_can.h"
 #include "hal_posix_inspect.h"
 #include "hq_entity_canopen.h"
+#include "301/CO_ODinterface.h"
+#include "OD.h"
 #include "osal_task.h"
 #include "unity.h"
 
@@ -634,6 +636,72 @@ static void test_sdo_reads_and_writes_a_node_parameter(void)
 	TEST_ASSERT_EQUAL_UINT32(100u, sdo_read_expedited(0x1017u, 0u, 2u));
 }
 
+static unsigned int s_param_saves;
+static hq_entity_status_t s_param_save_status;
+
+static hq_entity_status_t mock_param_save(void *context, const char *key,
+					  const hq_entity_value_t *value)
+{
+	(void)context;
+	(void)key;
+	(void)value;
+	s_param_saves++;
+	return s_param_save_status;
+}
+
+/* The write callback of the OD alone, without a step of the node. */
+static void od_write_parameter(uint16_t index, uint8_t subindex, uint8_t value)
+{
+	OD_IO_t io;
+	OD_size_t count = 0u;
+
+	TEST_ASSERT_EQUAL_INT(ODR_OK, OD_getSub(OD_find(OD, index), subindex,
+						&io, false));
+	TEST_ASSERT_EQUAL_INT(ODR_OK, io.write(&io.stream, &value,
+					       sizeof(value), &count));
+}
+
+static void test_parameter_is_saved_by_the_step_not_the_sdo_callback(void)
+{
+	const uint16_t index =
+		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PARAMETER_OUT1_FAILSAFE_INDEX;
+	const uint8_t subindex =
+		HQ_CONTRACT_ER_MULTI_IO_CANOPEN_PARAMETER_OUT1_FAILSAFE_SUBINDEX;
+	const hq_entity_param_store_t store = { .save = mock_param_save };
+	hq_entity_value_t value;
+
+	s_param_saves = 0u;
+	s_param_save_status = HQ_ENTITY_OK;
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_load(&s_device.dev, &store));
+	od_write_parameter(index, subindex, 2u);
+	TEST_ASSERT_EQUAL_UINT(0u, s_param_saves);
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_param_get(&s_device.dev, "out1",
+						  "failsafe", &value));
+	TEST_ASSERT_EQUAL_STRING("hold", value.as.string);
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(1u, s_param_saves);
+	TEST_ASSERT_EQUAL_UINT32(
+		0u, hq_entity_canopen_param_save_failures(&s_device.dev));
+
+	/* A failure is counted; writing the same value saves again. */
+	s_param_save_status = HQ_ENTITY_ERR_STORE;
+	od_write_parameter(index, subindex, 1u);
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT32(
+		1u, hq_entity_canopen_param_save_failures(&s_device.dev));
+	s_param_save_status = HQ_ENTITY_OK;
+	od_write_parameter(index, subindex, 1u);
+	pump(4u);
+	TEST_ASSERT_EQUAL_UINT(3u, s_param_saves);
+
+	/* Stopped before the next step: saved on the way out. */
+	od_write_parameter(index, subindex, 0u);
+	hq_entity_canopen_stop(&s_device.dev);
+	TEST_ASSERT_EQUAL_UINT(4u, s_param_saves);
+}
+
 int main(void)
 {
 	UNITY_BEGIN();
@@ -648,5 +716,6 @@ int main(void)
 	RUN_TEST(test_heartbeat_never_makes_the_game_active);
 	RUN_TEST(test_node_boots_preoperational_and_waits_for_nmt_start);
 	RUN_TEST(test_sdo_reads_and_writes_a_node_parameter);
+	RUN_TEST(test_parameter_is_saved_by_the_step_not_the_sdo_callback);
 	return UNITY_END();
 }

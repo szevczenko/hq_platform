@@ -179,6 +179,8 @@ static command_write_t s_command_writes[COMMAND_WRITES_MAX];
 static atomic_uint s_command_write_count;
 static atomic_uint s_command_abort_code;
 static atomic_bool s_block_command_sdo;
+/* The game flag of each fake node: set by an answered write of 0x2001. */
+static atomic_uint s_node_game[3];
 
 /* One node id per table slot, spread over 1..31; the last one is the highest. */
 static const uint8_t s_spread_ids[] = { 1u, 4u, 9u, 13u, 18u, 22u, 27u, 31u };
@@ -454,6 +456,10 @@ static void fake_node_on_frame(hq_can_t *can, const hal_can_frame_t *frame,
 				response.data[7] = (uint8_t)(abort_code >> 24);
 			} else {
 				response.data[0] = 0x60u;
+				if (index == 0x2001u && node_id <= NODE2_ID) {
+					atomic_store(&s_node_game[node_id],
+						     recorded.data[0]);
+				}
 			}
 			(void)hq_can_send(can, &response, 0u);
 		}
@@ -552,6 +558,9 @@ void setUp(void)
 	atomic_init(&s_command_write_count, 0u);
 	atomic_init(&s_command_abort_code, 0u);
 	atomic_init(&s_block_command_sdo, false);
+	for (index = 0u; index < ARRAY_SIZE(s_node_game); index++) {
+		atomic_init(&s_node_game[index], 0u);
+	}
 	memset(s_identity, 0, sizeof(s_identity));
 	s_identity[1] = 0x11111111u;
 	s_identity[2] = PRODUCT_CODE;
@@ -1342,6 +1351,153 @@ static void test_game_command_replays_to_late_and_reconnected_nodes(void)
 	TEST_ASSERT_EQUAL_UINT(0x2001u, s_command_writes[2].index);
 	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].subindex);
 	TEST_ASSERT_EQUAL_UINT(1u, s_command_writes[2].data[0]);
+}
+
+static void dispatch_game(bool on)
+{
+	hq_entity_command_result_t result;
+	hq_entity_value_t active = {
+		.id = "active", .type = HQ_ENTITY_VALUE_BOOL, .as.boolean = on,
+	};
+
+	TEST_ASSERT_EQUAL_INT(HQ_ENTITY_OK,
+			      hq_entity_dispatch(&s_entity, "game", &active, 1u,
+						 &result));
+}
+
+static bool node_game_on(void)
+{
+	return atomic_load(&s_node_game[NODE_ID]) == 1u;
+}
+
+static bool node_game_off(void)
+{
+	return atomic_load(&s_node_game[NODE_ID]) == 0u;
+}
+
+static bool game_synced(void)
+{
+	er_gateway_node_t *node = er_gateway_find_node(&s_gateway, NODE_ID);
+
+	return node != NULL && !atomic_load(&node->game_command_pending);
+}
+
+/* The last state document published for the first node. */
+static bool state_reports_pending_game(void)
+{
+	size_t count = hq_integration_stub.child_state_count;
+
+	return count > 0u &&
+	       strstr(hq_integration_stub.child_states[count - 1u],
+		      "\"game_sync\":{\"pending\":true}") != NULL;
+}
+
+static bool state_reports_synced_game(void)
+{
+	return !state_reports_pending_game();
+}
+
+/* The write times out: it is repeated until the node acknowledges it. */
+static void test_game_on_is_retried_after_an_sdo_timeout(void)
+{
+	identify_command_node();
+	atomic_store(&s_block_command_sdo, true);
+	dispatch_game(true);
+	TEST_ASSERT_TRUE(wait_for(one_command_write, 1000u));
+	TEST_ASSERT_TRUE(wait_for(state_reports_pending_game, 1000u));
+	TEST_ASSERT_TRUE(node_game_off());
+	atomic_store(&s_block_command_sdo, false);
+	TEST_ASSERT_TRUE(wait_for(node_game_on, 7000u));
+	TEST_ASSERT_TRUE(wait_for(game_synced, 1000u));
+	TEST_ASSERT_TRUE(wait_for(state_reports_synced_game, 1000u));
+}
+
+static void test_game_off_is_retried_after_an_sdo_abort(void)
+{
+	unsigned int writes;
+
+	identify_command_node();
+	dispatch_game(true);
+	TEST_ASSERT_TRUE(wait_for(node_game_on, 1000u));
+	atomic_store(&s_command_abort_code, (uint32_t)CO_SDO_AB_GENERAL);
+	dispatch_game(false);
+	TEST_ASSERT_TRUE(wait_for(two_command_writes, 1000u));
+	pump(50u);
+	TEST_ASSERT_TRUE(node_game_on());
+	atomic_store(&s_command_abort_code, 0u);
+	TEST_ASSERT_TRUE(wait_for(node_game_off, 7000u));
+	TEST_ASSERT_TRUE(wait_for(game_synced, 1000u));
+	writes = atomic_load(&s_command_write_count);
+	pump(600u);
+	TEST_ASSERT_EQUAL_UINT(writes, atomic_load(&s_command_write_count));
+}
+
+/* Refused as not operational: the heartbeat of the node starts the retry. */
+static void test_game_refused_as_not_operational_waits_for_the_node(void)
+{
+	identify_command_node();
+	atomic_store(&s_command_abort_code,
+		     (uint32_t)CO_SDO_AB_DATA_LOC_CTRL);
+	dispatch_game(true);
+	TEST_ASSERT_TRUE(wait_for(one_command_write, 1000u));
+	pump(600u);
+	TEST_ASSERT_EQUAL_UINT(1u, atomic_load(&s_command_write_count));
+	atomic_store(&s_command_abort_code, 0u);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(node_game_on, 1000u));
+}
+
+static void test_node_back_from_silence_gets_the_game_state(void)
+{
+	identify_command_node();
+	dispatch_game(true);
+	TEST_ASSERT_TRUE(wait_for(node_game_on, 1000u));
+	TEST_ASSERT_TRUE(wait_for(game_synced, 1000u));
+	atomic_fetch_add(&s_now_ms, 2000u);
+	pump(20u);
+	/* It lost the flag, and its boot-up was not heard. */
+	atomic_store(&s_node_game[NODE_ID], 0u);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(node_game_on, 1000u));
+}
+
+static void test_events_of_a_silent_node_are_read_when_it_returns(void)
+{
+	identify_command_node();
+	atomic_fetch_add(&s_now_ms, 2000u);
+	pump(20u);
+	/* Their TPDOs are lost, and the hand-made node repeats none. */
+	queue_event(1u, 1u, "LOST01", UID_TEXT_SIZE);
+	queue_event(1u, 1u, "LOST02", UID_TEXT_SIZE);
+	pump(100u);
+	TEST_ASSERT_EQUAL_UINT(0u, hq_integration_stub.child_event_count);
+	send_heartbeat(ER_NMT_OPERATIONAL);
+	TEST_ASSERT_TRUE(wait_for(two_events, 2000u));
+}
+
+static bool four_results(void)
+{
+	return hq_integration_stub.result_count == 4u;
+}
+
+/* The game write is not a queued command, so a full queue always drains. */
+static void test_full_queue_and_a_pending_game_write_both_complete(void)
+{
+	er_gateway_node_t *node;
+	unsigned int index;
+
+	identify_command_node();
+	node = er_gateway_find_node(&s_gateway, NODE_ID);
+	for (index = 0u; index < CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE; index++) {
+		TEST_ASSERT_EQUAL_INT(
+			HQ_INTEGRATION_COMMAND_DEFERRED,
+			integration_stub_deliver_child_command(CHILD_ID, "out1.set",
+							       "{\"on\":true}"));
+	}
+	dispatch_game(true);
+	TEST_ASSERT_TRUE(atomic_load(&node->game_command_pending));
+	TEST_ASSERT_TRUE(wait_for(four_results, 3000u));
+	TEST_ASSERT_TRUE(wait_for(node_game_on, 1000u));
 }
 
 static void test_queued_child_command_does_not_block_initial_sdo(void)
@@ -2155,6 +2311,12 @@ int main(void)
 	RUN_TEST(test_controller_heartbeat_controls_can_forwarding);
 	RUN_TEST(test_game_command_updates_entity_and_every_node);
 	RUN_TEST(test_game_command_replays_to_late_and_reconnected_nodes);
+	RUN_TEST(test_game_on_is_retried_after_an_sdo_timeout);
+	RUN_TEST(test_game_off_is_retried_after_an_sdo_abort);
+	RUN_TEST(test_game_refused_as_not_operational_waits_for_the_node);
+	RUN_TEST(test_node_back_from_silence_gets_the_game_state);
+	RUN_TEST(test_events_of_a_silent_node_are_read_when_it_returns);
+	RUN_TEST(test_full_queue_and_a_pending_game_write_both_complete);
 	RUN_TEST(test_queued_child_command_does_not_block_initial_sdo);
 	RUN_TEST(test_child_command_writes_params_then_trigger);
 	RUN_TEST(test_configure_writes_parameter_object);

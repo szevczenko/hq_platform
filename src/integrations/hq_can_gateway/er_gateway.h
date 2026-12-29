@@ -206,7 +206,19 @@ typedef struct er_gateway_node {
 	atomic_uint child_command_tail;
 	er_gateway_command_slot_t child_commands[CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
 	bool child_command_active;
-	bool game_command_pending;
+	/** The node has not acknowledged the current game state. */
+	atomic_bool game_command_pending;
+	/** Write it at once, whatever a back-off says. */
+	atomic_bool game_retry_now;
+	/* The write of the game state; er_gateway_step() only. */
+	bool game_sdo_active;
+	bool game_sdo_value;
+	bool game_sync_failed; /**< In the child state until a write succeeds */
+	bool game_wait_operational;
+	bool game_retry_wait;
+	uint16_t game_backoff_ms;
+	uint32_t game_retry_ms;
+	bool child_silent; /**< Heartbeat timed out since it was last heard */
 } er_gateway_node_t;
 
 typedef struct er_gateway {

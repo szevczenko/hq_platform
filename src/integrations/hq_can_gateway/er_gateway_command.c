@@ -10,11 +10,14 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "osal_log.h"
 
 #define ER_GATEWAY_COMMAND_PAYLOAD_MAX 1536u
 #define ER_GATEWAY_CONFIGURE_WIRE_MAX 160u
 #define ER_GATEWAY_GAME_ACTIVE_INDEX 0x2001u
-#define ER_GATEWAY_GAME_PAYLOAD_SIZE (sizeof("{\"active\":false}"))
+/* Back-off of a failed write of the game state to a node. */
+#define ER_GATEWAY_GAME_RETRY_MIN_MS 100u
+#define ER_GATEWAY_GAME_RETRY_MAX_MS 5000u
 
 typedef char er_gateway_command_float_is_32_bit[sizeof(float) == 4u ? 1 : -1];
 
@@ -35,15 +38,6 @@ static void unlock_commands(er_gateway_t *gw)
 	(void)osal_mutex_give(gw->command_mutex);
 }
 
-static const hq_can_gateway_field_t s_game_params[] = {
-	{ .name = "active", .type = HQ_CAN_GATEWAY_VALUE_BOOL, .size = 1u,
-	  .subindex = 1u, .required = true },
-};
-static const hq_can_gateway_command_t s_game_command = {
-	.wire_name = "game", .index = ER_GATEWAY_GAME_ACTIVE_INDEX,
-	.params = s_game_params, .param_count = 1u,
-};
-
 static bool game_node(const er_gateway_node_t *node)
 {
 	return atomic_load_explicit(&node->child_command_ready,
@@ -51,65 +45,115 @@ static bool game_node(const er_gateway_node_t *node)
 	       node->ident_state == ER_GATEWAY_IDENT_READY;
 }
 
-static bool game_queue_has_space(const er_gateway_node_t *node)
+static void game_write_failed(er_gateway_t *gw, er_gateway_node_t *node,
+			      uint32_t abort_code)
 {
-	unsigned int head = atomic_load_explicit(&node->child_command_head,
-						 memory_order_relaxed);
-	unsigned int tail = atomic_load_explicit(&node->child_command_tail,
-						 memory_order_acquire);
-
-	return head - tail < CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE;
-}
-
-static char *game_payload(bool active)
-{
-	char *payload = malloc(ER_GATEWAY_GAME_PAYLOAD_SIZE);
-	int written;
-
-	if (payload == NULL) {
-		return NULL;
+	if (!node->game_sync_failed) {
+		node->game_sync_failed = true;
+		node->child_state_dirty = true;
+		osal_log_warning("[er-gateway] CAN node %u: game state not "
+				 "written (abort 0x%08" PRIx32 "), retrying",
+				 (unsigned)node->node_id, abort_code);
 	}
-	written = snprintf(payload, ER_GATEWAY_GAME_PAYLOAD_SIZE,
-			   "{\"active\":%s}", active ? "true" : "false");
-	if (written < 0 || (size_t)written >= ER_GATEWAY_GAME_PAYLOAD_SIZE) {
-		free(payload);
-		return NULL;
+	if (abort_code == (uint32_t)CO_SDO_AB_DATA_LOC_CTRL) {
+		/* Not NMT operational: its heartbeat tells when it is. */
+		node->game_wait_operational = true;
+		return;
 	}
-	return payload;
+	if (node->game_backoff_ms == 0u) {
+		node->game_backoff_ms = ER_GATEWAY_GAME_RETRY_MIN_MS;
+	} else if (node->game_backoff_ms < ER_GATEWAY_GAME_RETRY_MAX_MS / 2u) {
+		node->game_backoff_ms *= 2u;
+	} else {
+		node->game_backoff_ms = ER_GATEWAY_GAME_RETRY_MAX_MS;
+	}
+	node->game_retry_wait = true;
+	node->game_retry_ms = gw->last_sdo_step_ms;
 }
 
-static void enqueue_game_payload(er_gateway_node_t *node, char *payload)
+/*
+ * Write the game state to a node that has not acknowledged it. It is not a
+ * queued command: the queue is served between two attempts. True while the
+ * write holds, or waits for, the SDO client.
+ */
+static bool game_write_step(er_gateway_t *gw, er_gateway_node_t *node,
+			    uint32_t elapsed_us, bool online)
 {
-	unsigned int head = atomic_load_explicit(&node->child_command_head,
-						 memory_order_relaxed);
-	er_gateway_command_slot_t *slot =
-		&node->child_commands[head % CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
+	CO_SDOclient_t *client = er_gateway_sdo_client(gw, node);
+	CO_SDO_abortCode_t abort_code = CO_SDO_AB_NONE;
+	CO_SDO_return_t result;
+	bool started = false;
 
-	memset(slot, 0, sizeof(*slot));
-	slot->command = &s_game_command;
-	slot->payload_json = payload;
-	atomic_store_explicit(&node->child_command_head, head + 1u,
-			      memory_order_release);
-}
+	if (!game_node(node)) {
+		return false;
+	}
+	if (atomic_exchange(&node->game_retry_now, false)) {
+		node->game_wait_operational = false;
+		node->game_retry_wait = false;
+		node->game_backoff_ms = 0u;
+	}
+	if (!node->game_sdo_active) {
+		uint8_t value;
 
-static bool sync_game_command(er_gateway_t *gw, er_gateway_node_t *node)
-{
-	bool blocked;
-
-	lock_commands(gw);
-	if (gw->game_active_valid && node->game_command_pending && game_node(node) &&
-	    game_queue_has_space(node)) {
-		char *payload = game_payload(gw->game_active);
-
-		if (payload != NULL) {
-			enqueue_game_payload(node, payload);
-			node->game_command_pending = false;
+		if (!atomic_load(&node->game_command_pending) || !online ||
+		    node->game_wait_operational || node->child_command_active ||
+		    (node->game_retry_wait &&
+		     (int32_t)(gw->last_sdo_step_ms - node->game_retry_ms) <
+			     (int32_t)node->game_backoff_ms)) {
+			return false;
 		}
+		if (node->child_initial_sdo_active || node->child_fifo.sdo_active) {
+			return true;
+		}
+		lock_commands(gw);
+		node->game_sdo_value = gw->game_active;
+		unlock_commands(gw);
+		value = node->game_sdo_value ? 1u : 0u;
+		node->game_retry_wait = false;
+		CO_SDOclientClose(client);
+		if (CO_SDOclientDownloadInitiate(
+			    client, ER_GATEWAY_GAME_ACTIVE_INDEX, 1u,
+			    sizeof(value), gw->config.sdo_timeout_ms, false) !=
+		    CO_SDO_RT_ok_communicationEnd) {
+			game_write_failed(gw, node,
+					  (uint32_t)CO_SDO_AB_NO_RESOURCE);
+			return false;
+		}
+		(void)CO_SDOclientDownloadBufWrite(client, &value, sizeof(value));
+		node->game_sdo_active = true;
+		started = true;
 	}
-	blocked = gw->game_active_valid && node->game_command_pending &&
-		  game_node(node);
+	result = CO_SDOclientDownload(client, started ? 0u : elapsed_us, false,
+				      false, &abort_code, NULL, NULL);
+	if (result > 0) {
+		return true;
+	}
+	CO_SDOclientClose(client);
+	node->game_sdo_active = false;
+	if (result < 0) {
+		game_write_failed(gw, node, (uint32_t)abort_code);
+		return false;
+	}
+	lock_commands(gw);
+	/* Changed while the write was on its way: written again. */
+	if (node->game_sdo_value == gw->game_active) {
+		atomic_store(&node->game_command_pending, false);
+	}
 	unlock_commands(gw);
-	return blocked;
+	if (node->game_sync_failed) {
+		node->game_sync_failed = false;
+		node->child_state_dirty = true;
+	}
+	node->game_backoff_ms = 0u;
+	return false;
+}
+
+void er_gateway_command_resync(er_gateway_t *gw, er_gateway_node_t *node)
+{
+	lock_commands(gw);
+	atomic_store(&node->game_command_pending, gw->game_active_valid);
+	unlock_commands(gw);
+	atomic_store(&node->game_retry_now, true);
 }
 
 static hq_entity_status_t on_device_command(
@@ -118,9 +162,6 @@ static hq_entity_status_t on_device_command(
 	size_t count, hq_entity_command_result_t *result, void *user)
 {
 	er_gateway_t *gw = user;
-	char *payloads[CONFIG_HQ_CAN_GATEWAY_MAX_NODES] = { NULL };
-	bool ready[CONFIG_HQ_CAN_GATEWAY_MAX_NODES];
-	hq_entity_status_t status = HQ_ENTITY_ERR_REJECTED;
 	bool active;
 	unsigned int id;
 
@@ -133,43 +174,16 @@ static hq_entity_status_t on_device_command(
 		return HQ_ENTITY_ERR_INVALID_PARAM;
 	}
 	active = params[0].as.boolean;
-	/* Allocated before the lock is taken; the unused ones are freed. */
-	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
-		payloads[id] = game_payload(active);
-		if (payloads[id] == NULL) {
-			goto out;
-		}
-	}
+	/* Accepted here; er_gateway_step() brings every node to this state. */
 	lock_commands(gw);
-	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
-		er_gateway_node_t *node = &gw->nodes[id];
-
-		/* Sampled once: a node may become ready meanwhile. */
-		ready[id] = game_node(node);
-		if (ready[id] && !game_queue_has_space(node)) {
-			unlock_commands(gw);
-			goto out;
-		}
-	}
 	gw->game_active = active;
 	gw->game_active_valid = true;
 	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
-		er_gateway_node_t *node = &gw->nodes[id];
-
-		node->game_command_pending = !ready[id];
-		if (ready[id]) {
-			enqueue_game_payload(node, payloads[id]);
-			payloads[id] = NULL;
-		}
+		atomic_store(&gw->nodes[id].game_command_pending, true);
+		atomic_store(&gw->nodes[id].game_retry_now, true);
 	}
 	unlock_commands(gw);
-	status = hq_entity_set_game_active(dev, active);
-
-out:
-	for (id = 0u; id < CONFIG_HQ_CAN_GATEWAY_MAX_NODES; id++) {
-		free(payloads[id]);
-	}
-	return status;
+	return hq_entity_set_game_active(dev, active);
 }
 
 hq_entity_status_t er_gateway_command_attach_entity(er_gateway_t *gw)
@@ -753,7 +767,13 @@ void er_gateway_command_init_node(er_gateway_node_t *node)
 	atomic_init(&node->child_command_tail, 0u);
 	memset(node->child_commands, 0, sizeof(node->child_commands));
 	node->child_command_active = false;
-	node->game_command_pending = false;
+	atomic_init(&node->game_command_pending, false);
+	atomic_init(&node->game_retry_now, false);
+	node->game_sdo_active = false;
+	node->game_sync_failed = false;
+	node->game_wait_operational = false;
+	node->game_retry_wait = false;
+	node->game_backoff_ms = 0u;
 }
 
 void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
@@ -776,6 +796,11 @@ void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
 		}
 	}
 	unlock_commands(gw);
+	if (node->game_sdo_active) {
+		CO_SDOclientClose(er_gateway_sdo_client(gw, node));
+		node->game_sdo_active = false;
+	}
+	node->game_sync_failed = false;
 
 	for (index = 0u; index < CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE; index++) {
 		er_gateway_command_slot_t *slot = &node->child_commands[index];
@@ -796,18 +821,19 @@ void er_gateway_command_reset(er_gateway_t *gw, er_gateway_node_t *node)
 	atomic_store_explicit(&node->child_command_head, 0u, memory_order_relaxed);
 	atomic_store_explicit(&node->child_command_tail, 0u, memory_order_relaxed);
 	node->child_command_active = false;
-	node->game_command_pending = gw->game_active_valid;
 	unlock_commands(gw);
+	/* The node is new again: it gets the game state. */
+	er_gateway_command_resync(gw, node);
 }
 
 bool er_gateway_command_step(er_gateway_t *gw, er_gateway_node_t *node,
-			     uint32_t elapsed_us)
+			     uint32_t elapsed_us, bool online)
 {
 	er_gateway_command_slot_t *slot;
 	unsigned int tail;
 	bool started = false;
 
-	if (sync_game_command(gw, node)) {
+	if (game_write_step(gw, node, elapsed_us, online)) {
 		return true;
 	}
 	if (!command_pending(node)) {
@@ -816,7 +842,7 @@ bool er_gateway_command_step(er_gateway_t *gw, er_gateway_node_t *node,
 	tail = atomic_load_explicit(&node->child_command_tail,
 				    memory_order_relaxed);
 	slot = &node->child_commands[tail % CONFIG_HQ_CAN_GATEWAY_CMD_QUEUE];
-	if ((!node->child_initial_sdo_done && slot->command != &s_game_command) ||
+	if (!node->child_initial_sdo_done ||
 	    node->child_initial_sdo_active || node->child_fifo.sdo_active ||
 	    node->ident_state != ER_GATEWAY_IDENT_READY) {
 		return true;

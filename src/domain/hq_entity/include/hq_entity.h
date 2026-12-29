@@ -285,6 +285,24 @@ hq_entity_status_t hq_entity_param_set(hq_entity_t *dev, const char *entity,
 					const char *param,
 					const hq_entity_value_t *value);
 
+/**
+ * hq_entity_param_set() without the save, for a caller that must not wait for
+ * the store, such as a protocol callback. changed (may be NULL) tells whether
+ * the value was replaced; the caller then calls hq_entity_param_save().
+ */
+hq_entity_status_t hq_entity_param_apply(hq_entity_t *dev, const char *entity,
+					  const char *param,
+					  const hq_entity_value_t *value,
+					  bool *changed);
+
+/**
+ * Save the current value of a parameter. Without a save callback there is
+ * nothing to do and the call succeeds; a failing store gives
+ * HQ_ENTITY_ERR_STORE.
+ */
+hq_entity_status_t hq_entity_param_save(hq_entity_t *dev, const char *entity,
+					 const char *param);
+
 /** Get a parameter value.  On error, the output is not modified. */
 hq_entity_status_t hq_entity_param_get(const hq_entity_t *dev,
 					const char *entity, const char *param,

@@ -8,7 +8,7 @@ if(ESP_PLATFORM)
     INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
     REQUIRES hq_entity hq_can hq_canopen
     # esp_random() for the boot id.
-    PRIV_REQUIRES esp_hw_support
+    PRIV_REQUIRES esp_hw_support hq_osal
   )
 else()
   add_library(hq_entity_canopen STATIC ${HQ_ENTITY_CANOPEN_SOURCES})
@@ -20,5 +20,6 @@ else()
   )
   target_link_libraries(hq_entity_canopen
     PUBLIC hq_entity hq_can hq_canopen
+    PRIVATE hq_osal
   )
 endif()

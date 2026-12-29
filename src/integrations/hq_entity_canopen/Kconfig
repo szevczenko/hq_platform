@@ -5,6 +5,7 @@ config HQ_ENTITY_CANOPEN
   default n
   depends on HQ_ENTITY
   depends on HQ_CANOPEN
+  depends on HQ_OSAL
   help
     Connect one hq_entity device to a contract-generated CANopen object
     dictionary. State changes update OD storage and request their TPDO, SDO
