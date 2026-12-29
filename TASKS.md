@@ -1009,7 +1009,7 @@ Requirements:
 Definition of Done:
 - profiles gate passes; the run with `IDF_PATH` set is reported with its result, or stated as not run.
 
-## [ ] TASK-703 — Documentation and leftovers of the review
+## [x] TASK-703 — Documentation and leftovers of the review
 
 Requirements:
 - `docs/CONTRACTS.md`: remove "the `canopen` section is not part of the format yet"; document the `canopen` section, the implicit `configure`, `game` and `reset` commands, the result codes, and every option of `generate.py` (§5.1); remove the `TASK-653` reference,
