@@ -725,7 +725,7 @@ Requirements:
 Definition of Done:
 - build passes, `ctest` passes, tools gate passes.
 
-## [ ] TASK-681 — Event FIFO on the CAN node
+## [x] TASK-681 — Event FIFO on the CAN node
 
 Events of a CAN node go through one record slot that the gateway polls; events
 between two polls are lost, and the record holds 6 data bytes.
