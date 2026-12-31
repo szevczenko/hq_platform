@@ -1,0 +1,6 @@
+# ESP-IDF settings of the root project. The hq_platform configuration comes from
+# HQ_DEFCONFIG; an existing sdkconfig keeps its values, delete it to take these.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

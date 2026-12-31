@@ -19,9 +19,11 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POSIX_DEFCONFIG = REPO_ROOT / "defconfig" / "posix.defconfig"
+ESP_DEFCONFIG = REPO_ROOT / "defconfig" / "esp_core_only.defconfig"
 
 
-def make_product(directory: Path) -> Path:
+def make_product(directory: Path, base_defconfig: Path = POSIX_DEFCONFIG,
+                 esp: bool = False) -> Path:
     component = directory / "components" / "prod_widget"
     (component / "include").mkdir(parents=True)
     (directory / "Kconfig").write_text(
@@ -34,12 +36,18 @@ def make_product(directory: Path) -> Path:
         "  SYMBOL PRODUCT_WIDGET)\n",
         encoding="utf-8",
     )
-    (component / "CMakeLists.txt").write_text(
-        "add_library(prod_widget STATIC widget.c)\n"
-        "target_include_directories(prod_widget PUBLIC include)\n"
-        "target_link_libraries(prod_widget PUBLIC hq_osal)\n",
-        encoding="utf-8",
-    )
+    if esp:
+        (component / "CMakeLists.txt").write_text(
+            'idf_component_register(SRCS "widget.c" INCLUDE_DIRS "include" REQUIRES hq_osal)\n',
+            encoding="utf-8",
+        )
+    else:
+        (component / "CMakeLists.txt").write_text(
+            "add_library(prod_widget STATIC widget.c)\n"
+            "target_include_directories(prod_widget PUBLIC include)\n"
+            "target_link_libraries(prod_widget PUBLIC hq_osal)\n",
+            encoding="utf-8",
+        )
     (component / "include" / "widget.h").write_text("int widget_answer(void);\n", encoding="utf-8")
     (component / "widget.c").write_text(
         '#include "widget.h"\n#include "hq_config.h"\n'
@@ -49,7 +57,7 @@ def make_product(directory: Path) -> Path:
     )
     defconfig = directory / "product.defconfig"
     defconfig.write_text(
-        POSIX_DEFCONFIG.read_text(encoding="utf-8") + "CONFIG_PRODUCT_WIDGET=y\n",
+        base_defconfig.read_text(encoding="utf-8") + "CONFIG_PRODUCT_WIDGET=y\n",
         encoding="utf-8",
     )
     return directory
@@ -95,6 +103,108 @@ def test_product_component_builds_without_editing_the_platform(tmp_path):
     )
     assert built.returncode == 0, built.stdout + built.stderr
     assert "CONFIG_PRODUCT_WIDGET" in (build / "hq_config.h").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake is required")
+def test_esp_hook_selects_components_and_tolerates_repeated_include(tmp_path):
+    product = make_product(tmp_path / "product", ESP_DEFCONFIG, esp=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    hook = REPO_ROOT / "cmake" / "hq_product_esp.cmake"
+    (project / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\n"
+        "project(esp_hook_test NONE)\n"
+        "set(ESP_PLATFORM ON)\n"
+        f'set(HQ_REPO_ROOT "{REPO_ROOT}")\n'
+        f'set(HQ_PRODUCT_DIR "{product}")\n'
+        f'set(HQ_DEFCONFIG "{product / "product.defconfig"}")\n'
+        "set(HQ_COMPONENTS hq_osal prod_widget)\n"
+        f'include("{hook}")\n'
+        f'include("{hook}")\n'
+        'file(WRITE "${CMAKE_BINARY_DIR}/component_dirs.txt" "${HQ_COMPONENT_DIRS}")\n',
+        encoding="utf-8",
+    )
+
+    build = tmp_path / "build"
+    configured = subprocess.run(
+        ["cmake", "-S", str(project), "-B", str(build),
+         f"-DPYTHON={sys.executable}"],
+        capture_output=True, text=True, check=False,
+    )
+    assert configured.returncode == 0, configured.stdout + configured.stderr
+    component_dirs = (build / "component_dirs.txt").read_text(encoding="utf-8").split(";")
+    assert component_dirs == [
+        str(REPO_ROOT / "src" / "core" / "hq_osal"),
+        str(product / "components" / "prod_widget"),
+    ]
+
+
+@pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake is required")
+@pytest.mark.parametrize(
+    ("setup", "missing"),
+    [("", "HQ_REPO_ROOT"),
+     (f'set(HQ_REPO_ROOT "{REPO_ROOT}")\n', "HQ_DEFCONFIG")],
+    ids=["repo-root", "defconfig"],
+)
+def test_esp_hook_validates_required_inputs(tmp_path, setup, missing):
+    script = tmp_path / "check_required_inputs.cmake"
+    hook = REPO_ROOT / "cmake" / "hq_product_esp.cmake"
+    script.write_text(setup + f'include("{hook}")\n', encoding="utf-8")
+
+    result = subprocess.run(
+        ["cmake", "-P", str(script)], capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert missing in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not os.environ.get("IDF_PATH"), reason="IDF_PATH is not set")
+def test_product_component_builds_with_esp_idf(tmp_path):
+    idf_py = shutil.which("idf.py")
+    assert idf_py is not None, "source $IDF_PATH/export.sh before running the ESP test"
+
+    product = make_product(tmp_path / "product", ESP_DEFCONFIG, esp=True)
+    defconfig = product / "product.defconfig"
+    project = tmp_path / "project"
+    main = project / "main"
+    main.mkdir(parents=True)
+    (project / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\n"
+        f'set(HQ_REPO_ROOT "{REPO_ROOT}")\n'
+        f'set(HQ_PRODUCT_DIR "{product}")\n'
+        f'set(HQ_DEFCONFIG "{defconfig}")\n'
+        f'include("{REPO_ROOT}/cmake/hq_product_esp.cmake")\n'
+        "set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})\n"
+        "include($ENV{IDF_PATH}/tools/cmake/project.cmake)\n"
+        "project(product_esp_test)\n",
+        encoding="utf-8",
+    )
+    (main / "CMakeLists.txt").write_text(
+        'idf_component_register(SRCS "main.c" INCLUDE_DIRS "." REQUIRES prod_widget)\n',
+        encoding="utf-8",
+    )
+    (main / "main.c").write_text(
+        '#include "widget.h"\n'
+        "void app_main(void) {\n"
+        "    if (widget_answer() != 42) {\n"
+        "        __builtin_trap();\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    build = tmp_path / "build"
+    build.mkdir()
+    built = subprocess.run(
+        [idf_py, "-C", str(project), "-B", str(build),
+         "-D", f"SDKCONFIG={build / 'sdkconfig'}", "build"],
+        capture_output=True, text=True,
+        env={**os.environ, "IDF_TARGET": "esp32"}, check=False,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    assert "CONFIG_PRODUCT_WIDGET" in (build / "config" / "hq_config.h").read_text(encoding="utf-8")
+    assert (build / "esp-idf" / "prod_widget" / "libprod_widget.a").is_file()
+    assert (build / "esp-idf" / "hq_osal" / "libhq_osal.a").is_file()
 
 
 def write_component(root: Path, name: str, deps: str = "", include: str = "") -> None:

@@ -2,17 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hq.local/contracts/devices/schema.json",
   "title": "hq_platform device contract",
-  "description": "Schema of one device descriptor in contracts/devices/ (*.yaml). A descriptor is the source of truth for the externally visible model of a device: its entities (state fields and events), its commands and its configuration parameters. tools/codegen turns it into a C header with identifiers and a metadata skeleton. The format is documented in docs/CONTRACTS.md.",
+  "description": "Schema of one device descriptor in contracts/devices/ (*.yaml). A descriptor is the source of truth for the externally visible model of a device: its entity instances (each naming an entity type from contracts/entities/), its commands and its configuration parameters. tools/codegen turns it into a C header with identifiers and a metadata skeleton. The format is documented in docs/CONTRACTS.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "device", "entities", "commands", "parameters"],
   "properties": {
     "schema_version": {
-      "const": 1,
+      "const": 2,
       "description": "Version of the device contract format itself."
     },
     "device": {
       "$ref": "#/$defs/device"
+    },
+    "canopen": {
+      "$ref": "#/$defs/canopen"
     },
     "entities": {
       "type": "array",
@@ -35,6 +38,39 @@
     }
   },
   "$defs": {
+    "canopen": {
+      "description": "Optional CANopen identity, TPDO5+ COB-ID bases and TPDO event timer. The product code defaults to the first 8 hex digits of SHA-256 of the contract id.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vendor_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "product_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "extra_tpdo_cob_ids": {
+          "description": "COB-ID bases of TPDO5 onwards, in TPDO order. Part of the contract revision.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2047
+          }
+        },
+        "tpdo_event_timer_ms": {
+          "description": "Period after which every TPDO is repeated without a change, in milliseconds; 0 turns the event timer off. Part of the contract revision.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 1000
+        }
+      }
+    },
     "identifier": {
       "description": "Lower-case identifier used in topic names, JSON members and generated C symbols: a letter followed by letters, digits or underscores.",
       "type": "string",
@@ -108,6 +144,12 @@
         "max": {
           "type": "number"
         },
+        "max_length": {
+          "description": "String only: longest value in bytes. A state field or parameter without it holds 32 bytes.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255
+        },
         "required": {
           "description": "Command parameters only: the parameter must be present in the command payload.",
           "type": "boolean"
@@ -125,6 +167,13 @@
         {
           "if": {
             "required": ["type"],
+            "properties": {"type": {"const": "string"}}
+          },
+          "else": {"not": {"required": ["max_length"]}}
+        },
+        {
+          "if": {
+            "required": ["type"],
             "properties": {"type": {"enum": ["bool", "string", "enum"]}}
           },
           "then": {
@@ -136,10 +185,10 @@
       ]
     },
     "entity": {
-      "description": "One entity of the device model: a puzzle, a lock, a sensor, an actuator, a screen or a controller.",
+      "description": "One entity instance of the device: it references an entity type from contracts/entities/ (or from an --entities-dir) that defines its state fields, events, commands and parameters.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "name", "kind"],
+      "required": ["id", "name", "type"],
       "properties": {
         "id": {
           "$ref": "#/$defs/identifier"
@@ -149,37 +198,9 @@
           "minLength": 1,
           "maxLength": 64
         },
-        "kind": {
-          "enum": ["puzzle", "lock", "sensor", "actuator", "screen", "controller"]
-        },
-        "description": {
-          "type": "string",
-          "maxLength": 256
-        },
-        "state": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/value"
-          }
-        },
-        "events": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/identifier"
-          }
-        },
-        "integration": {
-          "description": "Presents the entity to Home Assistant as one dimmable light. Without it every numeric, string or enum state field becomes a sensor (see docs/CONTRACTS.md).",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["component", "power", "power_command"],
-          "properties": {
-            "component": {"const": "light"},
-            "power": {"description": "Bool state field: on/off.", "$ref": "#/$defs/identifier"},
-            "power_command": {"description": "Command that switches the light.", "$ref": "#/$defs/identifier"},
-            "level": {"description": "uint state field with a max: the brightness.", "$ref": "#/$defs/identifier"},
-            "level_command": {"description": "Command that sets the brightness.", "$ref": "#/$defs/identifier"}
-          }
+        "type": {
+          "description": "Identifier of the entity type that defines the entity's state fields, events and integration.",
+          "$ref": "#/$defs/identifier"
         }
       }
     },

@@ -100,6 +100,162 @@ def values(tree: "kconfiglib.Kconfig", names: Iterable[str]) -> dict:
     return {name: tree.syms[name].str_value for name in names}
 
 
+def test_entity_component_is_documented_and_opt_in(config):
+    """The entity runtime remains opt-in in the default configuration."""
+
+    symbol = config.syms["HQ_ENTITY"]
+    assert is_prompted(symbol), "HQ_ENTITY"
+    assert is_documented(symbol), "HQ_ENTITY"
+    assert symbol.str_value == "n"
+
+
+def test_entity_blocks_component_is_documented_and_requires_entity_and_io(config):
+    """Entity blocks are opt-in and require the runtime and both I/O services."""
+
+    symbol = config.syms["HQ_ENTITY_BLOCKS"]
+    assert is_prompted(symbol), "HQ_ENTITY_BLOCKS"
+    assert is_documented(symbol), "HQ_ENTITY_BLOCKS"
+    assert symbol.str_value == "n"
+    assert {"HQ_ENTITY", "HQ_INPUT", "HQ_OUTPUT"} <= expression_names(
+        symbol.direct_dep
+    )
+
+
+def test_entity_mqtt_component_is_documented_and_requires_entity_and_integration(config):
+    """The MQTT entity adapter is opt-in and requires its runtime and transport API."""
+
+    symbol = config.syms["HQ_ENTITY_MQTT"]
+    assert is_prompted(symbol), "HQ_ENTITY_MQTT"
+    assert is_documented(symbol), "HQ_ENTITY_MQTT"
+    assert symbol.str_value == "n"
+    assert {"HQ_ENTITY", "HQ_INTEGRATION_API"} <= expression_names(
+        symbol.direct_dep
+    )
+
+
+def test_entity_canopen_component_is_documented_and_requires_entity_and_canopen(config):
+    """The CANopen entity adapter is opt-in and requires its runtime and stack."""
+
+    symbol = config.syms["HQ_ENTITY_CANOPEN"]
+    assert is_prompted(symbol), "HQ_ENTITY_CANOPEN"
+    assert is_documented(symbol), "HQ_ENTITY_CANOPEN"
+    assert symbol.str_value == "n"
+    assert {"HQ_ENTITY", "HQ_CANOPEN"} <= expression_names(symbol.direct_dep)
+
+
+def test_can_gateway_component_is_documented_and_requires_can_stack(config):
+    """The CAN gateway requires its fieldbus, entity and integration dependencies."""
+
+    symbol = config.syms["HQ_CAN_GATEWAY"]
+    assert is_prompted(symbol), "HQ_CAN_GATEWAY"
+    assert is_documented(symbol), "HQ_CAN_GATEWAY"
+    assert symbol.str_value == "n"
+    dependencies = expression_names(symbol.direct_dep)
+    assert {"HQ_CAN", "HQ_CANOPEN", "HQ_ENTITY", "HQ_INTEGRATION_API"} <= dependencies
+    assert "HQ_PUZZLE" not in dependencies
+
+
+def test_can_gateway_selects_documented_sdo_client(config):
+    """The gateway derives the stack's SDO client feature from its Kconfig."""
+
+    gateway = config.syms["HQ_CAN_GATEWAY"]
+    client = config.syms["HQ_CANOPEN_SDO_CLIENT"]
+    assert is_documented(client)
+    assert client.str_value == "n"
+    assert "HQ_CANOPEN" in expression_names(client.direct_dep)
+    assert "HQ_CANOPEN_SDO_CLIENT" in {
+        selected.name for selected, _ in gateway.selects
+    }
+
+    profile = kconfiglib.Kconfig(str(KCONFIG))
+    profile.load_config(str(REPO_ROOT / "defconfig" / "escape_room_gateway.defconfig"))
+    assert profile.syms["HQ_CAN_GATEWAY"].str_value == "y"
+    assert profile.syms["HQ_CANOPEN_SDO_CLIENT"].str_value == "y"
+
+
+def test_can_gateway_command_queue_is_visible_bounded_and_configurable(config, tmp_path):
+    """Each CAN node has a bounded command queue with a default depth of four."""
+
+    symbol = config.syms["HQ_CAN_GATEWAY_CMD_QUEUE"]
+    assert is_prompted(symbol), "HQ_CAN_GATEWAY_CMD_QUEUE"
+    assert is_documented(symbol), "HQ_CAN_GATEWAY_CMD_QUEUE"
+    assert "HQ_CAN_GATEWAY" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("1", "16")
+
+    profile = (REPO_ROOT / "defconfig" / "escape_room_gateway.defconfig").read_text(
+        encoding="utf-8"
+    )
+    tree = loaded(tmp_path, profile)
+    assert tree.syms["HQ_CAN_GATEWAY_CMD_QUEUE"].str_value == "4"
+    tree = loaded(tmp_path, profile + "\nCONFIG_HQ_CAN_GATEWAY_CMD_QUEUE=7\n")
+    assert tree.syms["HQ_CAN_GATEWAY_CMD_QUEUE"].str_value == "7"
+
+
+@pytest.mark.parametrize(
+    ("name", "default", "bounds", "other"),
+    (
+        ("HQ_CAN_GATEWAY_MAX_NODES", "8", ("1", "8"), "3"),
+        ("HQ_CAN_GATEWAY_CHILD_STATE_MAX", "1024", ("128", "4096"), "2048"),
+    ),
+)
+def test_can_gateway_memory_bounds_are_visible_and_configurable(
+    config, tmp_path, name, default, bounds, other
+):
+    """The node table and the child state document have bounded sizes."""
+
+    symbol = config.syms[name]
+    assert is_prompted(symbol), name
+    assert is_documented(symbol), name
+    assert "HQ_CAN_GATEWAY" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == bounds
+
+    profile = (REPO_ROOT / "defconfig" / "escape_room_gateway.defconfig").read_text(
+        encoding="utf-8"
+    )
+    tree = loaded(tmp_path, profile)
+    assert tree.syms[name].str_value == default
+    tree = loaded(tmp_path, f"{profile}\nCONFIG_{name}={other}\n")
+    assert tree.syms[name].str_value == other
+
+
+def test_mqtt_certificate_size_is_visible_bounded_and_configurable(config, tmp_path):
+    """The static certificate buffers can be sized per product."""
+
+    symbol = config.syms["MQTT_CERT_MAX_SIZE"]
+    assert is_prompted(symbol), "MQTT_CERT_MAX_SIZE"
+    assert is_documented(symbol), "MQTT_CERT_MAX_SIZE"
+    assert "HQ_MQTT" in expression_names(symbol.direct_dep)
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("2048", "16384")
+
+    profile = (REPO_ROOT / "defconfig" / "escape_room_gateway_esp.defconfig").read_text(
+        encoding="utf-8"
+    )
+    tree = loaded(tmp_path, profile)
+    assert tree.syms["MQTT_CERT_MAX_SIZE"].str_value == "2560"
+
+
+def test_entity_mqtt_has_no_heartbeat_timeout_of_its_own(config):
+    """Heartbeat supervision belongs to the application, not to the adapter."""
+
+    assert "HQ_ENTITY_MQTT_HEARTBEAT_TIMEOUT_MS" not in config.syms
+
+
+def test_output_component_is_documented_and_requires_hal(config, tmp_path):
+    """The output service follows the HAL like the existing input service."""
+
+    symbol = config.syms["HQ_OUTPUT"]
+    assert is_prompted(symbol), "HQ_OUTPUT"
+    assert is_documented(symbol), "HQ_OUTPUT"
+    assert symbol.str_value == "y"
+    assert "HQ_HAL" in expression_names(symbol.direct_dep)
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_HAL is not set\n")
+    assert tree.syms["HQ_OUTPUT"].str_value == "n"
+
+
 def test_integration_choice_is_exclusive(config):
     """HQ_INTEGRATION is a choice with the four documented options."""
 
@@ -118,6 +274,178 @@ def test_integration_choice_is_exclusive(config):
             assert "HQ_MQTT" not in expression_names(symbol.direct_dep)
         else:
             assert "HQ_MQTT" in expression_names(symbol.direct_dep), symbol.name
+
+
+def test_nodered_symbol_follows_the_integration_choice(config):
+    """The Node-RED bridge is a derived symbol of its own choice option."""
+
+    symbol = config.syms["HQ_NODERED"]
+    assert is_documented(symbol), "HQ_NODERED"
+    # Not prompted: the profile selects the integration, the component
+    # symbol follows it, exactly as for the other two implementations.
+    assert not is_prompted(symbol), "HQ_NODERED"
+    assert symbol.str_value == "n"
+    assert {"HQ_MQTT", "HQ_OSAL"} <= expression_names(symbol.direct_dep)
+
+
+def test_nodered_symbol_is_enabled_by_its_option(tmp_path):
+    """Selecting the Node-RED integration enables the component and nothing else."""
+
+    tree = loaded(
+        tmp_path,
+        "CONFIG_HQ_PLATFORM_POSIX=y\nCONFIG_HQ_INTEGRATION_NODERED=y\n",
+    )
+
+    assert values(
+        tree,
+        (
+            "HQ_INTEGRATION_NODERED",
+            "HQ_NODERED",
+            "HQ_THINGSBOARD",
+            "HQ_HOMEASSISTANT",
+        ),
+    ) == {
+        "HQ_INTEGRATION_NODERED": "y",
+        "HQ_NODERED": "y",
+        "HQ_THINGSBOARD": "n",
+        "HQ_HOMEASSISTANT": "n",
+    }
+
+
+def test_nodered_command_window_is_visible_and_bounded(tmp_path):
+    """The command idempotency window is a documented, served symbol of the bridge."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_COMMAND_WINDOW"]
+    assert is_prompted(symbol), "HQ_NODERED_COMMAND_WINDOW"
+    assert is_documented(symbol), "HQ_NODERED_COMMAND_WINDOW"
+    assert symbol.str_value == "16"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    assert (low.str_value, high.str_value) == ("1", "64")
+    assert "HQ_NODERED" in expression_names(condition)
+
+
+@pytest.mark.parametrize("value", ("1", "32", "64"))
+def test_nodered_command_window_accepts_configured_values(tmp_path, value):
+    """A defconfig can raise or lower the window within its documented range."""
+
+    tree = loaded(
+        tmp_path,
+        f"CONFIG_HQ_INTEGRATION_NODERED=y\nCONFIG_HQ_NODERED_COMMAND_WINDOW={value}\n",
+    )
+    assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == value
+
+
+def test_nodered_command_window_needs_the_bridge(tmp_path):
+    """Without the Node-RED bridge the window is not a symbol of the image."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_NODERED is not set\n")
+    assert tree.syms["HQ_NODERED_COMMAND_WINDOW"].str_value == ""
+
+
+def test_nodered_worker_stack_is_visible_and_bounded(tmp_path):
+    """The stack of the retry task of the bridge is a bounded setting."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_WORKER_STACK_SIZE"]
+    assert is_prompted(symbol), "HQ_NODERED_WORKER_STACK_SIZE"
+    assert is_documented(symbol), "HQ_NODERED_WORKER_STACK_SIZE"
+    assert symbol.str_value == "4096"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    low, high, _ = symbol.ranges[0]
+    assert (low.str_value, high.str_value) == ("3072", "16384")
+
+
+def test_nodered_deferred_timeout_is_visible_and_bounded(tmp_path):
+    """The time a deferred command may take is a documented symbol of the bridge."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_DEFERRED_TIMEOUT_MS"]
+    assert is_prompted(symbol), "HQ_NODERED_DEFERRED_TIMEOUT_MS"
+    assert is_documented(symbol), "HQ_NODERED_DEFERRED_TIMEOUT_MS"
+    assert symbol.str_value == "10000"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    assert (low.str_value, high.str_value) == ("100", "600000")
+    assert "HQ_NODERED" in expression_names(condition)
+
+
+def test_nodered_deferred_timeout_needs_the_bridge(tmp_path):
+    """Without the Node-RED bridge there is no deferred command to time out."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_NODERED is not set\n")
+    assert tree.syms["HQ_NODERED_DEFERRED_TIMEOUT_MS"].str_value == ""
+
+
+def test_nodered_health_period_is_visible_and_bounded(tmp_path):
+    """The health period is a documented, served symbol of the bridge; 0 turns it off."""
+
+    tree = loaded(tmp_path, "CONFIG_HQ_INTEGRATION_NODERED=y\n")
+    symbol = tree.syms["HQ_NODERED_HEALTH_PERIOD_S"]
+    assert is_prompted(symbol), "HQ_NODERED_HEALTH_PERIOD_S"
+    assert is_documented(symbol), "HQ_NODERED_HEALTH_PERIOD_S"
+    assert symbol.str_value == "30"
+    assert "HQ_NODERED" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    # 0 is offered so a profile can silence the document of an idle device.
+    assert (low.str_value, high.str_value) == ("0", "3600")
+    assert "HQ_NODERED" in expression_names(condition)
+
+
+@pytest.mark.parametrize("value", ("0", "30", "3600"))
+def test_nodered_health_period_accepts_configured_values(tmp_path, value):
+    """A defconfig can shorten, lengthen or switch off the health document."""
+
+    tree = loaded(
+        tmp_path,
+        "CONFIG_HQ_INTEGRATION_NODERED=y\n"
+        f"CONFIG_HQ_NODERED_HEALTH_PERIOD_S={value}\n",
+    )
+    assert tree.syms["HQ_NODERED_HEALTH_PERIOD_S"].str_value == value
+
+
+def test_nodered_health_period_needs_the_bridge(tmp_path):
+    """Without the Node-RED bridge there is no health document to schedule."""
+
+    tree = loaded(tmp_path, "# CONFIG_HQ_NODERED is not set\n")
+    assert tree.syms["HQ_NODERED_HEALTH_PERIOD_S"].str_value == ""
+
+
+def test_nodered_profile_selects_the_bridge():
+    """defconfig/posix_nodered.defconfig builds the Node-RED integration only."""
+
+    tree = kconfiglib.Kconfig(str(KCONFIG))
+    tree.load_config(str(REPO_ROOT / "defconfig" / "posix_nodered.defconfig"))
+
+    assert values(
+        tree,
+        (
+            "HQ_INTEGRATION_NODERED",
+            "HQ_NODERED",
+            "HQ_THINGSBOARD",
+            "HQ_HOMEASSISTANT",
+            "HQ_MQTT",
+            "HQ_APP_GATE_SYNC",
+        ),
+    ) == {
+        "HQ_INTEGRATION_NODERED": "y",
+        "HQ_NODERED": "y",
+        "HQ_THINGSBOARD": "n",
+        "HQ_HOMEASSISTANT": "n",
+        "HQ_MQTT": "y",
+        "HQ_APP_GATE_SYNC": "n",
+    }
 
 
 def test_network_service_and_backends_are_visible(config):
@@ -173,6 +501,30 @@ def test_canopen_symbol_is_visible_and_needs_the_can_service(config):
     assert is_documented(symbol) and is_prompted(symbol)
     assert symbol.str_value == "n"
     assert {"HQ_CAN", "HQ_OSAL"} <= expression_names(symbol.direct_dep)
+
+
+def test_mqtt_max_subscriptions_is_visible_and_bounded(config):
+    """The MQTT subscription table bound is a documented, server-side symbol."""
+
+    symbol = config.syms["HQ_MQTT_MAX_SUBSCRIPTIONS"]
+    assert is_prompted(symbol), "HQ_MQTT_MAX_SUBSCRIPTIONS"
+    assert is_documented(symbol), "HQ_MQTT_MAX_SUBSCRIPTIONS"
+    assert symbol.str_value == "10"
+    assert "HQ_MQTT" in expression_names(symbol.direct_dep)
+
+    ranges = symbol.ranges
+    assert len(ranges) == 1
+    low, high, condition = ranges[0]
+    assert (low.str_value, high.str_value) == ("4", "64")
+    assert "HQ_MQTT" in expression_names(condition)
+
+
+@pytest.mark.parametrize("value", ("4", "24", "64"))
+def test_mqtt_max_subscriptions_accepts_configured_values(tmp_path, value):
+    """A defconfig can raise or lower the bound within its documented range."""
+
+    tree = loaded(tmp_path, f"CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS={value}\n")
+    assert tree.syms["HQ_MQTT_MAX_SUBSCRIPTIONS"].str_value == value
 
 
 def test_lifecycle_gates_are_visible_symbols(config):
@@ -365,9 +717,21 @@ def test_negative_defconfigs_exist():
     names = {defconfig.name for defconfig in NEGATIVE_DEFCONFIGS}
 
     assert {"two_integrations.defconfig", "two_integrations_non_thingsboard.defconfig"} <= names
+    assert "entity_mqtt_without_entity.defconfig" in names
+    assert {
+        "entity_canopen_without_entity.defconfig",
+        "entity_canopen_without_canopen.defconfig",
+    } <= names
     # The symbols added for the network model and the lifecycle gates are
     # covered by their own negative cases.
     assert {"network_without_wifi.defconfig", "gate_tls_without_mqtt.defconfig"} <= names
+    # Every option of the integration choice is rejected without the transport
+    # it publishes on.
+    assert {
+        "integration_without_mqtt.defconfig",
+        "homeassistant_without_mqtt.defconfig",
+        "nodered_without_mqtt.defconfig",
+    } <= names
 
 
 @pytest.mark.parametrize("defconfig", NEGATIVE_DEFCONFIGS, ids=lambda path: path.stem)

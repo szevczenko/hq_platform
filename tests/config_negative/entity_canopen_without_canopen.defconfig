@@ -1,0 +1,9 @@
+# The CANopen adapter needs the CANopenNode stack and its hq_can driver.
+#
+# expect: CONFIG_HQ_ENTITY_CANOPEN=y
+# expect: CONFIG_HQ_CANOPEN=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_ENTITY=y
+CONFIG_HQ_ENTITY_CANOPEN=y
+# CONFIG_HQ_CANOPEN is not set

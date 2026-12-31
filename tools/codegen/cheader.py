@@ -11,21 +11,31 @@ Two headers are produced:
     The identifiers of one device contract: the contract identity, the entity,
     state field, command and parameter identifiers, their default values and
     ranges, and a metadata skeleton (tables plus a ``static inline`` accessor)
-    that a transport can turn into the ``meta`` payload.
+    that a transport can turn into the ``meta`` payload. Opt-in integration and
+    ``hq_entity`` descriptor tables are emitted as well.
 
-Both headers are self-contained C99: they include only standard headers and
-the generated topic header, and every symbol carries the contract identifier as
-a prefix, so two generated headers can be included by the same translation
-unit.
+The headers are self-contained C99 apart from the public descriptor header of
+an opt-in integration or entity table. Every generated symbol carries the
+contract identifier as a prefix, so two generated headers can be included by
+the same translation unit.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from asyncapi import TOPIC_PREFIX, MqttContract, Topic
-from contract import ContractError, DeviceContract, ValueField
+from contract import (
+    OUTPUT_DRIVING_COMMANDS,
+    STRING_DEFAULT_MAX_LENGTH,
+    Command,
+    ContractError,
+    DeviceContract,
+    Event,
+    ValueField,
+)
 
 TOPICS_HEADER_NAME = "hq_mqtt_topics.h"
 TOPICS_HEADER_GUARD = "HQ_MQTT_TOPICS_H"
@@ -130,6 +140,8 @@ def render_device_header(
     out.append(f"#define {prefix}_NAME {_c_string(device.name)}")
     out.append(f"#define {prefix}_DESCRIPTION {_c_string(device.description)}")
     out.append(f"#define {prefix}_PROFILE {_c_string(device.profile)}")
+    out.append(f"#define {prefix}_REV {_c_string(device.contract_rev)}")
+    out.append(f"#define {prefix}_REV_U32 0x{device.contract_rev}u")
     out.append("")
 
     out.extend(_render_value_type_enum(prefix))
@@ -140,6 +152,7 @@ def render_device_header(
     out.extend(_render_parameters(device, prefix))
     out.extend(_render_metadata(device, prefix))
     out.extend(_render_integration_entities(device, prefix))
+    out.extend(_render_entity_table(device, prefix))
 
     out.append(f"#endif /* {guard} */")
     out.append("")
@@ -196,6 +209,7 @@ def _render_entities(device: DeviceContract, prefix: str) -> list[str]:
 ENTITY_ID_MAX = 32  # HQ_INTEGRATION_ENTITY_ID_MAX_LEN
 ENTITIES_MAX = 8  # HQ_INTEGRATION_ENTITIES_MAX
 PATH_MAX = 48  # HQ_INTEGRATION_PATH_MAX_LEN
+COMMAND_NAME_MAX_LEN = 48  # HQ_INTEGRATION_COMMAND_NAME_MAX_LEN
 DICT_METHODS = frozenset(
     {"clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"}
 )
@@ -275,6 +289,23 @@ def integration_entities(device: DeviceContract) -> list[dict[str, str]]:
     return rows
 
 
+def meta_entities(device: DeviceContract) -> list[dict[str, str]]:
+    """Entity instances of the ``entities`` array of the ``meta`` payload."""
+
+    return [
+        {"id": entity.id, "type": entity.type, "name": entity.name}
+        for entity in device.entities
+    ]
+
+
+def meta_entities_json(device: DeviceContract) -> str:
+    """JSON array of the ``entities`` member of the ``meta`` payload."""
+
+    return json.dumps(
+        meta_entities(device), separators=(",", ":"), ensure_ascii=False
+    )
+
+
 def _render_integration_entities(device: DeviceContract, prefix: str) -> list[str]:
     # A contract the entity table cannot express must not break a build that
     # does not use the table: the problem surfaces as #error only when the
@@ -323,6 +354,233 @@ def _render_integration_entities(device: DeviceContract, prefix: str) -> list[st
     return out
 
 
+def _render_entity_table(device: DeviceContract, prefix: str) -> list[str]:
+    lower = prefix.lower()
+    out = [
+        "/* ---- entity descriptor table ----",
+        " * Opt in with `#define HQ_CONTRACT_ENTITY_TABLE` before including",
+        " * this header. Entity-owned commands and parameters stay in their",
+        " * instance; the device descriptor carries only device-level ones. */",
+        "#ifdef HQ_CONTRACT_ENTITY_TABLE",
+        '#include "hq_entity.h"',
+        "",
+    ]
+    out.extend(_render_entity_storage(device, prefix))
+    entities = []
+    for index, entity in enumerate(device.entities):
+        base = f"{lower}_entity_{index}_{_ident(entity.id).lower()}"
+        names = {
+            "state": f"{base}_state",
+            "events": f"{base}_events",
+            "event_descriptions": f"{base}_events_descriptions",
+            "commands": f"{base}_commands",
+            "parameters": f"{base}_parameters",
+        }
+        out.extend(_render_entity_fields(names["state"], entity.state, stored=True))
+        event_definitions = entity.event_definitions
+        if len(event_definitions) != len(entity.events):
+            event_definitions = tuple(Event(id=event_id) for event_id in entity.events)
+        out.extend(_render_entity_events(names["events"], event_definitions))
+        out.extend(
+            _render_entity_commands(names["commands"], entity.commands, entity.type)
+        )
+        out.extend(_render_entity_fields(names["parameters"], entity.parameters, stored=True))
+        entities.append((entity, names))
+
+    entities_name = f"{lower}_entities"
+    count_members = {
+        "state": "state_count",
+        "events": "event_count",
+        "commands": "command_count",
+        "parameters": "parameter_count",
+    }
+    if entities:
+        out.append(f"static const hq_entity_desc_t {entities_name}[] = {{")
+        for entity, names in entities:
+            out.append("\t{")
+            out.append(f"\t\t.id = {_c_string(entity.id)},")
+            out.append(f"\t\t.name = {_c_string(entity.name)},")
+            out.append(f"\t\t.type = {_c_string(entity.type)},")
+            for member, count in (
+                ("state", len(entity.state)),
+                ("events", len(entity.events)),
+                ("commands", len(entity.commands)),
+                ("parameters", len(entity.parameters)),
+            ):
+                name = names[member]
+                out.append(f"\t\t.{member} = {_table_pointer(name, count)},")
+                out.append(f"\t\t.{count_members[member]} = {count}u,")
+            out.append(
+                f"\t\t.event_descriptions = {_table_pointer(names['event_descriptions'], len(entity.events))},"
+            )
+            out.append(f"\t\t.event_description_count = {len(entity.events)}u,")
+            out.append("\t},")
+        out.append("};")
+        out.append("")
+
+    commands_name = f"{lower}_commands"
+    parameters_name = f"{lower}_parameters"
+    out.extend(_render_entity_commands(commands_name, device.commands))
+    out.extend(_render_entity_fields(parameters_name, device.parameters, stored=True))
+    out.append(f"static const hq_entity_device_desc_t {lower}_entity_table = {{")
+    out.append(f"\t.id = {_c_string(device.id)},")
+    out.append(f"\t.name = {_c_string(device.name)},")
+    out.append(f"\t.entities = {_table_pointer(entities_name, len(entities))},")
+    out.append(f"\t.entity_count = {len(entities)}u,")
+    out.append(f"\t.commands = {_table_pointer(commands_name, len(device.commands))},")
+    out.append(f"\t.command_count = {len(device.commands)}u,")
+    out.append(
+        f"\t.parameters = {_table_pointer(parameters_name, len(device.parameters))},"
+    )
+    out.append(f"\t.parameter_count = {len(device.parameters)}u,")
+    out.append("};")
+    out.append("#endif /* HQ_CONTRACT_ENTITY_TABLE */")
+    out.append("")
+    return out
+
+
+def _string_max_length(field: ValueField) -> int:
+    return field.max_length or STRING_DEFAULT_MAX_LENGTH
+
+
+def _render_entity_storage(device: DeviceContract, prefix: str) -> list[str]:
+    """Constants that size the storage array of hq_entity_init()."""
+
+    fields = [field for entity in device.entities for field in entity.state]
+    fields += device.parameters
+    fields += [field for entity in device.entities for field in entity.parameters]
+    string_bytes = sum(
+        _string_max_length(field) + 1 for field in fields if field.type == "string"
+    )
+    return [
+        f"#define {prefix}_STRING_BYTES {string_bytes}u",
+        f"#define {prefix}_STORAGE_COUNT \\",
+        f"\t({len(fields)}u + HQ_ENTITY_STRING_SLOTS({prefix}_STRING_BYTES))",
+        "",
+    ]
+
+
+def _render_entity_fields(
+    name: str, fields: Sequence[ValueField], *, stored: bool = False
+) -> list[str]:
+    out: list[str] = []
+    for field in fields:
+        if not field.values:
+            continue
+        values_name = _entity_enum_values_name(name, field)
+        out.append(f"static const char *const {values_name}[] = {{")
+        for value in field.values:
+            out.append(f"\t{_c_string(value)},")
+        out.append("};")
+    if not fields:
+        return out
+    if out:
+        out.append("")
+    out.append(f"static const hq_entity_field_desc_t {name}[] = {{")
+    for field in fields:
+        out.append("\t{")
+        out.append(f"\t\t.id = {_c_string(field.id)},")
+        out.append(f"\t\t.type = HQ_ENTITY_VALUE_{field.type.upper()},")
+        out.append(f"\t\t.unit = {_c_string(field.unit) if field.unit else 'NULL'},")
+        out.append(f"\t\t.required = {_c_bool(field.required)},")
+        out.append(
+            f"\t\t.default_value = {_entity_value(field, field.default, field.has_default)},"
+        )
+        out.append(
+            f"\t\t.min = {_entity_value(field, field.minimum, field.minimum is not None)},"
+        )
+        out.append(
+            f"\t\t.max = {_entity_value(field, field.maximum, field.maximum is not None)},"
+        )
+        values_name = _entity_enum_values_name(name, field)
+        out.append(f"\t\t.enum_values = {_table_pointer(values_name, len(field.values))},")
+        out.append(f"\t\t.enum_value_count = {len(field.values)}u,")
+        if field.type == "string" and (stored or field.max_length is not None):
+            out.append(f"\t\t.max_length = {_string_max_length(field)}u,")
+        out.append("\t},")
+    out.append("};")
+    out.append("")
+    return out
+
+
+def _render_entity_events(name: str, events: Sequence[Event]) -> list[str]:
+    if not events:
+        return []
+    out = [f"static const char *const {name}[] = {{"]
+    for event in events:
+        out.append(f"\t{_c_string(event.id)},")
+    out.extend(["};", ""])
+    for event in events:
+        out.extend(_render_entity_fields(f"{name}_{_ident(event.id)}_data", event.data))
+    descriptions_name = f"{name}_descriptions"
+    out.append(f"static const hq_entity_event_desc_t {descriptions_name}[] = {{")
+    for event in events:
+        data_name = f"{name}_{_ident(event.id)}_data"
+        out.append("\t{")
+        out.append(f"\t\t.id = {_c_string(event.id)},")
+        out.append(f"\t\t.data = {_table_pointer(data_name, len(event.data))},")
+        out.append(f"\t\t.data_count = {len(event.data)}u,")
+        out.append("\t},")
+    out.extend(["};", ""])
+    return out
+
+
+def _render_entity_commands(
+    name: str, commands: Sequence[Command], entity_type: str = ""
+) -> list[str]:
+    out: list[str] = []
+    for command in commands:
+        out.extend(_render_entity_fields(_entity_params_name(name, command), command.params))
+    if not commands:
+        return out
+    out.append(f"static const hq_entity_command_desc_t {name}[] = {{")
+    for command in commands:
+        params_name = _entity_params_name(name, command)
+        out.append("\t{")
+        out.append(f"\t\t.id = {_c_string(command.id)},")
+        out.append(f"\t\t.wire_name = {_c_string(command.wire_name)},")
+        out.append(f"\t\t.description = {_c_string(command.description)},")
+        out.append(f"\t\t.params = {_table_pointer(params_name, len(command.params))},")
+        out.append(f"\t\t.param_count = {len(command.params)}u,")
+        if command.id in OUTPUT_DRIVING_COMMANDS.get(entity_type, ()):
+            out.append("\t\t.drives_output = true,")
+        out.append("\t},")
+    out.append("};")
+    out.append("")
+    return out
+
+
+def _entity_params_name(command_array: str, command: Command) -> str:
+    return f"{command_array}_{_ident(command.id).lower()}_params"
+
+
+def _entity_enum_values_name(field_array: str, field: ValueField) -> str:
+    return f"{field_array}_{_ident(field.id).lower()}_enum_values"
+
+
+def _entity_value(field: ValueField, value: Any, present: bool) -> str:
+    if not present:
+        return "{ .type = HQ_ENTITY_VALUE_NONE }"
+    member = {
+        "bool": "boolean",
+        "uint": "uint_value",
+        "int": "int_value",
+        "float": "float_value",
+        "string": "string",
+        "enum": "string",
+    }[field.type]
+    if field.type == "bool":
+        literal = _c_bool(bool(value))
+    elif field.type in ("string", "enum"):
+        literal = _c_string(str(value))
+    else:
+        literal = _c_number(value, field.type)
+    return (
+        f"{{ .type = HQ_ENTITY_VALUE_{field.type.upper()}, "
+        f".as = {{ .{member} = {literal} }} }}"
+    )
+
+
 def _render_state_fields(device: DeviceContract, prefix: str) -> list[str]:
     fields = [(entity, field) for entity in device.entities for field in entity.state]
     out = ["/* ---- state fields ---- */"]
@@ -349,20 +607,51 @@ def _render_state_fields(device: DeviceContract, prefix: str) -> list[str]:
     return out
 
 
+def _device_commands(device: DeviceContract) -> list:
+    """Device-level commands (including the implicit ones) and entity commands."""
+
+    commands = list(device.commands)
+    for entity in device.entities:
+        commands.extend(entity.commands)
+    return commands
+
+
+def _device_parameters(device: DeviceContract) -> list:
+    """Device-level parameters and the parameters of every entity instance."""
+
+    parameters = [(None, param) for param in device.parameters]
+    for entity in device.entities:
+        parameters.extend((entity, param) for param in entity.parameters)
+    return parameters
+
+
+def _command_symbol(prefix: str, command) -> str:
+    if command.entity:
+        return f"{prefix}_CMD_{_ident(command.entity)}_{_ident(command.id)}"
+    return f"{prefix}_CMD_{_ident(command.id)}"
+
+
+def _parameter_symbol(prefix: str, entity, param: ValueField) -> str:
+    if entity is not None:
+        return f"{prefix}_PARAM_{_ident(entity.id)}_{_ident(param.id)}"
+    return f"{prefix}_PARAM_{_ident(param.id)}"
+
+
 def _render_commands(device: DeviceContract, prefix: str) -> list[str]:
+    commands = _device_commands(device)
     out = ["/* ---- commands ---- */"]
-    if device.commands:
+    if commands:
         out.append(f"typedef enum {prefix.lower()}_command {{")
-        for index, command in enumerate(device.commands):
-            out.append(f"\t{prefix}_CMD_{_ident(command.id)} = {index},")
+        for index, command in enumerate(commands):
+            out.append(f"\t{_command_symbol(prefix, command)} = {index},")
         out.append(f"}} {prefix.lower()}_command_t;")
     else:
         out.append("/* the contract declares no command */")
     out.append("")
-    out.append(f"#define {prefix}_COMMAND_COUNT {len(device.commands)}u")
-    for command in device.commands:
-        command_prefix = f"{prefix}_CMD_{_ident(command.id)}"
-        out.append(f"#define {command_prefix}_ID {_c_string(command.id)}")
+    out.append(f"#define {prefix}_COMMAND_COUNT {len(commands)}u")
+    for command in commands:
+        command_prefix = _command_symbol(prefix, command)
+        out.append(f"#define {command_prefix}_ID {_c_string(command.wire_name)}")
         out.append(f"#define {command_prefix}_PARAM_COUNT {len(command.params)}u")
         for param in command.params:
             param_prefix = f"{command_prefix}_PARAM_{_ident(param.id)}"
@@ -375,19 +664,25 @@ def _render_commands(device: DeviceContract, prefix: str) -> list[str]:
 
 
 def _render_parameters(device: DeviceContract, prefix: str) -> list[str]:
+    parameters = _device_parameters(device)
     out = ["/* ---- parameters ---- */"]
-    if device.parameters:
+    if parameters:
         out.append(f"typedef enum {prefix.lower()}_parameter {{")
-        for index, param in enumerate(device.parameters):
-            out.append(f"\t{prefix}_PARAM_{_ident(param.id)} = {index},")
+        for index, (entity, param) in enumerate(parameters):
+            out.append(f"\t{_parameter_symbol(prefix, entity, param)} = {index},")
         out.append(f"}} {prefix.lower()}_parameter_t;")
     else:
         out.append("/* the contract declares no parameter */")
     out.append("")
-    out.append(f"#define {prefix}_PARAMETER_COUNT {len(device.parameters)}u")
-    for param in device.parameters:
-        param_prefix = f"{prefix}_PARAM_{_ident(param.id)}"
+    out.append(f"#define {prefix}_PARAMETER_COUNT {len(parameters)}u")
+    for entity, param in parameters:
+        param_prefix = _parameter_symbol(prefix, entity, param)
         out.append(f"#define {param_prefix}_ID {_c_string(param.id)}")
+        if entity is not None:
+            out.append(
+                f"#define {param_prefix}_ENTITY "
+                f"{prefix}_ENTITY_{_ident(entity.id)}"
+            )
         out.append(f"#define {param_prefix}_TYPE {prefix}_VALUE_{param.type.upper()}")
         out.extend(_value_macros(param, param_prefix, prefix))
     out.append("")
@@ -425,6 +720,10 @@ def _render_metadata(device: DeviceContract, prefix: str) -> list[str]:
     events = [(entity, name) for entity in device.entities for name in entity.events]
 
     out = ["/* ---- metadata skeleton ---- */"]
+    out.append(
+        f"#define {prefix}_META_ENTITIES_JSON "
+        f"{_c_string(meta_entities_json(device))}"
+    )
     out.append(f"typedef struct {lower}_entity_meta {{")
     out.append("\tconst char *id;")
     out.append("\tconst char *name;")
@@ -543,26 +842,29 @@ def _render_metadata(device: DeviceContract, prefix: str) -> list[str]:
         for entity, name in events
     ]
 
+    commands = _device_commands(device)
+    parameters = _device_parameters(device)
+
     command_rows = [
         "\t\t{"
         + ", ".join(
-            [_c_string(command.id), _c_string(command.description), f"{len(command.params)}u"]
+            [_c_string(command.wire_name), _c_string(command.description), f"{len(command.params)}u"]
         )
         + "},"
-        for command in device.commands
+        for command in commands
     ]
 
     parameter_rows = [
         "\t\t{"
         + ", ".join(
             [
-                _c_string(param.id),
+                _c_string(f"{entity.id}.{param.id}" if entity is not None else param.id),
                 f"{prefix}_VALUE_{param.type.upper()}",
                 _c_string(param.unit) if param.unit else "NULL",
             ]
         )
         + "},"
-        for param in device.parameters
+        for entity, param in parameters
     ]
 
     for name, type_name, rows in (
@@ -589,10 +891,10 @@ def _render_metadata(device: DeviceContract, prefix: str) -> list[str]:
     out.append(f"\t\t{_table_pointer('state', len(state_fields))},")
     out.append(f"\t\t{_table_length('events', len(events))},")
     out.append(f"\t\t{_table_pointer('events', len(events))},")
-    out.append(f"\t\t{_table_length('commands', len(device.commands))},")
-    out.append(f"\t\t{_table_pointer('commands', len(device.commands))},")
-    out.append(f"\t\t{_table_length('parameters', len(device.parameters))},")
-    out.append(f"\t\t{_table_pointer('parameters', len(device.parameters))},")
+    out.append(f"\t\t{_table_length('commands', len(commands))},")
+    out.append(f"\t\t{_table_pointer('commands', len(commands))},")
+    out.append(f"\t\t{_table_length('parameters', len(parameters))},")
+    out.append(f"\t\t{_table_pointer('parameters', len(parameters))},")
     out.append("\t};")
     out.append("\treturn &meta;")
     out.append("}")

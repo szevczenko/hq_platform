@@ -1,0 +1,25 @@
+menu "Entity CANopen adapter"
+
+config HQ_ENTITY_CANOPEN
+  bool "Entity table CANopen node adapter"
+  default n
+  depends on HQ_ENTITY
+  depends on HQ_CANOPEN
+  depends on HQ_OSAL
+  help
+    Connect one hq_entity device to a contract-generated CANopen object
+    dictionary. State changes update OD storage and request their TPDO, SDO
+    command triggers are queued for the entity stepping task, parameter writes
+    are validated by the entity runtime, and events update sequenced records
+    and an acknowledged event FIFO.
+
+config HQ_ENTITY_CANOPEN_EVENT_FIFO
+  int "Event FIFO depth of the node"
+  depends on HQ_ENTITY_CANOPEN
+  default 8
+  range 1 32
+  help
+    Events the node keeps until the master acknowledges them. An event that
+    finds the FIFO full is dropped and counted (events_lost).
+
+endmenu

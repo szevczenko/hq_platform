@@ -26,7 +26,7 @@ layers:
   connectivity: {allowed: [core, hal]}
   # fieldbus       - can, canopen, j1939, isobus; core + hal
   fieldbus: {allowed: [core, hal]}
-  # integrations   - hq_thingsboard, homeassistant, nodered_bridge
+  # integrations   - hq_thingsboard, hq_homeassistant, hq_nodered
   integrations: {allowed: [core, domain, connectivity, fieldbus]}
   # tools          - diagnostic/developer tooling. A tool sits at the top of
   #                  the stack: it may inspect every layer below it (hq_cmd
@@ -48,8 +48,11 @@ components:
   hq_canopen: fieldbus
   # io
   hq_input: io
+  hq_output: io
   # domain
   hq_liveness: domain
+  hq_entity: domain
+  hq_entity_blocks: domain
   hq_puzzle: domain
   # connectivity
   hq_net: connectivity
@@ -62,5 +65,9 @@ components:
   hq_integration: integrations
   hq_thingsboard: integrations
   hq_homeassistant: integrations
+  hq_nodered: integrations
+  hq_can_gateway: integrations
+  hq_entity_mqtt: integrations
+  hq_entity_canopen: integrations
   # tools
   hq_cmd: tools

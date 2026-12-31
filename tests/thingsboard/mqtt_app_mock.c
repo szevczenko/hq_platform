@@ -9,6 +9,7 @@
 #include "mqtt_app_mock.h"
 #include "mqtt_config.h"
 
+#include <pthread.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -35,6 +36,94 @@ mock_will_record_t mock_will_at_init;
 mock_verified_record_t mock_verified;
 mqtt_config_validation_callback_t mock_config_validator = NULL;
 
+static bool s_will_failure_enabled = false;
+static char s_refused_topic[MOCK_MAX_TOPIC_LEN];
+static int s_publish_budget = -1;
+static bool s_link_dropping;
+static bool s_hold_pubacks;
+/* States of the tracked publications; the ticket is the index plus one. */
+#define MOCK_MAX_TICKETS 256
+static mqtt_publish_state_t s_tickets[MOCK_MAX_TICKETS];
+static bool s_ticket_live[MOCK_MAX_TICKETS];
+static int s_ticket_count;
+
+
+/* Publish park: a test that must observe a publication in flight arms a park
+ * on one topic, and the next successful publish of that topic blocks (after
+ * its record was written, before it returns) until the test releases it. It
+ * parks exactly once, so the publications that follow run freely. Used to
+ * interleave a component's API call with a publication of its own timer or
+ * transport thread deterministically. */
+static pthread_mutex_t s_park_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_park_cond = PTHREAD_COND_INITIALIZER;
+static bool s_park_armed = false;
+static bool s_park_active = false;
+static bool s_park_release = false;
+static char s_park_topic[MOCK_MAX_TOPIC_LEN];
+
+void mqtt_app_mock_arm_publish_park(const char *topic)
+{
+    if (topic == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&s_park_lock);
+    s_park_armed = true;
+    s_park_active = false;
+    s_park_release = false;
+    strncpy(s_park_topic, topic, sizeof(s_park_topic) - 1);
+    s_park_topic[sizeof(s_park_topic) - 1] = '\0';
+    pthread_mutex_unlock(&s_park_lock);
+}
+
+bool mqtt_app_mock_publish_parked(void)
+{
+    bool active;
+
+    pthread_mutex_lock(&s_park_lock);
+    active = s_park_active;
+    pthread_mutex_unlock(&s_park_lock);
+    return active;
+}
+
+void mqtt_app_mock_release_publish_park(void)
+{
+    pthread_mutex_lock(&s_park_lock);
+    s_park_release = true;
+    pthread_cond_broadcast(&s_park_cond);
+    pthread_mutex_unlock(&s_park_lock);
+}
+
+static void park_publish_if_armed(const char *topic)
+{
+    pthread_mutex_lock(&s_park_lock);
+    if (s_park_armed && strcmp(topic, s_park_topic) == 0) {
+        s_park_armed = false;
+        s_park_active = true;
+        while (!s_park_release) {
+            pthread_cond_wait(&s_park_cond, &s_park_lock);
+        }
+        s_park_active = false;
+    }
+    pthread_mutex_unlock(&s_park_lock);
+}
+
+/* A component under test may publish from a thread of its own, so the
+ * publication log is guarded: the record is filled in before the count that
+ * publishes it, under the same mutex a reader takes, so no reader sees a
+ * half-written record. */
+static pthread_mutex_t s_publish_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void lose_pending_tickets(void)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    for (int i = 0; i < s_ticket_count; i++) {
+        if (s_tickets[i] == MQTT_PUBLISH_PENDING) {
+            s_tickets[i] = MQTT_PUBLISH_LOST;
+        }
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
 static mqtt_connect_callback_t s_connect_cb = NULL;
 static mqtt_disconnect_callback_t s_disconnect_cb = NULL;
 static mqtt_connect_failure_callback_t s_connect_failure_cb = NULL;
@@ -46,7 +135,9 @@ static bool s_verified_config_current;
 static struct {
     char topic[MOCK_MAX_TOPIC_LEN];
     mqtt_message_callback_t callback;
+    int qos;
     bool active;
+    bool persistent;
 } s_subscriptions[MOCK_MAX_SUBS];
 
 typedef enum {
@@ -119,16 +210,98 @@ static void replay_subscriptions_if_enabled(void)
                     s_subscriptions[i].topic, MOCK_MAX_TOPIC_LEN - 1);
             mock_subscribes[mock_subscribe_count]
             .topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
-            mock_subscribes[mock_subscribe_count].qos = 0;
+            mock_subscribes[mock_subscribe_count].qos =
+                s_subscriptions[i].qos;
             mock_subscribe_count++;
             mock_subscription_replay_count++;
         }
     }
 }
 
+void mqtt_app_mock_set_link_dropping(bool dropping)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    s_link_dropping = dropping;
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
+void mqtt_app_mock_set_hold_pubacks(bool hold)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    s_hold_pubacks = hold;
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
+bool mqtt_app_publish_tracked(const char *topic, const char *message,
+                              bool retain, mqtt_publish_ticket_t *out_ticket)
+{
+    if (out_ticket == NULL || s_ticket_count >= MOCK_MAX_TICKETS ||
+        !mqtt_app_publish(topic, message, 1, retain)) {
+        return false;
+    }
+    pthread_mutex_lock(&s_publish_lock);
+    s_ticket_live[s_ticket_count] = true;
+    s_tickets[s_ticket_count] = s_link_dropping || s_hold_pubacks
+                                    ? MQTT_PUBLISH_PENDING
+                                    : MQTT_PUBLISH_DELIVERED;
+    *out_ticket = (mqtt_publish_ticket_t)++s_ticket_count;
+    pthread_mutex_unlock(&s_publish_lock);
+    return true;
+}
+
+mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket)
+{
+    mqtt_publish_state_t state = MQTT_PUBLISH_LOST;
+
+    pthread_mutex_lock(&s_publish_lock);
+    if (ticket != 0 && ticket <= (mqtt_publish_ticket_t)s_ticket_count &&
+        s_ticket_live[ticket - 1]) {
+        state = s_tickets[ticket - 1];
+        s_ticket_live[ticket - 1] = state == MQTT_PUBLISH_PENDING;
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+    return state;
+}
+
+void mqtt_app_publish_release(mqtt_publish_ticket_t ticket)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    if (ticket != 0 && ticket <= (mqtt_publish_ticket_t)s_ticket_count) {
+        s_ticket_live[ticket - 1] = false;
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
+int mqtt_app_mock_tracked_in_use(void)
+{
+    int in_use = 0;
+
+    pthread_mutex_lock(&s_publish_lock);
+    for (int i = 0; i < s_ticket_count; i++) {
+        in_use += s_ticket_live[i] ? 1 : 0;
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+    return in_use;
+}
+
+void mqtt_app_mock_lose_oldest_tracked(void)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    for (int i = 0; i < s_ticket_count; i++) {
+        if (s_ticket_live[i] && s_tickets[i] == MQTT_PUBLISH_PENDING) {
+            s_tickets[i] = MQTT_PUBLISH_LOST;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
 void mqtt_app_mock_reset(void)
 {
+    pthread_mutex_lock(&s_publish_lock);
     mock_publish_count = 0;
+    memset(mock_publishes, 0, sizeof(mock_publishes));
+    pthread_mutex_unlock(&s_publish_lock);
     mock_subscribe_count = 0;
     mock_connected = false;
     mock_deinit_count = 0;
@@ -149,11 +322,25 @@ void mqtt_app_mock_reset(void)
     s_verified_config_current = false;
     mock_will_set_count = 0;
     mock_will_clear_count = 0;
+    s_will_failure_enabled = false;
+    s_refused_topic[0] = '\0';
+    pthread_mutex_lock(&s_publish_lock);
+    s_publish_budget = -1;
+    s_link_dropping = false;
+    s_hold_pubacks = false;
+    s_ticket_count = 0;
+    pthread_mutex_unlock(&s_publish_lock);
+    /* A park that is still armed or held would block the next test's
+     * publications, so it is disarmed and a parked one is released. */
+    pthread_mutex_lock(&s_park_lock);
+    s_park_armed = false;
+    s_park_release = true;
+    pthread_cond_broadcast(&s_park_cond);
+    pthread_mutex_unlock(&s_park_lock);
     memset(&mock_will, 0, sizeof(mock_will));
     memset(&mock_will_at_init, 0, sizeof(mock_will_at_init));
     memset(&mock_verified, 0, sizeof(mock_verified));
     mock_config_validator = NULL;
-    memset(mock_publishes, 0, sizeof(mock_publishes));
     memset(mock_subscribes, 0, sizeof(mock_subscribes));
     memset(s_subscriptions, 0, sizeof(s_subscriptions));
     memset(s_events, 0, sizeof(s_events));
@@ -220,6 +407,7 @@ void mqtt_app_deinit(void)
     bool was_connected = mock_connected;
     mock_deinit_count++;
     mock_connected = false;
+    lose_pending_tickets();
     if (was_connected && s_disconnect_cb) {
         s_disconnect_cb(MQTT_DISCONNECT_REASON_EXPLICIT);
     }
@@ -227,24 +415,86 @@ void mqtt_app_deinit(void)
 
 bool mqtt_app_post_data(const char *topic, const char *message, int qos)
 {
-    if (!mock_connected) {
+    return mqtt_app_publish(topic, message, qos, false);
+}
+
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+                      bool retain)
+{
+    if (!mock_connected || topic == NULL || message == NULL) {
         return false;
     }
+    if (qos != 0 && qos != 1) {
+        return false;
+    }
+    if (strlen(topic) >= MOCK_MAX_TOPIC_LEN ||
+        strlen(message) >= MOCK_MAX_MSG_LEN) {
+        return false;
+    }
+    pthread_mutex_lock(&s_publish_lock);
+
+    if (s_publish_budget == 0) {
+        pthread_mutex_unlock(&s_publish_lock);
+        return false;
+    }
+    if (s_publish_budget > 0) {
+        s_publish_budget--;
+    }
     if (mock_publish_count >= MOCK_MAX_PUBLISHES) {
+        pthread_mutex_unlock(&s_publish_lock);
         return false;
     }
 
-    mock_publish_record_t *rec = &mock_publishes[mock_publish_count++];
+    mock_publish_record_t *rec = &mock_publishes[mock_publish_count];
     strncpy(rec->topic, topic, MOCK_MAX_TOPIC_LEN - 1);
     rec->topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
     strncpy(rec->message, message, MOCK_MAX_MSG_LEN - 1);
     rec->message[MOCK_MAX_MSG_LEN - 1] = '\0';
     rec->qos = qos;
+    rec->retain = retain;
+
+    /* The count publishes the record: a reader that takes the lock sees
+     * either no record or a complete one. */
+    mock_publish_count++;
+
+    pthread_mutex_unlock(&s_publish_lock);
+
+    /* The park blocks after the record was published, so a test can hold the
+     * caller between its publication and the bookkeeping that follows. */
+    park_publish_if_armed(topic);
 
     if (s_auto_puback_enabled) {
         schedule_event(MOCK_EVENT_PUBACK, NULL, NULL, 0,
                        s_auto_puback_delay_ms);
     }
+    return true;
+}
+
+int mqtt_app_mock_publish_count(void)
+{
+    int count;
+
+    pthread_mutex_lock(&s_publish_lock);
+    count = mock_publish_count;
+    pthread_mutex_unlock(&s_publish_lock);
+
+    return count;
+}
+
+bool mqtt_app_mock_publish_at(int index, mock_publish_record_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+
+    pthread_mutex_lock(&s_publish_lock);
+    if (index < 0 || index >= mock_publish_count) {
+        pthread_mutex_unlock(&s_publish_lock);
+        return false;
+    }
+    *out = mock_publishes[index];
+    pthread_mutex_unlock(&s_publish_lock);
+
     return true;
 }
 
@@ -263,6 +513,8 @@ bool mqtt_app_subscribe(const char *topic, int qos,
             strncpy(s_subscriptions[i].topic, topic, MOCK_MAX_TOPIC_LEN - 1);
             s_subscriptions[i].topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
             s_subscriptions[i].callback = callback;
+            s_subscriptions[i].qos = qos;
+            s_subscriptions[i].persistent = false;
             s_subscriptions[i].active = true;
 
             if (mock_subscribe_count < MOCK_MAX_PUBLISHES) {
@@ -284,6 +536,72 @@ bool mqtt_app_subscribe(const char *topic, int qos,
     return false;
 }
 
+bool mqtt_app_subscribe_persistent(const char *topic, int qos,
+                                   mqtt_message_callback_t callback)
+{
+    int slot = -1;
+
+    if (topic == NULL || topic[0] == '\0' || callback == NULL ||
+        strlen(topic) >= MOCK_MAX_TOPIC_LEN) {
+        return false;
+    }
+
+    for (int i = 0; i < MOCK_MAX_SUBS; i++) {
+        if (s_subscriptions[i].active &&
+            strcmp(s_subscriptions[i].topic, topic) == 0) {
+            slot = i;
+            break;
+        }
+        if (!s_subscriptions[i].active && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        return false;
+    }
+
+    strncpy(s_subscriptions[slot].topic, topic, MOCK_MAX_TOPIC_LEN - 1);
+    s_subscriptions[slot].topic[MOCK_MAX_TOPIC_LEN - 1] = '\0';
+    s_subscriptions[slot].callback = callback;
+    s_subscriptions[slot].qos = qos;
+    s_subscriptions[slot].persistent = true;
+    s_subscriptions[slot].active = true;
+
+    if (mock_subscribe_count < MOCK_MAX_PUBLISHES) {
+        strncpy(mock_subscribes[mock_subscribe_count].topic, topic,
+                MOCK_MAX_TOPIC_LEN - 1);
+        mock_subscribes[mock_subscribe_count].topic[MOCK_MAX_TOPIC_LEN - 1] =
+            '\0';
+        mock_subscribes[mock_subscribe_count].qos = qos;
+        mock_subscribe_count++;
+    }
+
+    if (s_auto_suback_enabled) {
+        schedule_event(MOCK_EVENT_SUBACK, NULL, NULL, 0,
+                       s_auto_suback_delay_ms);
+    }
+    return true;
+}
+
+void mqtt_app_mock_set_refused_topic(const char *topic)
+{
+    (void)snprintf(s_refused_topic, sizeof(s_refused_topic), "%s",
+                   topic != NULL ? topic : "");
+}
+
+mqtt_subscription_state_t mqtt_app_subscription_state(const char *topic)
+{
+    for (int i = 0; topic != NULL && i < MOCK_MAX_SUBS; i++) {
+        if (s_subscriptions[i].active &&
+            strcmp(s_subscriptions[i].topic, topic) == 0) {
+            return strcmp(topic, s_refused_topic) == 0 ?
+                       MQTT_SUBSCRIPTION_REFUSED :
+                       MQTT_SUBSCRIPTION_ACTIVE;
+        }
+    }
+    return MQTT_SUBSCRIPTION_NONE;
+}
+
 bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 {
     (void)timeout_ms;
@@ -291,6 +609,22 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
         if (s_subscriptions[i].active &&
             strcmp(s_subscriptions[i].topic, topic) == 0) {
             s_subscriptions[i].active = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mqtt_app_unsubscribe_persistent(const char *topic)
+{
+    if (topic == NULL || topic[0] == '\0') {
+        return false;
+    }
+    for (int i = 0; i < MOCK_MAX_SUBS; i++) {
+        if (s_subscriptions[i].active && s_subscriptions[i].persistent &&
+            strcmp(s_subscriptions[i].topic, topic) == 0) {
+            s_subscriptions[i].active = false;
+            s_subscriptions[i].persistent = false;
             return true;
         }
     }
@@ -321,6 +655,18 @@ void mqtt_app_set_config_validation_callback(
     mock_config_validator = cb;
 }
 
+void mqtt_app_mock_set_will_failure(bool fail)
+{
+    s_will_failure_enabled = fail;
+}
+
+void mqtt_app_mock_set_publish_budget(int budget)
+{
+    pthread_mutex_lock(&s_publish_lock);
+    s_publish_budget = budget;
+    pthread_mutex_unlock(&s_publish_lock);
+}
+
 bool mqtt_app_set_will(const mqtt_will_t *will)
 {
     /* Mirrors the contract of the real setter: the strings are copied into
@@ -329,6 +675,9 @@ bool mqtt_app_set_will(const mqtt_will_t *will)
     if (will != NULL) {
         size_t topic_len;
 
+        if (s_will_failure_enabled) {
+            return false;
+        }
         if (will->topic == NULL) {
             return false;
         }
@@ -383,6 +732,7 @@ void mqtt_app_mock_simulate_remote_disconnect(void)
 {
     bool was_connected = mock_connected;
     mock_connected = false;
+    lose_pending_tickets();
     if (was_connected && s_disconnect_cb) {
         s_disconnect_cb(MQTT_DISCONNECT_REASON_REMOTE_CLOSE);
     }
@@ -392,6 +742,7 @@ void mqtt_app_mock_simulate_error_disconnect(void)
 {
     bool was_connected = mock_connected;
     mock_connected = false;
+    lose_pending_tickets();
     if (was_connected && s_disconnect_cb) {
         s_disconnect_cb(MQTT_DISCONNECT_REASON_ERROR);
     }

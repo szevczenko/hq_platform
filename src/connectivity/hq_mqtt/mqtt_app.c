@@ -7,6 +7,7 @@
 #include "hq_config.h"
 #include "mqtt_backend.h"
 #include "mqtt_config.h"
+#include "mqtt_topic_filter.h"
 #include "osal_bin_sem.h"
 #include "osal_log.h"
 #include "osal_mutex.h"
@@ -15,7 +16,10 @@
 #include "osal_timer.h"
 
 #define RETRY_COUNT 3
-#define MAX_SUBSCRIPTIONS 10
+#ifndef CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS
+#define CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS 10
+#endif
+#define MAX_SUBSCRIPTIONS CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS
 #define TIMEOUT_DEFAULT_MS 5000
 #define DEFAULT_KEEPALIVE_SEC 60U
 #define DEFAULT_RECONNECT_INITIAL_DELAY_MS 30000U
@@ -61,6 +65,12 @@ typedef struct {
 	char topic[MQTT_APP_TOPIC_MAX_LEN];
 	char message[MQTT_APP_MESSAGE_MAX_LEN];
 	int qos;
+	bool retain;
+	/* Position in the shared registration/command sequence (0 = unordered
+	 * internal command).  The poll thread replays persistent intents up to
+	 * this order before dispatching the command, so a persistent change
+	 * issued after a queued command cannot overtake it. */
+	uint32_t order;
 } mqtt_cmd_t;
 
 typedef struct {
@@ -68,13 +78,29 @@ typedef struct {
 	int qos;
 	mqtt_message_callback_t callback;
 	bool active;
+	bool persistent;
+	bool needs_subscribe;
+	/* mqtt_subscription_state_t of a registered entry. */
+	uint8_t ack_state;
+	/* Packet ID of the SUBSCRIBE that awaits its SUBACK, 0 when none. */
+	uint16_t packet_id;
+	/* Registration identity: bumped on every (re)registration so a stale
+	 * completion (a blocking ACK or its timeout) can detect that the
+	 * registration it refers to was replaced in the meantime. */
+	uint32_t generation;
 } mqtt_subscription_t;
+
+typedef struct {
+	char topic[MQTT_APP_TOPIC_MAX_LEN];
+	bool active;
+	/* Position in the shared registration/command sequence. */
+	uint32_t order;
+} mqtt_pending_unsub_t;
 
 typedef struct {
 	bool initialized;
 	bool connected;
 	hq_mqtt_backend_session_t *session;
-	mqtt_subscription_t subscriptions[MAX_SUBSCRIPTIONS];
 	char pending_subscribe_topic[MQTT_APP_TOPIC_MAX_LEN];
 	char pending_unsubscribe_topic[MQTT_APP_TOPIC_MAX_LEN];
 	char publish_topic[MQTT_APP_TOPIC_MAX_LEN];
@@ -107,13 +133,16 @@ typedef struct {
 	osal_bin_sem_id_t suback;
 	osal_bin_sem_id_t unsuback;
 	osal_bin_sem_id_t shutdown_sem;
-	osal_mutex_id_t subscriptions_lock;
 } mqtt_sync_t;
 
 typedef struct {
 	bool puback_received;
 	bool suback_received;
 	bool unsuback_received;
+	bool suback_pending;
+	uint16_t suback_packet_id;
+	bool unsuback_pending;
+	uint16_t unsuback_packet_id;
 } mqtt_ack_flags_t;
 
 typedef struct {
@@ -151,6 +180,19 @@ static osal_mutex_id_t mqtt_registry_lock = NULL;
 static volatile uint8_t mqtt_registry_lock_state =
 	0; /* 0=uninit,1=creating,2=ready */
 
+/* A publication of mqtt_app_publish_tracked(). */
+typedef struct {
+	/* 0 marks a free entry. */
+	mqtt_publish_ticket_t ticket;
+	/* Packet ID the PUBACK will carry, 0 while it is not sent. */
+	uint16_t packet_id;
+	/* mqtt_publish_state_t. */
+	uint8_t state;
+} mqtt_tracked_publish_t;
+
+/* Guarded by mqtt_sub_lock, like the sequence its tickets are taken from. */
+static mqtt_tracked_publish_t mqtt_tracked[MQTT_APP_TRACKED_PUBLISHES_MAX];
+
 static mqtt_state_t mqtt_state = { 0 };
 static mqtt_timers_t mqtt_timers = { 0 };
 static mqtt_sync_t mqtt_sync = { 0 };
@@ -179,6 +221,23 @@ static mqtt_will_state_t mqtt_will_snapshot = { 0 };
 static osal_mutex_id_t mqtt_will_lock = NULL;
 static volatile uint8_t mqtt_will_lock_state =
 	0; /* 0=uninit,1=creating,2=ready */
+
+/* Subscription registry.  Persistent entries are consumer ownership state:
+ * they may be registered before mqtt_app_init() and are kept across
+ * mqtt_app_deinit(), while non-persistent entries are scoped to a session and
+ * cleared by deinit.  The lock is created lazily for the same reason, so
+ * registration never depends on the transport lifecycle. */
+static mqtt_subscription_t mqtt_subscriptions[MAX_SUBSCRIPTIONS];
+static mqtt_pending_unsub_t mqtt_pending_unsubs[MAX_SUBSCRIPTIONS];
+static osal_mutex_id_t mqtt_sub_lock = NULL;
+static volatile uint8_t mqtt_sub_lock_state =
+	0; /* 0=uninit,1=creating,2=ready */
+/* Monotonic sequence counter (guarded by mqtt_sub_lock).  Every registration,
+ * pending removal and externally ordered command takes the next value, so the
+ * poll thread can interleave persistent intents and queued commands in call
+ * order.  A subscription's value doubles as its generation for stale-
+ * completion detection. */
+static uint32_t mqtt_sub_generation;
 
 static mqtt_connection_policy_t mqtt_policy = {
 	.keepalive_sec = DEFAULT_KEEPALIVE_SEC,
@@ -325,6 +384,65 @@ static bool mqtt_will_lock_take(void)
 static void mqtt_will_lock_give(void)
 {
 	osal_mutex_id_t lock = mqtt_will_lock_load();
+
+	if (lock != NULL)
+		(void)osal_mutex_give(lock);
+}
+
+/* ---------- Subscription registry lock (same lazy bootstrap) -------------- */
+
+static uint8_t mqtt_sub_lock_state_load(void)
+{
+	return __sync_val_compare_and_swap(&mqtt_sub_lock_state, 0, 0);
+}
+
+static osal_mutex_id_t mqtt_sub_lock_load(void)
+{
+	return __sync_val_compare_and_swap(&mqtt_sub_lock, NULL, NULL);
+}
+
+static bool mqtt_sub_lock_ensure(void)
+{
+	osal_mutex_id_t lock = NULL;
+	uint8_t state;
+
+	for (;;) {
+		state = mqtt_sub_lock_state_load();
+		if (state == 2)
+			return mqtt_sub_lock_load() != NULL;
+
+		if (state == 0 &&
+		    __sync_bool_compare_and_swap(&mqtt_sub_lock_state, 0, 1)) {
+			if (osal_mutex_create(&lock, "mqtt_subs") !=
+			    OSAL_SUCCESS) {
+				(void)__sync_lock_test_and_set(
+					&mqtt_sub_lock_state, 0);
+				return false;
+			}
+			(void)__sync_lock_test_and_set(&mqtt_sub_lock, lock);
+			(void)__sync_lock_test_and_set(&mqtt_sub_lock_state,
+						       2);
+			return true;
+		}
+
+		while (mqtt_sub_lock_state_load() == 1)
+			(void)osal_task_delay_ms(1);
+	}
+}
+
+static bool mqtt_sub_lock_take(void)
+{
+	osal_mutex_id_t lock;
+
+	if (!mqtt_sub_lock_ensure())
+		return false;
+	lock = mqtt_sub_lock_load();
+	return lock != NULL && osal_mutex_take(lock) == OSAL_SUCCESS;
+}
+
+static void mqtt_sub_lock_give(void)
+{
+	osal_mutex_id_t lock = mqtt_sub_lock_load();
 
 	if (lock != NULL)
 		(void)osal_mutex_give(lock);
@@ -613,9 +731,9 @@ static mqtt_subscription_t *find_subscription(const char *topic)
 		return NULL;
 
 	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-		if (mqtt_state.subscriptions[i].active &&
-		    strcmp(mqtt_state.subscriptions[i].topic, topic) == 0)
-			return &mqtt_state.subscriptions[i];
+		if (mqtt_subscriptions[i].active &&
+		    strcmp(mqtt_subscriptions[i].topic, topic) == 0)
+			return &mqtt_subscriptions[i];
 	}
 	return NULL;
 }
@@ -623,8 +741,8 @@ static mqtt_subscription_t *find_subscription(const char *topic)
 static mqtt_subscription_t *find_free_subscription_slot(void)
 {
 	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-		if (!mqtt_state.subscriptions[i].active)
-			return &mqtt_state.subscriptions[i];
+		if (!mqtt_subscriptions[i].active)
+			return &mqtt_subscriptions[i];
 	}
 	return NULL;
 }
@@ -636,50 +754,239 @@ static void clear_subscription(mqtt_subscription_t *sub)
 		sub->qos = 0;
 		sub->callback = NULL;
 		sub->active = false;
+		sub->persistent = false;
+		sub->needs_subscribe = false;
+		sub->ack_state = MQTT_SUBSCRIPTION_NONE;
+		sub->packet_id = 0;
+		sub->generation = 0;
 	}
 }
 
-static void resubscribe_all(void)
+static void remove_pending_unsub_locked(const char *topic)
 {
-	osal_status_t lock_rc;
-	char topics[MAX_SUBSCRIPTIONS][MQTT_APP_TOPIC_MAX_LEN] = { 0 };
-	int topic_count = 0;
+	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		if (mqtt_pending_unsubs[i].active &&
+		    strcmp(mqtt_pending_unsubs[i].topic, topic) == 0) {
+			memset(mqtt_pending_unsubs[i].topic, 0,
+			       sizeof(mqtt_pending_unsubs[i].topic));
+			mqtt_pending_unsubs[i].active = false;
+		}
+	}
+}
 
-	if (!mqtt_state.session)
+static bool add_pending_unsub_locked(const char *topic, uint32_t order)
+{
+	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		if (mqtt_pending_unsubs[i].active &&
+		    strcmp(mqtt_pending_unsubs[i].topic, topic) == 0)
+			return true;
+	}
+
+	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		if (!mqtt_pending_unsubs[i].active) {
+			strncpy(mqtt_pending_unsubs[i].topic, topic,
+				sizeof(mqtt_pending_unsubs[i].topic) - 1);
+			mqtt_pending_unsubs[i]
+				.topic[sizeof(mqtt_pending_unsubs[i].topic) - 1] =
+				'\0';
+			mqtt_pending_unsubs[i].order = order;
+			mqtt_pending_unsubs[i].active = true;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void clear_pending_unsubs_locked(void)
+{
+	memset(mqtt_pending_unsubs, 0, sizeof(mqtt_pending_unsubs));
+}
+
+static void discard_pending_unsubs(void)
+{
+	if (!mqtt_sub_lock_take())
 		return;
+	clear_pending_unsubs_locked();
+	mqtt_sub_lock_give();
+}
 
-	lock_rc = osal_mutex_take(mqtt_sync.subscriptions_lock);
-	if (lock_rc != OSAL_SUCCESS)
+static void clear_nonpersistent_subscriptions(void)
+{
+	if (!mqtt_sub_lock_take())
 		return;
 
 	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-		if (mqtt_state.subscriptions[i].active) {
-			strncpy(topics[topic_count],
-				mqtt_state.subscriptions[i].topic,
-				sizeof(topics[topic_count]) - 1);
-			topics[topic_count][sizeof(topics[topic_count]) - 1] =
-				'\0';
-			topic_count++;
+		if (mqtt_subscriptions[i].active &&
+		    !mqtt_subscriptions[i].persistent)
+			clear_subscription(&mqtt_subscriptions[i]);
+	}
+
+	mqtt_sub_lock_give();
+}
+
+/* Sends the subscription changes made by the persistent API.  The API itself
+ * only records consumer intent and wakes the poll thread, so a full command
+ * queue can never drop the request: every drain retries the remaining dirty
+ * entries until the backend has taken them.
+ *
+ * Only intents up to `max_order` are sent.  The drain passes the order of the
+ * command it is about to dispatch, so an intent recorded after that command
+ * (e.g. a re-registration after an UNSUBSCRIBE was queued) is not sent ahead
+ * of it; the trailing sync after the queue is empty sends the rest.
+ *
+ * Dirty state is cleared only AFTER the backend accepted the packet, and only
+ * while the registration generation still matches the snapshot: a registration
+ * that a consumer re-issued while the packet was in flight stays dirty and is
+ * re-sent on the next wakeup.  A failed send leaves the state dirty as well;
+ * the backend reports an OOM abort by closing the connection, so the reconnect
+ * resync retries it. */
+static void sync_persistent_subscriptions(uint32_t max_order)
+{
+	char topic[MQTT_APP_TOPIC_MAX_LEN];
+	uint32_t order;
+	int qos;
+	uint32_t generation;
+	int i;
+
+	if (!mqtt_state.session || !mqtt_state.connected)
+		return;
+
+	/* Each intent is copied out under the lock one entry at a time, so the
+	 * poll task stack never scales with MAX_SUBSCRIPTIONS.  Removals go
+	 * first, so a topic removed and immediately re-registered ends up
+	 * subscribed on the broker. */
+	for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		uint16_t packet_id = 0;
+
+		if (!mqtt_sub_lock_take())
+			return;
+
+		if (!mqtt_pending_unsubs[i].active ||
+		    mqtt_pending_unsubs[i].order > max_order) {
+			mqtt_sub_lock_give();
+			continue;
+		}
+
+		strncpy(topic, mqtt_pending_unsubs[i].topic,
+			sizeof(topic) - 1);
+		topic[sizeof(topic) - 1] = '\0';
+		order = mqtt_pending_unsubs[i].order;
+		memset(mqtt_pending_unsubs[i].topic, 0,
+		       sizeof(mqtt_pending_unsubs[i].topic));
+		mqtt_pending_unsubs[i].active = false;
+
+		mqtt_sub_lock_give();
+
+		if (hq_mqtt_backend_unsubscribe(mqtt_state.session, topic,
+						&packet_id) &&
+		    packet_id != 0)
+			continue;
+
+		/* Keep the removal pending unless the consumer re-registered
+		 * the topic (the new SUBSCRIBE replaces the broker state) or
+		 * re-removed it (a newer pending entry already exists, and
+		 * add_pending_unsub_locked() is idempotent) while this packet
+		 * was in flight. */
+		if (mqtt_sub_lock_take()) {
+			if (!find_subscription(topic))
+				(void)add_pending_unsub_locked(topic, order);
+			mqtt_sub_lock_give();
 		}
 	}
 
-	(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+	for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		uint16_t packet_id = 0;
 
-	for (int i = 0; i < topic_count; i++) {
-		int qos = 0;
+		if (!mqtt_sub_lock_take())
+			return;
 
-		for (int j = 0; j < MAX_SUBSCRIPTIONS; j++) {
-			if (mqtt_state.subscriptions[j].active &&
-			    strcmp(mqtt_state.subscriptions[j].topic,
-				   topics[i]) == 0) {
-				qos = mqtt_state.subscriptions[j].qos;
-				break;
+		if (!mqtt_subscriptions[i].active ||
+		    !mqtt_subscriptions[i].needs_subscribe ||
+		    mqtt_subscriptions[i].generation > max_order) {
+			mqtt_sub_lock_give();
+			continue;
+		}
+
+		strncpy(topic, mqtt_subscriptions[i].topic,
+			sizeof(topic) - 1);
+		topic[sizeof(topic) - 1] = '\0';
+		qos = mqtt_subscriptions[i].qos;
+		generation = mqtt_subscriptions[i].generation;
+
+		mqtt_sub_lock_give();
+
+		if (!hq_mqtt_backend_subscribe(mqtt_state.session, topic, qos,
+					       &packet_id) ||
+		    packet_id == 0)
+			continue; /* stays dirty, retried on next wakeup */
+
+		if (mqtt_sub_lock_take()) {
+			mqtt_subscription_t *entry = find_subscription(topic);
+			if (entry && entry->generation == generation) {
+				entry->needs_subscribe = false;
+				entry->packet_id = packet_id;
 			}
+			mqtt_sub_lock_give();
 		}
-
-		(void)hq_mqtt_backend_subscribe(mqtt_state.session, topics[i],
-						qos);
 	}
+}
+
+/* A new connection has no subscriptions: every registered entry becomes dirty
+ * and is sent by sync_persistent_subscriptions(), which keeps it dirty until the
+ * backend has taken the SUBSCRIBE.  A refused entry is retried too and stays
+ * refused until the broker grants it. */
+static void resubscribe_all(void)
+{
+	if (!mqtt_state.session)
+		return;
+
+	if (!mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		if (mqtt_subscriptions[i].active)
+			mqtt_subscriptions[i].needs_subscribe = true;
+	}
+	mqtt_sub_lock_give();
+
+	sync_persistent_subscriptions(UINT32_MAX);
+}
+
+/* The session ended: its grants are gone and no SUBACK is coming anymore. */
+static void forget_subscription_acks(void)
+{
+	if (!mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		mqtt_subscriptions[i].packet_id = 0;
+		if (mqtt_subscriptions[i].ack_state == MQTT_SUBSCRIPTION_ACTIVE)
+			mqtt_subscriptions[i].ack_state =
+				MQTT_SUBSCRIPTION_PENDING;
+	}
+	mqtt_sub_lock_give();
+}
+
+/* Records the broker's answer on the entry whose SUBSCRIBE it acknowledges. */
+static void note_suback(uint16_t packet_id, uint8_t code)
+{
+	if (packet_id == 0 || !mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+		mqtt_subscription_t *sub = &mqtt_subscriptions[i];
+
+		if (!sub->active || sub->packet_id != packet_id)
+			continue;
+		sub->packet_id = 0;
+		if (code >= 0x80u) {
+			sub->ack_state = MQTT_SUBSCRIPTION_REFUSED;
+			osal_log_warning(
+				"MQTT subscription refused topic=%s code=%u",
+				sub->topic, (unsigned)code);
+		} else {
+			sub->ack_state = MQTT_SUBSCRIPTION_ACTIVE;
+		}
+		break;
+	}
+	mqtt_sub_lock_give();
 }
 
 /* ---------- Timer callbacks (queue + wakeup only) ------------------------- */
@@ -712,6 +1019,78 @@ static void unsuback_timer_callback(osal_timer_id_t timer_id)
 {
 	(void)timer_id;
 	mqtt_queue_cmd_wakeup(MQTT_CMD_TYPE_UNSUBACK_TIMEOUT);
+}
+
+/* ---------- Tracked publications ------------------------------------------ */
+
+static mqtt_tracked_publish_t *find_tracked(mqtt_publish_ticket_t ticket)
+{
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		if (mqtt_tracked[i].ticket == ticket)
+			return &mqtt_tracked[i];
+	}
+	return NULL;
+}
+
+/* A free entry, else the oldest finished one; NULL while all are pending.
+ * The caller holds mqtt_sub_lock. */
+static mqtt_tracked_publish_t *tracked_room(void)
+{
+	mqtt_tracked_publish_t *room = find_tracked(0);
+
+	if (room != NULL)
+		return room;
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		mqtt_tracked_publish_t *entry = &mqtt_tracked[i];
+
+		if (entry->state != MQTT_PUBLISH_PENDING &&
+		    (room == NULL || entry->ticket < room->ticket))
+			room = entry;
+	}
+	return room;
+}
+
+static void note_publish_sent(mqtt_publish_ticket_t ticket, bool sent,
+			      uint16_t packet_id)
+{
+	mqtt_tracked_publish_t *entry;
+
+	if (ticket == 0 || !mqtt_sub_lock_take())
+		return;
+	entry = find_tracked(ticket);
+	if (entry != NULL) {
+		entry->packet_id = packet_id;
+		entry->state = sent ? MQTT_PUBLISH_PENDING : MQTT_PUBLISH_LOST;
+	}
+	mqtt_sub_lock_give();
+}
+
+static void note_puback(uint16_t packet_id)
+{
+	if (packet_id == 0 || !mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		mqtt_tracked_publish_t *entry = &mqtt_tracked[i];
+
+		if (entry->ticket != 0 && entry->packet_id == packet_id &&
+		    entry->state == MQTT_PUBLISH_PENDING)
+			entry->state = MQTT_PUBLISH_DELIVERED;
+	}
+	mqtt_sub_lock_give();
+}
+
+/* The session ended: nothing unacknowledged is known to have arrived. */
+static void lose_pending_publishes(void)
+{
+	if (!mqtt_sub_lock_take())
+		return;
+	for (int i = 0; i < MQTT_APP_TRACKED_PUBLISHES_MAX; i++) {
+		if (mqtt_tracked[i].state == MQTT_PUBLISH_PENDING) {
+			mqtt_tracked[i].packet_id = 0;
+			mqtt_tracked[i].state = MQTT_PUBLISH_LOST;
+		}
+	}
+	mqtt_sub_lock_give();
 }
 
 /* ---------- Queue and wakeup helpers -------------------------------------- */
@@ -868,6 +1247,7 @@ static void mqtt_connected(void)
 	(void)osal_timer_start(mqtt_timers.ping, 0);
 
 	mqtt_notify_connect();
+	sync_persistent_subscriptions(UINT32_MAX);
 }
 
 static void mqtt_disconnected(mqtt_disconnect_reason_t reason)
@@ -876,6 +1256,13 @@ static void mqtt_disconnected(mqtt_disconnect_reason_t reason)
 
 	mqtt_state.connected = false;
 	mqtt_state.session = NULL;
+	mqtt_acks.suback_pending = false;
+	mqtt_acks.suback_packet_id = 0;
+	mqtt_acks.unsuback_pending = false;
+	mqtt_acks.unsuback_packet_id = 0;
+	discard_pending_unsubs();
+	forget_subscription_acks();
+	lose_pending_publishes();
 	osal_log_warning("MQTT disconnected");
 
 	(void)osal_timer_stop(mqtt_timers.reconnect, 0);
@@ -926,6 +1313,13 @@ static void mqtt_disconnect_internal(bool preserve_pending_candidate)
 	}
 
 	mqtt_state.connected = false;
+	mqtt_acks.suback_pending = false;
+	mqtt_acks.suback_packet_id = 0;
+	mqtt_acks.unsuback_pending = false;
+	mqtt_acks.unsuback_packet_id = 0;
+	discard_pending_unsubs();
+	forget_subscription_acks();
+	lose_pending_publishes();
 
 	if (was_connected)
 		mqtt_notify_disconnect(MQTT_DISCONNECT_REASON_EXPLICIT);
@@ -989,8 +1383,11 @@ static void handle_cmd_apply_config(void)
 
 static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 {
+	uint16_t packet_id = 0;
+
 	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT publish skipped: disconnected");
+		note_publish_sent(cmd->order, false, 0);
 		return;
 	}
 
@@ -1006,9 +1403,12 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 
 	mqtt_state.retries = 0;
 
-	(void)hq_mqtt_backend_publish(mqtt_state.session,
-				      mqtt_state.publish_topic,
-				      mqtt_state.publish_message, cmd->qos);
+	bool sent = hq_mqtt_backend_publish(mqtt_state.session,
+					    mqtt_state.publish_topic,
+					    mqtt_state.publish_message,
+					    cmd->qos, cmd->retain, &packet_id);
+
+	note_publish_sent(cmd->order, sent, packet_id);
 
 	if (cmd->qos == 1)
 		(void)osal_timer_start(mqtt_timers.puback, 0);
@@ -1016,8 +1416,12 @@ static void handle_cmd_publish(const mqtt_cmd_t *cmd)
 
 static void handle_cmd_subscribe(const mqtt_cmd_t *cmd)
 {
+	uint16_t packet_id = 0;
+
 	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT subscribe skipped: disconnected");
+		mqtt_acks.suback_pending = false;
+		mqtt_acks.suback_packet_id = 0;
 		(void)osal_bin_sem_give(mqtt_sync.suback);
 		return;
 	}
@@ -1028,14 +1432,39 @@ static void handle_cmd_subscribe(const mqtt_cmd_t *cmd)
 		[sizeof(mqtt_state.pending_subscribe_topic) - 1] = '\0';
 
 	mqtt_acks.suback_received = false;
-	(void)hq_mqtt_backend_subscribe(mqtt_state.session, cmd->topic,
-					cmd->qos);
+	mqtt_acks.suback_pending = false;
+	mqtt_acks.suback_packet_id = 0;
+
+	if (!hq_mqtt_backend_subscribe(mqtt_state.session, cmd->topic,
+				       cmd->qos, &packet_id) ||
+	    packet_id == 0) {
+		osal_log_warning("MQTT subscribe send failed topic=%s",
+				 cmd->topic);
+		(void)osal_bin_sem_give(mqtt_sync.suback);
+		return;
+	}
+
+	mqtt_acks.suback_packet_id = packet_id;
+	mqtt_acks.suback_pending = true;
+
+	if (mqtt_sub_lock_take()) {
+		mqtt_subscription_t *entry = find_subscription(cmd->topic);
+
+		/* An entry registered again meanwhile is sent once more. */
+		if (entry && !entry->needs_subscribe)
+			entry->packet_id = packet_id;
+		mqtt_sub_lock_give();
+	}
 }
 
 static void handle_cmd_unsubscribe(const mqtt_cmd_t *cmd)
 {
+	uint16_t packet_id = 0;
+
 	if (!mqtt_state.session || !mqtt_state.connected) {
 		osal_log_warning("MQTT unsubscribe skipped: disconnected");
+		mqtt_acks.unsuback_pending = false;
+		mqtt_acks.unsuback_packet_id = 0;
 		(void)osal_bin_sem_give(mqtt_sync.unsuback);
 		return;
 	}
@@ -1046,7 +1475,20 @@ static void handle_cmd_unsubscribe(const mqtt_cmd_t *cmd)
 		[sizeof(mqtt_state.pending_unsubscribe_topic) - 1] = '\0';
 
 	mqtt_acks.unsuback_received = false;
-	(void)hq_mqtt_backend_unsubscribe(mqtt_state.session, cmd->topic);
+	mqtt_acks.unsuback_pending = false;
+	mqtt_acks.unsuback_packet_id = 0;
+
+	if (!hq_mqtt_backend_unsubscribe(mqtt_state.session, cmd->topic,
+					 &packet_id) ||
+	    packet_id == 0) {
+		osal_log_warning("MQTT unsubscribe send failed topic=%s",
+				 cmd->topic);
+		(void)osal_bin_sem_give(mqtt_sync.unsuback);
+		return;
+	}
+
+	mqtt_acks.unsuback_packet_id = packet_id;
+	mqtt_acks.unsuback_pending = true;
 }
 
 static void handle_cmd_ping(void)
@@ -1073,8 +1515,10 @@ static void handle_cmd_puback_timeout(void)
 
 static void handle_cmd_suback_timeout(void)
 {
-	if (mqtt_acks.suback_received)
+	if (!mqtt_acks.suback_pending || mqtt_acks.suback_received)
 		return;
+	mqtt_acks.suback_pending = false;
+	mqtt_acks.suback_packet_id = 0;
 	osal_log_warning("MQTT SUBACK timeout topic=%s",
 			 mqtt_state.pending_subscribe_topic);
 	(void)osal_bin_sem_give(mqtt_sync.suback);
@@ -1082,8 +1526,10 @@ static void handle_cmd_suback_timeout(void)
 
 static void handle_cmd_unsuback_timeout(void)
 {
-	if (mqtt_acks.unsuback_received)
+	if (!mqtt_acks.unsuback_pending || mqtt_acks.unsuback_received)
 		return;
+	mqtt_acks.unsuback_pending = false;
+	mqtt_acks.unsuback_packet_id = 0;
 	osal_log_warning("MQTT UNSUBACK timeout topic=%s",
 			 mqtt_state.pending_unsubscribe_topic);
 	(void)osal_bin_sem_give(mqtt_sync.unsuback);
@@ -1165,8 +1611,16 @@ static void drain_command_queue(void)
 
 	while (osal_queue_receive(mqtt_sync.cmd_queue, &cmd, 0) ==
 	       OSAL_SUCCESS) {
+		/* Replay only the persistent intents recorded up to this
+		 * command's order, so an intent issued after the command was
+		 * queued cannot overtake it.  Internal commands carry order 0
+		 * and only flush after the queue is empty below. */
+		sync_persistent_subscriptions(cmd.order);
 		dispatch_cmd(&cmd);
 	}
+
+	/* Flush everything recorded after the last queued command. */
+	sync_persistent_subscriptions(UINT32_MAX);
 }
 
 /* ---------- MQTT topic filter matching ------------------------------------ */
@@ -1175,7 +1629,7 @@ static void drain_command_queue(void)
  * exactly one topic level and '#' matches the remaining levels.  The
  * transport delivers raw topic strings, so the matching belongs to the
  * protocol layer and not to a backend. */
-static bool mqtt_topic_matches(const char *filter, const char *topic)
+bool mqtt_topic_matches(const char *filter, const char *topic)
 {
 	if (!filter || !topic)
 		return false;
@@ -1206,8 +1660,13 @@ static bool mqtt_topic_matches(const char *filter, const char *topic)
 
 static void handle_mqtt_message(const hq_mqtt_backend_event_t *event)
 {
-	char topic_str[129] = { 0 };
-	mqtt_message_callback_t callback = NULL;
+	char topic_str[MQTT_APP_TOPIC_MAX_LEN] = { 0 };
+	/* Poll-thread-owned static storage: the backend contract guarantees a
+	 * single poll thread, so the snapshot never lands on another thread's
+	 * stack and the poll-task stack frame stays independent of
+	 * MAX_SUBSCRIPTIONS. */
+	static mqtt_message_callback_t callbacks[MAX_SUBSCRIPTIONS];
+	size_t callback_count = 0;
 	size_t topic_len = event->topic_len < sizeof(topic_str) - 1 ?
 				   event->topic_len :
 				   sizeof(topic_str) - 1;
@@ -1221,24 +1680,21 @@ static void handle_mqtt_message(const hq_mqtt_backend_event_t *event)
 		      (unsigned)event->payload_len, (int)payload_preview_len,
 		      event->payload ? event->payload : "");
 
-	if (osal_mutex_take(mqtt_sync.subscriptions_lock) == OSAL_SUCCESS) {
+	if (mqtt_sub_lock_take()) {
 		for (int i = 0; i < MAX_SUBSCRIPTIONS; i++) {
-			if (mqtt_state.subscriptions[i].active &&
-			    mqtt_state.subscriptions[i].callback) {
-				if (mqtt_topic_matches(
-					    mqtt_state.subscriptions[i].topic,
-					    topic_str)) {
-					callback = mqtt_state.subscriptions[i]
-							   .callback;
-					break;
-				}
+			if (mqtt_subscriptions[i].active &&
+			    mqtt_subscriptions[i].callback &&
+			    mqtt_topic_matches(mqtt_subscriptions[i].topic,
+					       topic_str)) {
+				callbacks[callback_count++] =
+					mqtt_subscriptions[i].callback;
 			}
 		}
-		(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+		mqtt_sub_lock_give();
 	}
 
-	if (callback)
-		callback(topic_str, event->payload, event->payload_len);
+	for (size_t i = 0; i < callback_count; i++)
+		callbacks[i](topic_str, event->payload, event->payload_len);
 }
 
 /* ---------- Backend event dispatch (transport poll thread) ---------------- */
@@ -1320,18 +1776,31 @@ static void mqtt_backend_event_cb(const hq_mqtt_backend_event_t *event,
 		break;
 
 	case HQ_MQTT_BACKEND_EVENT_SUBACK:
-		mqtt_acks.suback_received = true;
+		note_suback(event->packet_id, event->suback_code);
+		if (!mqtt_acks.suback_pending || event->packet_id == 0 ||
+		    event->packet_id != mqtt_acks.suback_packet_id)
+			break;
+		mqtt_acks.suback_pending = false;
+		mqtt_acks.suback_packet_id = 0;
+		/* A refusal fails the blocking mqtt_app_subscribe(). */
+		mqtt_acks.suback_received = event->suback_code < 0x80u;
 		(void)osal_timer_stop(mqtt_timers.suback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.suback);
 		break;
 
 	case HQ_MQTT_BACKEND_EVENT_UNSUBACK:
+		if (!mqtt_acks.unsuback_pending || event->packet_id == 0 ||
+		    event->packet_id != mqtt_acks.unsuback_packet_id)
+			break;
+		mqtt_acks.unsuback_pending = false;
+		mqtt_acks.unsuback_packet_id = 0;
 		mqtt_acks.unsuback_received = true;
 		(void)osal_timer_stop(mqtt_timers.unsuback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.unsuback);
 		break;
 
 	case HQ_MQTT_BACKEND_EVENT_PUBACK:
+		note_puback(event->packet_id);
 		mqtt_acks.puback_received = true;
 		(void)osal_timer_stop(mqtt_timers.puback, 0);
 		(void)osal_bin_sem_give(mqtt_sync.puback);
@@ -1460,13 +1929,8 @@ static bool create_sync_objects(void)
 	if (osal_bin_sem_create(&mqtt_sync.shutdown_sem, "mqtt_shutdown_sem",
 				OSAL_SEM_EMPTY) != OSAL_SUCCESS)
 		goto fail_unsuback;
-	if (osal_mutex_create(&mqtt_sync.subscriptions_lock,
-			      "mqtt_subscriptions_lock") != OSAL_SUCCESS)
-		goto fail_shutdown_sem;
 	return true;
 
-fail_shutdown_sem:
-	(void)osal_bin_sem_delete(mqtt_sync.shutdown_sem);
 fail_unsuback:
 	(void)osal_bin_sem_delete(mqtt_sync.unsuback);
 fail_suback:
@@ -1487,7 +1951,6 @@ static void destroy_sync_objects(void)
 	(void)osal_bin_sem_delete(mqtt_sync.suback);
 	(void)osal_bin_sem_delete(mqtt_sync.unsuback);
 	(void)osal_bin_sem_delete(mqtt_sync.shutdown_sem);
-	(void)osal_mutex_delete(mqtt_sync.subscriptions_lock);
 	memset(&mqtt_sync, 0, sizeof(mqtt_sync));
 }
 
@@ -1574,6 +2037,15 @@ void mqtt_app_deinit(void)
 	 * connection, and hq_mqtt_backend_stop() here would race with Mongoose
 	 * freeing that connection.  Only the timeout path leaves it running. */
 
+	/* Non-persistent subscriptions belong to the stopped session; persistent
+	 * ones are consumer ownership state and survive for the next connect. */
+	clear_nonpersistent_subscriptions();
+	discard_pending_unsubs();
+	if (mqtt_sub_lock_take()) {
+		memset(mqtt_tracked, 0, sizeof(mqtt_tracked));
+		mqtt_sub_lock_give();
+	}
+
 	/* Reset the state BEFORE the synchronization objects go away: a close
 	 * reported from here on finds closing_session cleared and is dropped as
 	 * stale, so it can no longer signal a deleted semaphore. */
@@ -1586,30 +2058,31 @@ void mqtt_app_deinit(void)
 bool mqtt_app_subscribe(const char *topic, int qos,
 			mqtt_message_callback_t callback, uint32_t timeout_ms)
 {
-	osal_status_t lock_rc;
 	mqtt_cmd_t cmd = { 0 };
+	uint32_t generation = 0;
 
 	if (!mqtt_state.initialized || !mqtt_state.connected || !topic ||
 	    !callback) {
 		return false;
 	}
 
-	lock_rc = osal_mutex_take(mqtt_sync.subscriptions_lock);
-	if (lock_rc != OSAL_SUCCESS)
+	if (!mqtt_sub_lock_take())
 		return false;
 
 	mqtt_subscription_t *existing = find_subscription(topic);
 	if (existing) {
 		existing->callback = callback;
 		existing->qos = qos;
-		(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+		existing->generation = ++mqtt_sub_generation;
+		remove_pending_unsub_locked(topic);
+		mqtt_sub_lock_give();
 		return true;
 	}
 
 	mqtt_subscription_t *sub = find_free_subscription_slot();
 	if (!sub) {
 		osal_log_error("MQTT no free subscription slots");
-		(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+		mqtt_sub_lock_give();
 		return false;
 	}
 
@@ -1618,11 +2091,20 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 	sub->qos = qos;
 	sub->callback = callback;
 	sub->active = true;
-	(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+	sub->persistent = false;
+	sub->needs_subscribe = false;
+	sub->ack_state = MQTT_SUBSCRIPTION_PENDING;
+	sub->packet_id = 0;
+	sub->generation = ++mqtt_sub_generation;
+	generation = sub->generation;
+	cmd.order = ++mqtt_sub_generation;
+	remove_pending_unsub_locked(topic);
 
 	/*
 	 * Drain stale SUBACK signals and clear ACK flag so the wait below tracks
-	 * only this SUBSCRIBE request.
+	 * only this SUBSCRIBE request.  The command is queued under the same lock
+	 * that orders persistent intents, so a registration issued after this
+	 * call cannot be replayed ahead of the SUBSCRIBE.
 	 */
 	while (osal_bin_sem_timed_wait(mqtt_sync.suback, 0) == OSAL_SUCCESS) {
 	}
@@ -1634,6 +2116,7 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 	strncpy(cmd.topic, topic, sizeof(cmd.topic) - 1);
 	cmd.topic[sizeof(cmd.topic) - 1] = '\0';
 	(void)osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0);
+	mqtt_sub_lock_give();
 	hq_mqtt_backend_wakeup();
 
 	(void)osal_timer_change_period(mqtt_timers.suback, timeout_ms, 0);
@@ -1642,13 +2125,16 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 	if (osal_bin_sem_timed_wait(mqtt_sync.suback, timeout_ms + 100) !=
 		    OSAL_SUCCESS ||
 	    !mqtt_acks.suback_received) {
-		if (osal_mutex_take(mqtt_sync.subscriptions_lock) ==
-		    OSAL_SUCCESS) {
+		if (mqtt_sub_lock_take()) {
 			mqtt_subscription_t *failed_sub =
 				find_subscription(topic);
-			if (failed_sub)
+			/* Only the registration this call created may be
+			 * rolled back: a newer registration of the same topic
+			 * (e.g. a persistent upgrade issued while this call
+			 * was waiting) owns the slot now. */
+			if (failed_sub && failed_sub->generation == generation)
 				clear_subscription(failed_sub);
-			(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+			mqtt_sub_lock_give();
 		}
 		return false;
 	}
@@ -1658,26 +2144,28 @@ bool mqtt_app_subscribe(const char *topic, int qos,
 
 bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 {
-	osal_status_t lock_rc;
 	mqtt_cmd_t cmd = { 0 };
+	uint32_t generation;
 
 	if (!mqtt_state.initialized || !mqtt_state.connected || !topic)
 		return false;
 
-	lock_rc = osal_mutex_take(mqtt_sync.subscriptions_lock);
-	if (lock_rc != OSAL_SUCCESS)
+	if (!mqtt_sub_lock_take())
 		return false;
 
 	mqtt_subscription_t *sub = find_subscription(topic);
 	if (!sub) {
-		(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+		mqtt_sub_lock_give();
 		return false;
 	}
-	(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+	generation = sub->generation;
+	cmd.order = ++mqtt_sub_generation;
 
 	/*
 	 * Drain any stale UNSUBACK signal from previous operations so this wait
-	 * reflects only the current UNSUBSCRIBE transaction.
+	 * reflects only the current UNSUBSCRIBE transaction.  Queueing under the
+	 * same lock that orders persistent intents keeps a later re-registration
+	 * from being replayed ahead of this UNSUBSCRIBE.
 	 */
 	while (osal_bin_sem_timed_wait(mqtt_sync.unsuback, 0) == OSAL_SUCCESS) {
 	}
@@ -1688,6 +2176,7 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 	strncpy(cmd.topic, topic, sizeof(cmd.topic) - 1);
 	cmd.topic[sizeof(cmd.topic) - 1] = '\0';
 	(void)osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0);
+	mqtt_sub_lock_give();
 	hq_mqtt_backend_wakeup();
 
 	(void)osal_timer_change_period(mqtt_timers.unsuback, timeout_ms, 0);
@@ -1699,17 +2188,142 @@ bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms)
 		return false;
 	}
 
-	if (osal_mutex_take(mqtt_sync.subscriptions_lock) == OSAL_SUCCESS) {
+	if (mqtt_sub_lock_take()) {
 		mqtt_subscription_t *done_sub = find_subscription(topic);
-		if (done_sub)
+		bool resync = false;
+
+		/* Only the registration this UNSUBSCRIBE was issued against may
+		 * be removed: a re-registration of the same topic that arrived
+		 * while this call was waiting owns the slot now.  If such a newer
+		 * registration exists, mark it dirty so the poll thread replays
+		 * its SUBSCRIBE after this UNSUBSCRIBE reached the broker. */
+		if (done_sub && done_sub->generation == generation) {
 			clear_subscription(done_sub);
-		(void)osal_mutex_give(mqtt_sync.subscriptions_lock);
+		} else if (done_sub) {
+			done_sub->needs_subscribe = true;
+			resync = mqtt_state.initialized && mqtt_state.connected;
+		}
+		mqtt_sub_lock_give();
+		if (resync)
+			hq_mqtt_backend_wakeup();
 	}
 	return true;
 }
 
-bool mqtt_app_post_data(const char *topic, const char *message, int qos)
+bool mqtt_app_subscribe_persistent(const char *topic, int qos,
+				   mqtt_message_callback_t callback)
 {
+	bool connected;
+
+	if (!topic || topic[0] == '\0' || !callback)
+		return false;
+	if (strlen(topic) >= MQTT_APP_TOPIC_MAX_LEN)
+		return false;
+
+	if (!mqtt_sub_lock_take())
+		return false;
+
+	mqtt_subscription_t *sub = find_subscription(topic);
+	if (sub) {
+		sub->callback = callback;
+		sub->qos = qos;
+		sub->persistent = true;
+		sub->needs_subscribe = true;
+		sub->ack_state = MQTT_SUBSCRIPTION_PENDING;
+		sub->packet_id = 0;
+		sub->generation = ++mqtt_sub_generation;
+	} else {
+		sub = find_free_subscription_slot();
+		if (!sub) {
+			osal_log_error("MQTT no free subscription slots");
+			mqtt_sub_lock_give();
+			return false;
+		}
+
+		strncpy(sub->topic, topic, sizeof(sub->topic) - 1);
+		sub->topic[sizeof(sub->topic) - 1] = '\0';
+		sub->qos = qos;
+		sub->callback = callback;
+		sub->active = true;
+		sub->persistent = true;
+		sub->needs_subscribe = true;
+		sub->ack_state = MQTT_SUBSCRIPTION_PENDING;
+		sub->packet_id = 0;
+		sub->generation = ++mqtt_sub_generation;
+	}
+
+	remove_pending_unsub_locked(topic);
+
+	connected = mqtt_state.initialized && mqtt_state.connected;
+	mqtt_sub_lock_give();
+
+	if (connected)
+		hq_mqtt_backend_wakeup();
+
+	return true;
+}
+
+bool mqtt_app_unsubscribe_persistent(const char *topic)
+{
+	bool connected;
+	mqtt_subscription_t saved;
+
+	if (!topic || topic[0] == '\0')
+		return false;
+	if (strlen(topic) >= MQTT_APP_TOPIC_MAX_LEN)
+		return false;
+
+	if (!mqtt_sub_lock_take())
+		return false;
+
+	mqtt_subscription_t *sub = find_subscription(topic);
+	if (!sub || !sub->persistent) {
+		mqtt_sub_lock_give();
+		return false;
+	}
+
+	connected = mqtt_state.initialized && mqtt_state.connected;
+	if (connected) {
+		saved = *sub;
+		clear_subscription(sub);
+		if (!add_pending_unsub_locked(topic,
+					      ++mqtt_sub_generation)) {
+			*sub = saved;
+			mqtt_sub_lock_give();
+			return false;
+		}
+	} else {
+		clear_subscription(sub);
+	}
+
+	mqtt_sub_lock_give();
+
+	if (connected)
+		hq_mqtt_backend_wakeup();
+
+	return true;
+}
+
+mqtt_subscription_state_t mqtt_app_subscription_state(const char *topic)
+{
+	mqtt_subscription_state_t state = MQTT_SUBSCRIPTION_NONE;
+
+	if (!topic || !mqtt_sub_lock_take())
+		return state;
+
+	const mqtt_subscription_t *sub = find_subscription(topic);
+	if (sub)
+		state = (mqtt_subscription_state_t)sub->ack_state;
+	mqtt_sub_lock_give();
+	return state;
+}
+
+/* Queue one publication; a non-NULL @p out_ticket tracks it. */
+static bool queue_publish(const char *topic, const char *message, int qos,
+			  bool retain, mqtt_publish_ticket_t *out_ticket)
+{
+	mqtt_tracked_publish_t *tracked = NULL;
+
 	if (!mqtt_state.initialized || !topic || !message)
 		return false;
 
@@ -1722,18 +2336,88 @@ bool mqtt_app_post_data(const char *topic, const char *message, int qos)
 	    strlen(message) >= sizeof(cmd.message))
 		return false;
 
+	if (!mqtt_sub_lock_take())
+		return false;
+
+	if (out_ticket != NULL) {
+		tracked = tracked_room();
+		if (tracked == NULL) {
+			mqtt_sub_lock_give();
+			return false;
+		}
+	}
+
 	cmd.type = MQTT_CMD_TYPE_PUBLISH;
+	cmd.order = ++mqtt_sub_generation;
 	strncpy(cmd.topic, topic, sizeof(cmd.topic) - 1);
 	strncpy(cmd.message, message, sizeof(cmd.message) - 1);
 	cmd.topic[sizeof(cmd.topic) - 1] = '\0';
 	cmd.message[sizeof(cmd.message) - 1] = '\0';
 	cmd.qos = qos;
+	cmd.retain = retain;
 
-	if (osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0) != OSAL_SUCCESS)
+	if (osal_queue_send(mqtt_sync.cmd_queue, &cmd, 0) != OSAL_SUCCESS) {
+		mqtt_sub_lock_give();
 		return false;
+	}
+	if (tracked != NULL) {
+		tracked->ticket = cmd.order;
+		tracked->packet_id = 0;
+		tracked->state = MQTT_PUBLISH_PENDING;
+		*out_ticket = cmd.order;
+	}
+	mqtt_sub_lock_give();
 
 	hq_mqtt_backend_wakeup();
 	return true;
+}
+
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+		      bool retain)
+{
+	return queue_publish(topic, message, qos, retain, NULL);
+}
+
+bool mqtt_app_publish_tracked(const char *topic, const char *message,
+			      bool retain, mqtt_publish_ticket_t *out_ticket)
+{
+	if (out_ticket == NULL)
+		return false;
+	return queue_publish(topic, message, 1, retain, out_ticket);
+}
+
+mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket)
+{
+	mqtt_publish_state_t state = MQTT_PUBLISH_LOST;
+	mqtt_tracked_publish_t *entry;
+
+	if (ticket == 0 || !mqtt_sub_lock_take())
+		return state;
+	entry = find_tracked(ticket);
+	if (entry != NULL) {
+		state = (mqtt_publish_state_t)entry->state;
+		if (state != MQTT_PUBLISH_PENDING)
+			memset(entry, 0, sizeof(*entry));
+	}
+	mqtt_sub_lock_give();
+	return state;
+}
+
+void mqtt_app_publish_release(mqtt_publish_ticket_t ticket)
+{
+	mqtt_tracked_publish_t *entry;
+
+	if (ticket == 0 || !mqtt_sub_lock_take())
+		return;
+	entry = find_tracked(ticket);
+	if (entry != NULL)
+		memset(entry, 0, sizeof(*entry));
+	mqtt_sub_lock_give();
+}
+
+bool mqtt_app_post_data(const char *topic, const char *message, int qos)
+{
+	return mqtt_app_publish(topic, message, qos, false);
 }
 
 bool mqtt_app_is_connected(void)

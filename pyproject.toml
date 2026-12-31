@@ -7,6 +7,9 @@ dependencies = [
     "pyyaml",
     # Schema validation of the device contracts (tools/codegen, CI gate).
     "jsonschema",
+    # mbedtls (third_party) generates its PSA driver wrappers with jinja2 on
+    # host builds.
+    "jinja2",
 ]
 
 # Test-only tooling for tools/ (dependency checker); not needed for a build.

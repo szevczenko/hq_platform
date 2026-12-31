@@ -12,8 +12,16 @@ config HQ_CANOPEN
   help
     Build the CANopenNode stack core (NMT and heartbeat, SDO server, PDO,
     emergency, SYNC, TIME) and its hq_can driver. Not provided: object
-    storage to non-volatile memory, LSS, the SDO client, LED indicators and
-    the ASCII gateway. This is a communication building block, not a
-    functional-safety element (SRDO is not built).
+    storage to non-volatile memory, LSS, LED indicators and the ASCII
+    gateway. This is a communication building block, not a functional-safety
+    element (SRDO is not built).
+
+config HQ_CANOPEN_SDO_CLIENT
+  bool "CANopen SDO client"
+  default n
+  depends on HQ_CANOPEN
+  help
+    Build the CANopenNode SDO client and its FIFO support for non-blocking
+    remote object-dictionary reads and writes.
 
 endmenu

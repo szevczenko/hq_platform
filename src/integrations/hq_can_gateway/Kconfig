@@ -1,0 +1,49 @@
+menu "CAN gateway"
+
+config HQ_CAN_GATEWAY
+  bool "CANopen gateway bridge (hq_can_gateway)"
+  default n
+  depends on HQ_CAN
+  depends on HQ_CANOPEN
+  depends on HQ_ENTITY
+  depends on HQ_INTEGRATION_API
+  depends on !HQ_INTEGRATION_NONE
+  select HQ_CANOPEN_SDO_CLIENT
+  help
+    Bridge CANopen nodes to hq_integration child devices. The component tracks
+    node heartbeats, identifies booting nodes through SDO, starts nodes with
+    NMT, decodes generated TPDO and event tables, and transfers entity commands
+    and parameters with SDO.
+
+config HQ_CAN_GATEWAY_CMD_QUEUE
+  int "Child command queue depth per CAN node"
+  depends on HQ_CAN_GATEWAY
+  default 4
+  range 1 16
+  help
+    Maximum number of accepted child commands waiting or executing on each
+    CAN node. Further commands are rejected with the result code "busy".
+
+config HQ_CAN_GATEWAY_MAX_NODES
+  int "CAN nodes per gateway"
+  depends on HQ_CAN_GATEWAY
+  default 8
+  range 1 8
+  help
+    Number of slots in the node table, each with its own SDO client and child
+    state. The upper bound is HQ_INTEGRATION_CHILDREN_MAX. A node without a
+    slot is started with NMT but not published; it is listed as rejected and
+    takes the slot of a silent node.
+
+config HQ_CAN_GATEWAY_CHILD_STATE_MAX
+  int "Child state document size (bytes)"
+  depends on HQ_CAN_GATEWAY
+  default 1024
+  range 128 4096
+  help
+    Largest state document of one CAN child, without the terminator. A larger
+    document is not published, logged once per node and counted in the gateway
+    state. The gateway keeps one copy per node slot and one
+    scratch buffer to build it.
+
+endmenu

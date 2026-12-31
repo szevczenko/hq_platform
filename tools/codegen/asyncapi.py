@@ -6,8 +6,9 @@ quality of service and the retention of every topic, and the JSON payloads.
 
 The document is an AsyncAPI 3.0 document with two hq extensions per channel
 (``x-hq-qos`` and ``x-hq-retained``), so the firmware-relevant facts live in the
-contract instead of in the C code. This module validates the structure the
-generator relies on and turns every channel into a :class:`Topic`.
+contract instead of in the C code; a channel that only survives for an existing
+consumer carries the standard ``deprecated: true``. This module validates the
+structure the generator relies on and turns every channel into a :class:`Topic`.
 
 The format and the topic namespace are documented in ``docs/CONTRACTS.md``.
 """
@@ -42,6 +43,7 @@ _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 _CHANNEL_REF = "#/channels/"
 _MESSAGE_REF = "#/components/messages/"
 _PARAMETER_REF = "#/components/parameters/"
+_SCHEMA_REF = "#/components/schemas/"
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class Topic:
     qos: int
     retained: bool
     messages: tuple[str, ...]
+    deprecated: bool = False
 
     @property
     def placeholders(self) -> tuple[str, ...]:
@@ -116,12 +119,18 @@ def validate_mqtt_document(document: Any, source: Path | str) -> list[str]:
     components = document.get("components")
     messages = components.get("messages", {}) if isinstance(components, Mapping) else {}
     parameters = components.get("parameters", {}) if isinstance(components, Mapping) else {}
+    schemas = components.get("schemas", {}) if isinstance(components, Mapping) else {}
     if not isinstance(messages, Mapping) or not messages:
         errors.append(f"{source}: components.messages must be a non-empty mapping")
         messages = {}
     if not isinstance(parameters, Mapping) or not parameters:
         errors.append(f"{source}: components.parameters must be a non-empty mapping")
         parameters = {}
+    if not isinstance(schemas, Mapping) or not schemas:
+        errors.append(f"{source}: components.schemas must be a non-empty mapping")
+        schemas = {}
+    else:
+        errors.extend(_payload_errors(messages, schemas, source))
 
     addresses: list[str] = []
     for key, channel in channels.items():
@@ -143,6 +152,8 @@ def validate_mqtt_document(document: Any, source: Path | str) -> list[str]:
             errors.append(f"{where}: x-hq-qos must be 0, 1 or 2, got {qos!r}")
         if not isinstance(channel.get("x-hq-retained"), bool):
             errors.append(f"{where}: x-hq-retained must be a boolean")
+        if not isinstance(channel.get("deprecated", False), bool):
+            errors.append(f"{where}: 'deprecated' must be a boolean")
 
         errors.extend(_reference_errors(channel.get("messages"), where, "messages", _MESSAGE_REF, messages))
         errors.extend(_parameter_errors(channel, address, where, parameters))
@@ -178,6 +189,27 @@ def validate_mqtt_document(document: Any, source: Path | str) -> list[str]:
         if address not in addresses:
             errors.append(f"{source}: the required topic '{address}' is missing")
 
+    return errors
+
+
+def _payload_errors(
+    messages: Mapping[str, Any], schemas: Mapping[str, Any], source: Path | str
+) -> list[str]:
+    """Every message names the payload schema it carries."""
+
+    errors = []
+    for name, message in messages.items():
+        where = f"{source}: message '{name}'"
+        if not isinstance(message, Mapping):
+            errors.append(f"{where}: must be a mapping")
+            continue
+        payload = message.get("payload")
+        target = payload.get("$ref") if isinstance(payload, Mapping) else None
+        if not isinstance(target, str) or not target.startswith(_SCHEMA_REF):
+            errors.append(f"{where}: 'payload' must reference '{_SCHEMA_REF}<name>'")
+            continue
+        if target[len(_SCHEMA_REF):] not in schemas:
+            errors.append(f"{where}: payload references the unknown schema '{target}'")
     return errors
 
 
@@ -229,6 +261,7 @@ def _build_contract(document: Mapping[str, Any], source: Path) -> MqttContract:
             qos=int(channel["x-hq-qos"]),
             retained=bool(channel["x-hq-retained"]),
             messages=tuple(channel["messages"]),
+            deprecated=bool(channel.get("deprecated", False)),
         )
         for key, channel in document["channels"].items()
     )

@@ -3,12 +3,10 @@
 # Format: docs/CONTRACTS.md. Schema: contracts/devices/schema.json.
 # MQTT topics and payloads: contracts/mqtt.asyncapi.yaml.
 #
-# The descriptor is the source of truth for the device model. The CANopen
-# object-dictionary mapping of these entities, commands and parameters is added
-# by the CANopen contract extension (hq_platform-can-tasks.md); it is
-# deliberately not part of this document yet.
+# The descriptor is the source of truth for the device model. The puzzle
+# commands come from the entity type contracts/entities/puzzle.yaml.
 
-schema_version: 1
+schema_version: 2
 
 device:
   id: puzzle_rfid
@@ -19,71 +17,13 @@ device:
 entities:
   - id: puzzle
     name: RFID puzzle
-    kind: puzzle
-    description: State machine of the RFID reader.
-    state:
-      - id: state
-        type: enum
-        values: [init, armed, active, solved, fault]
-        description: Current puzzle state.
-      - id: attempts
-        type: uint
-        description: Failed attempts since the last reset.
-      - id: solved
-        type: bool
-        description: Latched solve flag.
-      - id: solve_reason
-        type: enum
-        values: [none, player, gm_override, timeout, failsafe]
-        description: Why the puzzle was solved.
-    events:
-      - state_changed
-      - solved
-      - attempt
-      - fault
+    type: puzzle
 
   - id: lock
     name: Lock
-    kind: lock
-    description: Relay-driven lock with a configurable fail-safe policy.
-    state:
-      - id: locked
-        type: bool
-        description: True when the lock is engaged.
-      - id: lock_type
-        type: enum
-        values: [fail_safe, fail_secure]
-        description: Behaviour without power; configured, not measured.
-    events:
-      - locked
-      - unlocked
+    type: output
 
-commands:
-  - id: start
-    description: Arm the puzzle and accept player input.
-  - id: stop
-    description: Stop the puzzle; the progress is preserved.
-  - id: reset
-    description: Return the puzzle to its initial state.
-  - id: solve
-    description: Solve the puzzle on behalf of the game controller.
-    params:
-      - id: reason
-        type: enum
-        values: [player, gm_override, timeout, failsafe]
-        default: gm_override
-        required: true
-  - id: write
-    description: Write one named value of the puzzle.
-    params:
-      - id: key
-        type: string
-        required: true
-      - id: value
-        type: string
-        required: true
-  - id: unlock
-    description: Request the lock to unlock; the configured fail-safe policy applies.
+commands: []
 
 parameters:
   - id: timeout_ms

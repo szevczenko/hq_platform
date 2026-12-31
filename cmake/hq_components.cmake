@@ -219,9 +219,13 @@ hq_register_component(hq_canopen          DIR src/fieldbus/hq_canopen           
 hq_register_component(hq_storage          DIR src/core/hq_storage                       SYMBOL HQ_STORAGE)
 hq_register_component(hq_app_services     DIR src/core/hq_app_services                  SYMBOL HQ_APP_SERVICES)
 hq_register_component(hq_input            DIR src/io/hq_input                           SYMBOL HQ_INPUT)
+hq_register_component(hq_output           DIR src/io/hq_output                          SYMBOL HQ_OUTPUT)
 # Pure domain logic: no I/O, no component dependency. The clock and the
 # persistent manual-mode flag are injected through the public header.
 hq_register_component(hq_liveness          DIR src/domain/hq_liveness                     SYMBOL HQ_LIVENESS)
+# Header-only descriptor types consumed by contract-generated entity tables.
+hq_register_component(hq_entity            DIR src/domain/hq_entity                       SYMBOL HQ_ENTITY)
+hq_register_component(hq_entity_blocks     DIR src/domain/hq_entity_blocks                SYMBOL HQ_ENTITY_BLOCKS)
 # Escape-room puzzle API (vtable, state machine, static puzzle list, startup
 # configuration loading). Pure domain logic as well: the I/O channels, the
 # configuration store and the transport are injected by the profile.
@@ -240,6 +244,13 @@ hq_register_component(hq_thingsboard      DIR src/integrations/hq_thingsboard   
 # discovery). The HQ_INTEGRATION choice makes the two mutually exclusive, so a
 # configuration enables at most one of them.
 hq_register_component(hq_homeassistant    DIR src/integrations/hq_homeassistant         SYMBOL HQ_HOMEASSISTANT)
+# Third integration of the same contract (Node-RED bridge, hq/v1 topic
+# contract). The HQ_INTEGRATION choice keeps the three mutually exclusive.
+hq_register_component(hq_nodered          DIR src/integrations/hq_nodered               SYMBOL HQ_NODERED)
+hq_register_component(hq_can_gateway      DIR src/integrations/hq_can_gateway           SYMBOL HQ_CAN_GATEWAY)
+# Typed entity table adapters over MQTT and contract-generated CANopen ODs.
+hq_register_component(hq_entity_mqtt      DIR src/integrations/hq_entity_mqtt           SYMBOL HQ_ENTITY_MQTT)
+hq_register_component(hq_entity_canopen   DIR src/integrations/hq_entity_canopen        SYMBOL HQ_ENTITY_CANOPEN)
 hq_register_component(hq_cmd              DIR src/tools/hq_cmd                          SYMBOL HQ_CMD)
 hq_register_component(hq_wifi_provisioning DIR src/connectivity/hq_wifi_provisioning     SYMBOL HQ_WIFI_PROVISIONING)
 

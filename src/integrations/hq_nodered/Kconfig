@@ -1,0 +1,71 @@
+menu "Node-RED bridge"
+
+# Derived symbol: not selectable on its own, it follows the integration choice
+# (menu "Integrations" in the root Kconfig). HQ_INTEGRATION_NODERED already
+# depends on HQ_MQTT, so the dependency below only states the remaining
+# requirement of the component.
+#
+# The component implements the integration contract hq_integration.h, so it is
+# never built together with another integration: the HQ_INTEGRATION choice
+# makes the options mutually exclusive and a defconfig that requests two of
+# them is rejected by scripts/validate_config.py before anything is compiled.
+config HQ_NODERED
+  bool
+  default y if HQ_INTEGRATION_NODERED
+  depends on HQ_OSAL
+  depends on HQ_MQTT
+  help
+    Build the Node-RED bridge: the integration that speaks the hq/v1 topic
+    contract (meta, availability, state, event and command topics under
+    hq/v1/<site_id>/<device_id>/) and delivers the game-controller heartbeat.
+    Enabled by selecting the Node-RED integration; the component requires the
+    MQTT client and implements hq_integration.h through nodered_integration.c.
+
+config HQ_NODERED_COMMAND_WINDOW
+  int "Commands kept for idempotency"
+  range 1 64
+  default 16
+  depends on HQ_NODERED
+  help
+    Number of the most recent command_id values the bridge keeps together
+    with the result it answered. A command whose command_id is still in the
+    window is answered from that result instead of being delivered to the
+    application again, because QoS 1 delivers a command twice; the oldest
+    command leaves the window when it is full. Each entry costs one command
+    id and the response of the handler (256 bytes); a command_id longer than
+    64 characters is held on the heap for as long as it stays in the window.
+
+config HQ_NODERED_DEFERRED_TIMEOUT_MS
+  int "Time to complete a deferred command (ms)"
+  range 100 600000
+  default 10000
+  depends on HQ_NODERED
+  help
+    Time the application has to publish the result of a command its handler
+    deferred. After it the bridge answers the command itself with `ok: false`
+    and code `timeout`, releases it and ignores a later completion.
+
+config HQ_NODERED_WORKER_STACK_SIZE
+  int "Retry task stack size (bytes)"
+  range 3072 16384
+  default 4096
+  depends on HQ_NODERED
+  help
+    Stack of the task that retries the publications the transport refused,
+    collects the acknowledgements of a child removal and times out deferred
+    commands. A periodic timer only wakes it, so none of this waits on the
+    timer daemon. On the host the stack is never smaller than a thread needs.
+
+config HQ_NODERED_HEALTH_PERIOD_S
+  int "Health publication period (s)"
+  range 0 3600
+  default 30
+  depends on HQ_NODERED
+  help
+    Period of the periodic `health` document of the device on
+    hq/v1/<site_id>/<device_id>/health (QoS 0, not retained): uptime, the
+    number of times the broker session was re-established and, on a platform
+    that reports one, the free heap. 0 disables the publication: a device
+    that must not spend air time on diagnostics.
+
+endmenu

@@ -1,0 +1,9 @@
+# Entity blocks adapt the entity runtime to the I/O services; without the
+# runtime there are no descriptors, commands or state fields to adapt.
+#
+# expect: CONFIG_HQ_ENTITY_BLOCKS=y
+# expect: CONFIG_HQ_ENTITY=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+# CONFIG_HQ_ENTITY is not set
+CONFIG_HQ_ENTITY_BLOCKS=y

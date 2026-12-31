@@ -23,7 +23,21 @@ jobs:
         uses: ./.github/actions/setup-hq
 
       - name: Install integration test dependencies
-        run: sudo apt-get install -y curl openssl
+        run: sudo apt-get install -y curl openssl mosquitto-clients
+
+      # The escape-room broker test runs a gateway and two CAN nodes on a
+      # virtual CAN bus. Best effort: when the runner kernel has no vcan
+      # module the gate reports that test as NOT RUN instead of failing.
+      - name: Create the vcan0 interface
+        run: |
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          if sudo modprobe vcan; then
+            sudo ip link add dev vcan0 type vcan
+            sudo ip link set up dev vcan0
+            ip link show vcan0
+          else
+            echo "vcan module unavailable; escape-room broker test will be NOT RUN"
+          fi
 
       - name: Configure POSIX build
         run: |

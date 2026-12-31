@@ -141,27 +141,26 @@ hal_status_t hal_gpio_init(const hal_gpio_config_t *config)
 	io_conf.hys_ctrl_mode = GPIO_HYS_SOFT_DISABLE;
 #endif
 
-	err = gpio_config(&io_conf);
-	if (err != ESP_OK) {
-		return hal_gpio_esp_map_error(err);
-	}
-
 	if (config->output) {
-		/* Drive the pin to the logical INACTIVE state immediately so the
-         * electrical level after init is well defined.  Use the requested
-         * polarity directly because the software state is committed only
-         * after every hardware operation succeeds. */
+		/* Latch the logical INACTIVE level before the output driver is
+         * enabled, so the pad never drives the active level during init.  Use
+         * the requested polarity directly because the software state is
+         * committed only after every hardware operation succeeds. */
 		const bool inactive = false;
 		err = gpio_set_level((gpio_num_t)config->pin,
 				     hal_gpio_esp_physical_level_for_polarity(
 					     config->polarity, inactive));
 		if (err != ESP_OK) {
-			/* gpio_config() succeeded, but initialization did not.  Return
-             * the pin to its default state so a retry does not inherit a
-             * partially configured resource. */
-			(void)gpio_reset_pin((gpio_num_t)config->pin);
 			return hal_gpio_esp_map_error(err);
 		}
+	}
+
+	err = gpio_config(&io_conf);
+	if (err != ESP_OK) {
+		/* Return the pin to its default state so a retry does not inherit a
+         * partially configured resource. */
+		(void)gpio_reset_pin((gpio_num_t)config->pin);
+		return hal_gpio_esp_map_error(err);
 	}
 
 	s_pins[config->pin].initialized = true;

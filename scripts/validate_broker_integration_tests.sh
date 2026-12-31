@@ -44,6 +44,28 @@
 #                                   scripts/generate_mqtt_test_certs.sh plus
 #                                   the harness-generated negative material
 #                                   under the gitignored build/ha_mtls_certs/
+#   * hq_nodered_broker_tests       plaintext Mosquitto on 127.0.0.1:1890;
+#                                   asserts the hq/v1 session of the Node-RED
+#                                   bridge on the wire: `meta` (retained),
+#                                   `availability` = `online` (retained) and the
+#                                   `state_payload` envelope (retained) in that
+#                                   order, their replay to a new subscriber, and
+#                                   the availability of the session at both ends
+#                                   (broker last will on an unclean kill,
+#                                   `offline` published by
+#                                   hq_integration_deinit() on a clean shutdown),
+#                                   child commands and removal, and the
+#                                   re-announcement of children after a reconnect
+#   * hq_nodered_broker_tests --acl plaintext Mosquitto on 127.0.0.1:1892 with
+#                                   the ACL tests/hq_nodered/nodered_acl.json
+#                                   (gateway and child prefixes only): child
+#                                   commands arrive, a child outside the ACL
+#                                   is reported as a refused subscription
+#   * escape_room_broker_test        plaintext Mosquitto on 127.0.0.1:1891 and
+#                                   a preconfigured SocketCAN interface; runs the
+#                                   Node-RED gateway and two POSIX CAN nodes and
+#                                   checks live and retained meta, availability
+#                                   and state for the gateway and both children
 #   * tb_reconnect_integration_tests  local Mosquitto on 127.0.0.1:1884 plus
 #                                   broker stop/start commands via env vars
 #   * tb_tls_integration_tests      trusted, unknown-CA and hostname-mismatch
@@ -188,6 +210,7 @@ FUNC_BIN="$TESTS_DIR/mqtt_functional_tests"
 WILL_BIN="$TESTS_DIR/mqtt_will_broker_tests"
 HA_WILL_BIN="$TESTS_DIR/hq_homeassistant_will_broker_tests"
 HA_BROKER_BIN="$TESTS_DIR/hq_homeassistant_broker_tests"
+NR_BROKER_BIN="$TESTS_DIR/hq_nodered_broker_tests"
 RECON_BIN="$TESTS_DIR/tb_reconnect_integration_tests"
 TLS_BIN="$TESTS_DIR/tb_tls_integration_tests"
 
@@ -256,9 +279,9 @@ EOF
             skip "TLS broker did not stay up; mqtt_functional_tests not run"
         else
             log="$BUILD_DIR/mqtt.functional.log"
-            (cd "$PROJECT_DIR" && timeout 90 "$FUNC_BIN") > "$log" 2>&1
+            (cd "$PROJECT_DIR" && timeout 120 "$FUNC_BIN") > "$log" 2>&1
             rc=$?
-            validate_unity_result "mqtt_functional_tests" "$FUNC_BIN" "$rc" "$log" 1
+            validate_unity_result "mqtt_functional_tests" "$FUNC_BIN" "$rc" "$log" 10
         fi
         docker rm -f "$FUNC_BROKER" >/dev/null 2>&1
     fi
@@ -577,6 +600,174 @@ EOF
             fi
         fi
         docker rm -f "$HA_MTLS_OK" "$HA_MTLS_BADHOST" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1f) hq_nodered_broker_tests — the hq/v1 session of the Node-RED bridge.
+#
+# The session of the bridge on the wire: `meta`, `availability` = `online` and
+# the `state_payload` envelope are retained on the topics of the device, a new
+# subscriber receives them again, an unclean kill is reported by the broker last
+# will, and a clean hq_integration_deinit() publishes `offline` itself. Its own
+# plaintext listener keeps the suite independent of the generated certificate
+# set. The binary exits 77 when no broker answers, which is reported as NOT RUN
+# and never counted as a pass.
+# -----------------------------------------------------------------------------
+note "hq_nodered_broker_tests — hq/v1 session on 127.0.0.1:1890"
+NR_BROKER="hq_nodered_broker"
+if [ ! -x "$NR_BROKER_BIN" ]; then
+    skip "executable missing: $NR_BROKER_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; plaintext broker on 1890 not started"
+else
+    NRB_WORKDIR="$BUILD_DIR/nodered_broker"
+    mkdir -p "$NRB_WORKDIR"
+    cat > "$NRB_WORKDIR/mosquitto.conf" <<EOF
+listener 1890 0.0.0.0
+allow_anonymous true
+EOF
+    docker rm -f "$NR_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$NR_BROKER" \
+        -p 1890:1890 \
+        -v "$NRB_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        "$BROKER_IMAGE" > "$NRB_WORKDIR/run.log" 2>&1; then
+        nrbwhy=$(grep -m1 -E '^docker: Error|Bind for' \
+            "$NRB_WORKDIR/run.log" 2>/dev/null)
+        skip "broker container failed to start, port 1890 taken? ${nrbwhy:-see $NRB_WORKDIR/run.log}"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$NR_BROKER"; then
+            skip "broker did not stay up; hq_nodered_broker_tests not run"
+        else
+            nrblog="$BUILD_DIR/nodered.broker.log"
+            (cd "$PROJECT_DIR" && \
+                HQ_NODERED_BROKER_URL="mqtt://127.0.0.1:1890" \
+                timeout 180 "$NR_BROKER_BIN") > "$nrblog" 2>&1
+            nrb_rc=$?
+            if [ "$nrb_rc" -eq 77 ]; then
+                skip "hq_nodered_broker_tests found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_nodered_broker_tests" \
+                    "$NR_BROKER_BIN" "$nrb_rc" "$nrblog" 6
+            fi
+        fi
+        docker rm -f "$NR_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# The same binary against a broker that grants the prefixes of the gateway and
+# its children only.  Mosquitto's acl_file never refuses a SUBSCRIBE, so the ACL
+# is a dynamic-security one, which answers with the SUBACK failure code.
+note "hq_nodered_broker_tests --acl — prefix ACL on 127.0.0.1:1892"
+NR_ACL_BROKER="hq_nodered_acl_broker"
+if [ ! -x "$NR_BROKER_BIN" ]; then
+    skip "executable missing: $NR_BROKER_BIN"
+elif [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; ACL broker on 1892 not started"
+else
+    NRA_WORKDIR="$BUILD_DIR/nodered_acl_broker"
+    mkdir -p "$NRA_WORKDIR"
+    cp "$PROJECT_DIR/tests/hq_nodered/nodered_acl.json" "$NRA_WORKDIR/acl.json"
+    chmod 644 "$NRA_WORKDIR/acl.json"
+    cat > "$NRA_WORKDIR/mosquitto.conf" <<EOF
+listener 1892 0.0.0.0
+allow_anonymous true
+plugin /usr/lib/mosquitto_dynamic_security.so
+plugin_opt_config_file /mosquitto/config/acl.json
+EOF
+    docker rm -f "$NR_ACL_BROKER" >/dev/null 2>&1
+    if ! docker run -d --name "$NR_ACL_BROKER" \
+        -p 1892:1892 \
+        -v "$NRA_WORKDIR/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+        -v "$NRA_WORKDIR/acl.json:/mosquitto/config/acl.json:ro" \
+        "$BROKER_IMAGE" > "$NRA_WORKDIR/run.log" 2>&1; then
+        skip "ACL broker container failed to start, port 1892 taken? see $NRA_WORKDIR/run.log"
+    else
+        sleep 2
+        if ! docker ps --format '{{.Names}}' | grep -qx "$NR_ACL_BROKER"; then
+            skip "ACL broker did not stay up; hq_nodered_broker_tests --acl not run"
+        else
+            nralog="$BUILD_DIR/nodered.acl.broker.log"
+            (cd "$PROJECT_DIR" && \
+                HQ_NODERED_BROKER_URL="mqtt://127.0.0.1:1892" \
+                timeout 120 "$NR_BROKER_BIN" --acl) > "$nralog" 2>&1
+            nra_rc=$?
+            if [ "$nra_rc" -eq 77 ]; then
+                skip "hq_nodered_broker_tests --acl found no broker (exit 77); not run"
+            else
+                validate_unity_result "hq_nodered_broker_tests --acl" \
+                    "$NR_BROKER_BIN" "$nra_rc" "$nralog" 1
+            fi
+        fi
+        docker rm -f "$NR_ACL_BROKER" >/dev/null 2>&1
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 1g) Escape-room gateway and two POSIX CAN nodes on SocketCAN. The separate
+# gateway profile supplies hq_nodered and both generated node identities. The
+# test checks live publications and their retained replay for all three devices.
+# -----------------------------------------------------------------------------
+note "escape_room_broker_test — gateway and two CAN nodes on 127.0.0.1:1891"
+ER_BROKER="hq_escape_room_broker"
+ER_IFACE="${ER_CAN_IFACE:-vcan0}"
+ER_BUILD_DIR="$BUILD_DIR/escape_room_gateway_profile"
+if [ "$docker_ok" -ne 1 ]; then
+    skip "Docker unavailable; escape-room broker on 1891 not started"
+elif ! command -v mosquitto_sub >/dev/null 2>&1; then
+    skip "mosquitto_sub unavailable; escape-room broker test not run"
+elif ! command -v ip >/dev/null 2>&1 || ! ip link show "$ER_IFACE" >/dev/null 2>&1; then
+    skip "SocketCAN interface $ER_IFACE unavailable; create it with 'ip link add dev $ER_IFACE type vcan && ip link set up dev $ER_IFACE'"
+else
+    mkdir -p "$ER_BUILD_DIR"
+    if ! cmake -S "$PROJECT_DIR" -B "$ER_BUILD_DIR" \
+        -DHQ_DEFCONFIG="$PROJECT_DIR/defconfig/escape_room_gateway.defconfig" \
+        -DHQ_BUILD_TESTS=ON -DHQ_BUILD_EXAMPLES=ON \
+        > "$ER_BUILD_DIR/configure.log" 2>&1; then
+        bad "escape-room gateway profile configuration failed; see $ER_BUILD_DIR/configure.log"
+    elif ! cmake --build "$ER_BUILD_DIR" --parallel 2 \
+        --target escape_room_gateway escape_room_node \
+        > "$ER_BUILD_DIR/build.log" 2>&1; then
+        bad "escape-room broker executables failed to build; see $ER_BUILD_DIR/build.log"
+    else
+        mkdir -p "$ER_BUILD_DIR/broker"
+        cat > "$ER_BUILD_DIR/broker/mosquitto.conf" <<EOF
+listener 1891 0.0.0.0
+allow_anonymous true
+EOF
+        docker rm -f "$ER_BROKER" >/dev/null 2>&1
+        if ! docker run -d --name "$ER_BROKER" \
+            -p 1891:1891 \
+            -v "$ER_BUILD_DIR/broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+            "$BROKER_IMAGE" > "$ER_BUILD_DIR/broker/run.log" 2>&1; then
+            erwhy=$(grep -m1 -E '^docker: Error|Bind for' \
+                "$ER_BUILD_DIR/broker/run.log" 2>/dev/null)
+            skip "escape-room broker container failed to start, port 1891 taken? ${erwhy:-see $ER_BUILD_DIR/broker/run.log}"
+        else
+            sleep 2
+            if ! docker ps --format '{{.Names}}' | grep -qx "$ER_BROKER"; then
+                skip "escape-room broker did not stay up; broker test not run"
+            else
+                erlog="$BUILD_DIR/escape_room.broker.log"
+                (cd "$PROJECT_DIR" && \
+                    timeout 90 python3 \
+                    "$PROJECT_DIR/tests/escape_room/escape_room_broker_test.py" \
+                    --build-dir "$ER_BUILD_DIR" \
+                    --broker-url "mqtt://127.0.0.1:1891" \
+                    --interface "$ER_IFACE") > "$erlog" 2>&1
+                er_rc=$?
+                if [ "$er_rc" -eq 77 ]; then
+                    skip "escape-room broker prerequisites unavailable; not run"
+                elif [ "$er_rc" -eq 0 ]; then
+                    ok "gateway and two CAN nodes published retained meta, availability and state"
+                else
+                    bad "escape-room broker test failed (exit $er_rc); see $erlog"
+                    tail -n 40 "$erlog" | sed -e 's/^/         | /'
+                fi
+            fi
+            docker rm -f "$ER_BROKER" >/dev/null 2>&1
+        fi
     fi
 fi
 

@@ -1,0 +1,11 @@
+# The CANopen adapter dispatches typed commands into the entity runtime.
+#
+# expect: CONFIG_HQ_ENTITY_CANOPEN=y
+# expect: CONFIG_HQ_ENTITY=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_HAL_CAN=y
+CONFIG_HQ_CAN=y
+CONFIG_HQ_CANOPEN=y
+CONFIG_HQ_ENTITY_CANOPEN=y
+# CONFIG_HQ_ENTITY is not set

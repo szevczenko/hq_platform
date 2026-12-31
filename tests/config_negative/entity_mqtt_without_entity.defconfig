@@ -1,0 +1,9 @@
+# The MQTT adapter dispatches typed commands into the entity runtime, so it
+# cannot be enabled without that runtime.
+#
+# expect: CONFIG_HQ_ENTITY_MQTT=y
+# expect: CONFIG_HQ_ENTITY=n
+
+CONFIG_HQ_PLATFORM_POSIX=y
+CONFIG_HQ_ENTITY_MQTT=y
+# CONFIG_HQ_ENTITY is not set

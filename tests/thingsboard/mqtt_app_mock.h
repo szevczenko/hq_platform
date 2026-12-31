@@ -12,21 +12,28 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hq_config.h"
 #include "mqtt_app.h"
 
 /* Track mock state for assertions */
 #define MOCK_MAX_PUBLISHES 32
 #define MOCK_MAX_TOPIC_LEN 256
-/* Kept with the MQTT client's message bound (MQTT_APP_MESSAGE_MAX_LEN in
- * mqtt_app.c) and the discovery payload bound (HA_DISCOVERY_PAYLOAD_MAX_BYTES):
- * a record that were shorter than the client's bound would silently truncate a
- * document the real transport delivers whole. */
-#define MOCK_MAX_MSG_LEN   1536
+/* Same bound as the MQTT client (MQTT_APP_MESSAGE_MAX_LEN in mqtt_app.c):
+ * mqtt_app_publish() rejects a message at or above it, so a record that were
+ * shorter than the client's bound would silently truncate a document the real
+ * transport delivers whole. */
+#ifndef CONFIG_MQTT_APP_MESSAGE_MAX_LEN
+#define CONFIG_MQTT_APP_MESSAGE_MAX_LEN 1536
+#endif
+#define MOCK_MAX_MSG_LEN   CONFIG_MQTT_APP_MESSAGE_MAX_LEN
 
 typedef struct {
     char topic[MOCK_MAX_TOPIC_LEN];
     char message[MOCK_MAX_MSG_LEN];
     int  qos;
+    /* Retain flag of the publication (mqtt_app_publish()); false for a
+     * publication through mqtt_app_post_data(). */
+    bool retain;
 } mock_publish_record_t;
 
 typedef struct {
@@ -87,6 +94,18 @@ extern mqtt_config_validation_callback_t mock_config_validator;
 /* Reset all mock state */
 void mqtt_app_mock_reset(void);
 
+/* Number of publications recorded so far.
+ *
+ * The publication log may also be written by components that publish from a
+ * thread of their own, so a test that inspects it while such a thread runs
+ * reads it through these accessors instead of the mock_publishes and
+ * mock_publish_count globals: both take the lock the mock publishes under. */
+int mqtt_app_mock_publish_count(void);
+
+/* Copy the publication at @p index into @p out; false when the index is not a
+ * recorded publication. */
+bool mqtt_app_mock_publish_at(int index, mock_publish_record_t *out);
+
 /* Simulate receiving a message on a subscribed topic */
 void mqtt_app_mock_deliver_message(const char *topic, const char *payload,
                                    size_t payload_len);
@@ -105,5 +124,43 @@ void mqtt_app_mock_set_auto_puback(bool enabled, uint32_t delay_ms);
 void mqtt_app_mock_set_replay_subscriptions_on_connect(bool enabled);
 void mqtt_app_mock_set_verified_config(bool current);
 void mqtt_app_mock_set_verified_apply_status(mqtt_verified_config_status_t status);
+
+/* Inject a rejection of the next mqtt_app_set_will() registrations (NULL still
+ * clears), so a test can verify that a session without its last will is never
+ * started. */
+void mqtt_app_mock_set_will_failure(bool fail);
+
+/* Make the broker refuse the subscription of exactly @p topic (NULL: refuse
+ * nothing), as mqtt_app_subscription_state() then reports. */
+void mqtt_app_mock_set_refused_topic(const char *topic);
+
+/* Bound how many publications the mock accepts from now on: a negative budget
+ * is unlimited, 0 refuses every publication and a positive value accepts that
+ * many and then refuses the rest. It models the bounded command queue of the
+ * real transport when a callback cannot drain it. */
+void mqtt_app_mock_set_publish_budget(int budget);
+
+/* Model a session that is dropping: publications are accepted and recorded,
+ * but the transport thread discards them, so the broker never gets them. A
+ * tracked one stays pending until the disconnect reports it lost. */
+void mqtt_app_mock_set_link_dropping(bool dropping);
+
+/* Withhold the PUBACK of tracked publications: they stay pending until a
+ * disconnect. Otherwise a tracked publication is delivered at once. */
+void mqtt_app_mock_set_hold_pubacks(bool hold);
+/* Tracked publications the mock still holds room for: neither released nor
+ * read as finished. */
+int mqtt_app_mock_tracked_in_use(void);
+/* Report the oldest pending tracked publication as lost. */
+void mqtt_app_mock_lose_oldest_tracked(void);
+
+/* Park the next successful publication of @p topic: the publish blocks after
+ * its record was written (so a reader sees it) and before it returns, until
+ * mqtt_app_mock_release_publish_park() is called. A test uses this to hold a
+ * component's own publication thread between the publication and the
+ * bookkeeping that follows it, and to interleave an API call with it. */
+void mqtt_app_mock_arm_publish_park(const char *topic);
+bool mqtt_app_mock_publish_parked(void);
+void mqtt_app_mock_release_publish_park(void);
 
 #endif /* MQTT_APP_MOCK_H */

@@ -22,16 +22,48 @@ IDF_PATH=/path/to/esp-idf bash scripts/check_profiles.sh   # also builds ESP pro
 - Builds every defconfig in `defconfig/`: POSIX profiles with the host
   toolchain, ESP profiles with ESP-IDF only when `IDF_PATH` is set (otherwise
   they are reported as skipped, never as passed).
+- An ESP defconfig can list several targets on a comment line:
+
+  ```text
+  # hq-idf-targets: esp32 esp32s3 esp32c6
+  ```
+
+  The profile is built once per listed target, with independent build directories
+  and logs named `build_profiles/<profile>_<target>` and
+  `build_profiles/<profile>_<target>.log`. Without this comment, the profile uses
+  `IDF_TARGET`, defaulting to `esp32`. An explicit target list takes precedence
+  over `IDF_TARGET`.
+- Builds the escape-room ESP projects `examples/escape_room/esp/node`,
+  `mqtt_node` and `gateway` when `IDF_PATH` is set (otherwise each is reported
+  as skipped). The targets are the `# hq-idf-targets:` line of the defconfig
+  that the project's `CMakeLists.txt` sets as `HQ_DEFCONFIG`
+  (`escape_room_node_esp`, `escape_room_node_mqtt_esp`,
+  `escape_room_gateway_esp`), with the same fallback as for profiles. Each
+  target is built from a clean directory with
+  `idf.py -B <dir> set-target <target> build`, `SDKCONFIG` inside that
+  directory, and the `idf.py size` total image size is printed. Directories and
+  logs are `build_profiles/example_escape_room_<project>_<target>[.log]`.
 - Runs the unit tests (`ctest -L unit`) of the `*_core_only` profiles after
   their build — the core platform with no connectivity stack is the reference
   image of the M2 exit criterion, and the profile's test tree is its complete
   test set (platform core, domain logic, `core_cli` smoke test, the pure-logic
   Home Assistant discovery test and the `hq_cmd` self-test).
+- Runs the tests (`ctest -L "unit|escape_room|nodered|domain"`) of the profiles
+  listed in the `TEST_PROFILES` variable at the top of the script
+  (`posix_nodered`, `escape_room_gateway`, `escape_room_node`,
+  `escape_room_node_mqtt`); a failing test fails the profile. To test another
+  profile, add its defconfig name to that variable.
+- Builds the domain components and their tests of the profiles listed in
+  `ASAN_PROFILES` with `-DHQ_SANITIZE=address`; without the AddressSanitizer
+  runtime the gate reports that as skipped and builds them without it.
 - Runs every defconfig in `tests/config_negative/` through the CMake configure
   step and requires it to fail with the message declared on its `# expect:`
   lines (the offending symbol and the dependency it is missing).
+- POSIX profiles and negative tests are configured and built (not tested)
+  without the ESP-IDF Python environment in `PATH` (a shell that sourced `export.sh` has it first, and it lacks modules
+  the host builds need), unless no other `python3` has `kconfiglib` and `yaml`.
 - Build artefacts and logs stay in `build_profiles/` (git-ignored).
-- Environment: `IDF_PATH`, `IDF_TARGET` (default `esp32`),
+- Environment: `IDF_PATH`, `IDF_TARGET` (fallback target, default `esp32`),
   `HQ_PROFILE_BUILD_DIR`, `HQ_PYTHON`/`PYTHON` (the interpreter needs
   `kconfiglib` and `pyyaml`, both declared in `pyproject.toml`).
 
@@ -47,9 +79,10 @@ bash scripts/image_size_report.sh
 ```
 
 - Reads the `hq_platform.bin` of `esp_core_only` (baseline) and
-  `smart_home_wifi` (feature) from `build_profiles/` and prints the byte/KiB
-  sizes and the delta.
-- `HQ_PROFILE_BUILD_DIR` points the report at a different build root;
+  `smart_home_wifi` (feature) from their target-specific `build_profiles/`
+  directories and prints the byte/KiB sizes and the delta.
+- `HQ_PROFILE_BUILD_DIR` points the report at a different build root and
+  `IDF_TARGET` selects the target directory suffix (default `esp32`);
   `HQ_SIZE_BASELINE` / `HQ_SIZE_FEATURE` override the two profiles, and
   positional arguments select arbitrary profiles.
 - Exits non-zero when an image is missing (the profiles were not built).

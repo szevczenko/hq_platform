@@ -27,8 +27,13 @@
  *                                 initial desired-state sync.
  *   - hq_integration_publish_state(): publish the complete current state
  *                                 document of the device.
+ *   - hq_integration_publish_event(): publish a discrete event of an entity.
  *   - hq_integration_on_command(): register the callback that receives
  *                                 commands from the integration.
+ *   - hq_integration_publish_deferred_result(): answer a DEFERRED command
+ *                                 later from the application stepping context.
+ *   - hq_integration_on_controller_heartbeat(): register listeners that
+ *                                 receive the game-controller heartbeat.
  *   - hq_integration_status():    query connection/readiness and counters.
  *   - hq_integration_deinit():    stop the integration and release its
  *                                 resources (symmetry for init; test and
@@ -291,6 +296,40 @@ typedef struct hq_integration_config {
 	const char *site_id;
 
 	/**
+	 * Room namespace of the game-controller heartbeat topic
+	 * (`hq/v1/<site_id>/<room_id>/gm/heartbeat`). Optional; the Node-RED
+	 * integration reads the controller heartbeat from its own room
+	 * subtree. Ignored by integrations without the heartbeat.
+	 */
+	const char *room_id;
+
+	/**
+	 * Device contract identifier (`device_type` of the `meta` payload).
+	 * Optional: the device contract the firmware was built from, for
+	 * example `er_multi_io`. Used by integrations that publish `meta`.
+	 */
+	const char *device_type;
+
+	/**
+	 * Revision of the device contract (`contract_rev` of the `meta`
+	 * payload), the 8 hex digits of `HQ_CONTRACT_<ID>_REV`. Optional.
+	 */
+	const char *contract_rev;
+
+	/**
+	 * Firmware version (`fw_version` of the `meta` payload). Optional.
+	 */
+	const char *fw_version;
+
+	/**
+	 * JSON array of the entity instances of the `meta` payload
+	 * (`[{"id":...,"type":...,"name":...}]`, the value of
+	 * `HQ_CONTRACT_<ID>_META_ENTITIES_JSON`). Optional; NULL describes the
+	 * same entity set as NULL `entities`.
+	 */
+	const char *meta_entities_json;
+
+	/**
 	 * MQTT keep-alive in seconds. Optional; 0 selects the integration
 	 * default (60 s), which is what every shipped adapter uses.
 	 */
@@ -427,18 +466,36 @@ typedef struct hq_integration_command {
 	 * the adapter echoes in the RPC response topic.
 	 */
 	uint32_t request_id;
+
+	/**
+	 * Opaque token for a result published after this callback returns. It is
+	 * NULL when the integration does not support deferred results. A callback
+	 * returning #HQ_INTEGRATION_COMMAND_DEFERRED must copy this token; the
+	 * integration keeps it valid until hq_integration_publish_deferred_result()
+	 * consumes it, the integration is deinitialized or the integration gives
+	 * up waiting for it (the Node-RED bridge answers `timeout`; the late
+	 * completion is then refused and publishes nothing). The other command
+	 * members retain their callback-only lifetime.
+	 */
+	void *defer_token;
 } hq_integration_command_t;
 
 /**
  * @brief Outcome of a command callback.
  */
 typedef enum hq_integration_command_result {
-	/** The command is not handled; the integration sends no response. */
+	/**
+	 * The command is not handled. The response buffer is ignored; what the
+	 * integration answers is part of its own contract (the Node-RED bridge
+	 * answers `unknown_command`, others send no response).
+	 */
 	HQ_INTEGRATION_COMMAND_UNHANDLED = 0,
 	/** The command was executed; the response buffer is the result. */
 	HQ_INTEGRATION_COMMAND_ACCEPTED,
 	/** The command was rejected; the response buffer carries the reason. */
-	HQ_INTEGRATION_COMMAND_REJECTED
+	HQ_INTEGRATION_COMMAND_REJECTED,
+	/** Execution is pending; publish the result later with its defer_token. */
+	HQ_INTEGRATION_COMMAND_DEFERRED
 } hq_integration_command_result_t;
 
 /**
@@ -450,7 +507,10 @@ typedef enum hq_integration_command_result {
  * When the callback returns #HQ_INTEGRATION_COMMAND_ACCEPTED or
  * #HQ_INTEGRATION_COMMAND_REJECTED, a non-empty response buffer is published
  * as the JSON result of the command; an empty buffer selects the integration
- * default ("{}" for accepted, an error object for rejected).
+ * default ("{}" for accepted, an error object for rejected). Returning
+ * #HQ_INTEGRATION_COMMAND_DEFERRED publishes nothing and ignores the response
+ * buffer; the application later calls
+ * hq_integration_publish_deferred_result() from its stepping context.
  *
  * @param[in]  command       The command being delivered (valid only now).
  * @param[out] response_json Buffer for the JSON response (may stay empty).
@@ -476,14 +536,31 @@ typedef hq_integration_command_result_t (*hq_integration_command_fn_t)(
  * stay valid until hq_integration_remove_child() or hq_integration_deinit().
  */
 typedef struct hq_integration_child {
-	/** Device id: lower-case `a-z`, `0-9`, `_`, at most
-	 *  #HQ_INTEGRATION_ENTITY_ID_MAX_LEN characters. Unique, and different
-	 *  from the gateway's integration id. */
+	/** Device id: lower-case `a-z`, `0-9`, `_`, `-`, at most
+	 *  #HQ_INTEGRATION_ID_MAX_LEN characters. Unique, and different from the
+	 *  gateway's integration id. */
 	const char *id;
 	/** Human-readable name. Required. */
 	const char *name;
 	const hq_integration_entity_t *entities;
 	size_t entity_count;
+	/** Device contract identifier (`device_type` of the child's `meta`).
+	 *  Optional. */
+	const char *device_type;
+	/** Contract revision (`contract_rev` of the child's `meta`). Optional. */
+	const char *contract_rev;
+	/** Firmware version (`fw_version` of the child's `meta`). Optional. */
+	const char *fw_version;
+	/** JSON array of the child's entity instances for the `meta` payload
+	 *  (see hq_integration_config_t::meta_entities_json). Optional. */
+	const char *meta_entities_json;
+	/** The gateway cannot decode this child's product; meta carries
+	 *  `"unsupported": true` and entities is empty. */
+	bool unsupported;
+	/** The gateway knows this child's product but not its contract
+	 *  revision: meta carries `"revision_mismatch": true` beside the entities
+	 *  of the gateway's contract; no state or events follow. */
+	bool revision_mismatch;
 } hq_integration_child_t;
 
 /**
@@ -537,6 +614,11 @@ typedef struct hq_integration_status {
 	uint32_t published_states;
 	/** Commands delivered to the handler since init(). */
 	uint32_t received_commands;
+	/**
+	 * Subscriptions of the integration the broker currently refuses (for
+	 * example by an ACL); an integration that does not track them reports 0.
+	 */
+	uint32_t refused_subscriptions;
 } hq_integration_status_t;
 
 /* ------------------------------------------------------------------------- */
@@ -655,6 +737,103 @@ hq_integration_result_t
 hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
 
 /**
+ * @brief Publish the result of a command whose callback returned DEFERRED.
+ *
+ * Called from the application stepping context, never from the command
+ * callback. @p defer_token is the opaque value copied from
+ * hq_integration_command_t::defer_token and is consumed by this call, except
+ * when it returns #HQ_INTEGRATION_ERR_NOT_CONNECTED,
+ * #HQ_INTEGRATION_ERR_TRANSPORT or #HQ_INTEGRATION_ERR_NO_RESOURCE: the result
+ * was not sent, the token stays valid and the call can be repeated.
+ * @p result must be ACCEPTED or REJECTED. @p response_json has the same JSON
+ * and #HQ_INTEGRATION_RESPONSE_MAX_BYTES bounds as the synchronous response
+ * buffer; NULL or "" selects the integration default.
+ *
+ * @return #HQ_INTEGRATION_OK when the result was accepted for publication,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init or after deinit,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for an unknown/consumed token,
+ *         an invalid result or an overlong response,
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the integration has no deferred
+ *         result channel, or a transport error when publication failed.
+ */
+hq_integration_result_t hq_integration_publish_deferred_result(
+	void *defer_token, hq_integration_command_result_t result,
+	const char *response_json);
+
+/**
+ * @brief Publish a discrete event of one entity.
+ *
+ * @p entity names the entity instance, @p name the event identifier from the
+ * entity contract, and @p data_json the optional JSON object of the event
+ * data (NULL or "" publishes no data). Events are never retained.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT for a NULL/empty argument or
+ *         a malformed data document,
+ *         #HQ_INTEGRATION_ERR_NOT_CONNECTED while the transport is down,
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the selected integration has
+ *         no event channel,
+ *         #HQ_INTEGRATION_ERR_TRANSPORT when the publication failed.
+ */
+hq_integration_result_t hq_integration_publish_event(const char *entity,
+						     const char *name,
+						     const char *data_json);
+
+/**
+ * @brief Callback registered with hq_integration_on_controller_heartbeat().
+ *
+ * Runs in the integration/transport context: must not block and must not call
+ * back into this API.
+ *
+ * @param[in] ts_ms     Controller timestamp in milliseconds since the Unix
+ *                      epoch (`ts` of the heartbeat payload).
+ * @param[in] seq       Heartbeat sequence number (`seq` of the payload).
+ * @param[in] user_data Pointer supplied to
+ *                      hq_integration_on_controller_heartbeat().
+ */
+typedef void (*hq_integration_heartbeat_fn_t)(uint64_t ts_ms, uint32_t seq,
+					      void *user_data);
+
+#define HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX 4u
+
+/**
+ * @brief Register a game-controller heartbeat listener.
+ *
+ * Up to #HQ_INTEGRATION_HEARTBEAT_LISTENERS_MAX handler/user-data pairs can be
+ * registered independently. Registering the same pair again is idempotent.
+ * Passing a NULL @p handler removes all listeners. The Node-RED integration
+ * subscribes to `hq/v1/<site_id>/<room_id>/gm/heartbeat` and delivers every
+ * heartbeat; integrations without the topic contract return
+ * #HQ_INTEGRATION_ERR_UNSUPPORTED.
+ *
+ * @param[in] handler   Heartbeat handler, or NULL to remove all listeners.
+ * @param[in] user_data Opaque pointer passed back to @p handler.
+ *
+ * @return #HQ_INTEGRATION_OK on success,
+ *         #HQ_INTEGRATION_ERR_NOT_INITIALIZED before init,
+ *         #HQ_INTEGRATION_ERR_NO_RESOURCE when the listener table is full,
+ *         #HQ_INTEGRATION_ERR_UNSUPPORTED when the selected integration does
+ *         not consume the controller heartbeat.
+ */
+hq_integration_result_t
+hq_integration_on_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+				       void *user_data);
+
+/**
+ * @brief Remove only the listener with the given handler/user-data pair.
+ *
+ * The Node-RED integration returns only when no call of the removed listener
+ * is running, so @p user_data may be released afterwards; the caller must
+ * therefore not hold a lock the listener takes. The same holds for removing
+ * all listeners with a NULL handler. A removal made from within a heartbeat
+ * listener does not wait.
+ */
+hq_integration_result_t
+hq_integration_off_controller_heartbeat(hq_integration_heartbeat_fn_t handler,
+					void *user_data);
+
+/**
  * @brief Add a child device behind the gateway.
  *
  * The child is announced (discovery) when the session is up and again on every
@@ -662,13 +841,15 @@ hq_integration_on_command(hq_integration_command_fn_t handler, void *user_data);
  * application (hq_integration_set_child_online(), typically from the node
  * heartbeat on the field bus), never by the MQTT last will, which covers the
  * gateway only (so children stay "available" in Home Assistant if the gateway
- * dies; the application should mark them offline when it can). Announcement
- * runs from the application thread: discovery and availability are posted on
- * the next calls of this API when the transport queue is full, so a burst of
- * children completes over a few calls. Child calls and add/remove must come
- * from one application thread. In Home Assistant the child is its own device
- * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX children; each
- * costs one command subscription of the shared MQTT session.
+ * dies; the application should mark them offline when it can). The
+ * announcement documents are posted from the calling thread and from the
+ * reconnect callback of the transport; one that does not fit the bounded
+ * transport queue stays pending and is retried by a periodic OSAL timer (and
+ * the next API call) until it fits. Child calls and add/remove must come from
+ * one application thread. In Home Assistant the child is its own device
+ * linked to the gateway (`via_device`). At most #HQ_INTEGRATION_CHILDREN_MAX
+ * children; how their commands are subscribed is up to the integration (see
+ * hq_integration_on_child_command()).
  *
  * @return #HQ_INTEGRATION_OK, #HQ_INTEGRATION_ERR_NOT_INITIALIZED,
  *         #HQ_INTEGRATION_ERR_INVALID_ARGUMENT (bad or duplicate id or
@@ -680,17 +861,30 @@ hq_integration_result_t
 hq_integration_add_child(const hq_integration_child_t *child);
 
 /**
- * @brief Remove a child: publishes `offline`, clears its discovery documents
- *        and drops its command subscription.
+ * @brief Remove a child: publishes `offline`, then clears its retained `meta`,
+ *        `availability` and `state` topics with empty retained payloads.
+ *
+ * The offline publication is the prerequisite of every clear: a clear that was
+ * accepted before the offline marker would leave a consumer that reconnects in
+ * between with the cleared topic and no `offline` that explains it, so the
+ * ordered cleanup stops at the first refused publication and a retry starts
+ * over with `offline`. The cleanup is retried autonomously (a periodic timer)
+ * and from the next reconnect or API call when the session is down or the
+ * transport queue is full; the child is logically removed at once, and the
+ * call reports `HQ_INTEGRATION_ERR_NOT_CONNECTED` or
+ * `HQ_INTEGRATION_ERR_TRANSPORT` while cleanup publications are still to be
+ * queued. #HQ_INTEGRATION_OK means all of them are queued; an implementation
+ * may still hold the child's slot until the broker acknowledged them, and
+ * send them again when the session dropped first.
  */
 hq_integration_result_t hq_integration_remove_child(const char *device_id);
 
 /**
  * @brief Mark a child online or offline (availability message).
  *
- * Published when connected, and republished with the discovery after a
- * reconnect. The message is not retained (mqtt_app cannot retain), so after a
- * Home Assistant restart children stay unavailable until the next call or
+ * Published when connected, retained, and republished with the discovery
+ * after a reconnect: the broker last will covers the gateway only, so the
+ * availability of every child belongs to the re-announcement of each
  * reconnect.
  */
 hq_integration_result_t
@@ -700,6 +894,16 @@ hq_integration_set_child_online(const char *device_id, bool online);
 hq_integration_result_t
 hq_integration_publish_child_state(const char *device_id,
 				   const char *state_json);
+
+/**
+ * @brief Publish a discrete event of one entity of a child device.
+ *
+ * Same contract as hq_integration_publish_event(), addressed to the child
+ * @p device_id (see hq_integration_add_child()).
+ */
+hq_integration_result_t
+hq_integration_publish_child_event(const char *device_id, const char *entity,
+				   const char *name, const char *data_json);
 
 /**
  * @brief Register the command handler of the children, or NULL to unregister.
@@ -713,7 +917,9 @@ hq_integration_on_child_command(hq_integration_child_command_fn_t handler,
  *
  * Safe to call before init() and after deinit(); in both cases the snapshot
  * reports #HQ_INTEGRATION_CONNECTION_OFFLINE and initialized=false. The call
- * never blocks and never changes the integration state.
+ * never blocks and only reads a snapshot: it does not flush announcements that
+ * were left pending by a full transport queue - a periodic timer of the
+ * integration retries those without any API call.
  *
  * @param[out] out_status Non-NULL snapshot to fill.
  *

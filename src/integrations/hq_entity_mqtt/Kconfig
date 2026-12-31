@@ -1,0 +1,14 @@
+menu "Entity MQTT adapter"
+
+config HQ_ENTITY_MQTT
+  bool "Entity table JSON MQTT adapter"
+  default n
+  depends on HQ_ENTITY
+  depends on HQ_INTEGRATION_API
+  help
+    Connect one hq_entity device to the selected hq_integration transport.
+    Commands and controller heartbeats are queued by transport callbacks and
+    dispatched by hq_entity_mqtt_step(). The adapter publishes complete state
+    documents when their contents change and forwards queued entity events.
+
+endmenu

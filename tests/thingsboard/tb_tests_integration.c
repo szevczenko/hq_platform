@@ -281,6 +281,29 @@ static void test_status_before_init_is_offline(void)
 			      status.connection);
 }
 
+static void tb_record_heartbeat(uint64_t ts_ms, uint32_t seq, void *user_data)
+{
+	(void)ts_ms;
+	(void)seq;
+	(void)user_data;
+}
+
+static void test_events_and_controller_heartbeat_are_unsupported(void)
+{
+	init_test_integration();
+
+	TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_ERR_UNSUPPORTED,
+			      hq_integration_publish_event("light", "state_changed",
+							   "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_publish_child_event("node_a", "lock", "unlocked",
+						   "{}"));
+	TEST_ASSERT_EQUAL_INT(
+		HQ_INTEGRATION_ERR_UNSUPPORTED,
+		hq_integration_on_controller_heartbeat(tb_record_heartbeat, NULL));
+}
+
 void run_integration_tests(void)
 {
 	reset_test_environment();
@@ -311,5 +334,7 @@ void run_integration_tests(void)
 	RUN_TEST(test_status_rejects_null_output);
 	reset_test_environment();
 	RUN_TEST(test_status_before_init_is_offline);
+	reset_test_environment();
+	RUN_TEST(test_events_and_controller_heartbeat_are_unsupported);
 	reset_test_environment();
 }

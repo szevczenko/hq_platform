@@ -5,6 +5,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "esp_system.h"
+
 #include "osal_task.h"
 #include "osal_assert.h"
 #include "osal_macro.h"
@@ -230,4 +232,12 @@ uint32_t osal_task_get_time_ms(void)
 	TickType_t ticks = xTaskGetTickCount();
 
 	return (uint32_t)(ticks * portTICK_PERIOD_MS);
+}
+
+osal_status_t osal_task_get_free_heap_bytes(size_t *out_bytes)
+{
+	OSAL_CHECK_POINTER(out_bytes);
+
+	*out_bytes = (size_t)esp_get_free_heap_size();
+	return OSAL_SUCCESS;
 }

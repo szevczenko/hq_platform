@@ -158,7 +158,9 @@ jobs:
   esp-profile-gate-and-image-size:
     name: ESP profile gate + image size report
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The gate also builds the three escape-room ESP projects for each of
+    # their targets (8 extra clean builds), so 60 minutes is not enough.
+    timeout-minutes: 120
 
     steps:
       - name: Checkout
@@ -177,7 +179,11 @@ jobs:
           target: esp32
           path: .
           command: |
-            pip install kconfiglib pyyaml pytest --quiet
+            # The ESP-IDF container has no other Python, so the POSIX
+            # profiles of the gate use this environment too: it needs every
+            # build dependency of pyproject.toml (jsonschema for codegen,
+            # jinja2 for mbedtls), not only kconfiglib.
+            pip install --quiet ".[test]"
             bash scripts/check_profiles.sh
             bash scripts/image_size_report.sh
 

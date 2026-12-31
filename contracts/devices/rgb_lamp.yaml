@@ -6,7 +6,7 @@
 # A second descriptor, deliberately small: it shows the same format applied to a
 # device that is not an escape-room puzzle and that has no events of its own.
 
-schema_version: 1
+schema_version: 2
 
 device:
   id: rgb_lamp
@@ -17,31 +17,7 @@ device:
 entities:
   - id: light
     name: Light
-    kind: actuator
-    description: The lamp itself.
-    state:
-      - id: power
-        type: bool
-        description: True when the lamp is on.
-      - id: brightness
-        type: uint
-        unit: percent
-        min: 0
-        max: 100
-        description: Brightness in percent.
-      - id: color
-        type: string
-        description: Colour as #rrggbb.
-    events:
-      - state_changed
-    # One dimmable Home Assistant light. The colour is a #rrggbb string and has
-    # no light form yet, so it is not exposed to Home Assistant.
-    integration:
-      component: light
-      power: power
-      power_command: set_power
-      level: brightness
-      level_command: set_brightness
+    type: rgb_light
 
 commands:
   - id: set_power

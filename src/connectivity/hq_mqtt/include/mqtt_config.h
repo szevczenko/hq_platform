@@ -12,10 +12,16 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "hq_config.h"
+
 /* Public macros -------------------------------------------------------------*/
 
 #define MQTT_CONFIG_STR_SIZE 128
+#ifdef CONFIG_MQTT_CERT_MAX_SIZE
+#define MQTT_CERT_MAX_SIZE CONFIG_MQTT_CERT_MAX_SIZE
+#else
 #define MQTT_CERT_MAX_SIZE 5120
+#endif
 #define MQTT_CONFIG_FILE_PATH "mqtt.json"
 
 /* Public types --------------------------------------------------------------*/

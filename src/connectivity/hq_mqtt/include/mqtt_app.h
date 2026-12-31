@@ -83,6 +83,22 @@ typedef struct {
 typedef bool (*mqtt_config_validation_callback_t)(
 	const mqtt_config_snapshot_t *candidate);
 
+/** What the broker said about a registered subscription. */
+typedef enum {
+	/** No subscription is registered for the topic. */
+	MQTT_SUBSCRIPTION_NONE = 0,
+	/** Registered; no SUBACK was received on the current connection. */
+	MQTT_SUBSCRIPTION_PENDING,
+	/** The broker granted the subscription. */
+	MQTT_SUBSCRIPTION_ACTIVE,
+	/**
+	 * The broker refused the subscription (SUBACK failure code, for example
+	 * an ACL). It is sent again on the next reconnect and stays refused
+	 * until the broker grants it.
+	 */
+	MQTT_SUBSCRIPTION_REFUSED
+} mqtt_subscription_state_t;
+
 typedef struct {
 	uint16_t keepalive_sec;
 	uint32_t reconnect_initial_delay_ms;
@@ -123,12 +139,109 @@ typedef struct {
 void mqtt_app_init(void);
 void mqtt_app_deinit(void);
 
+/**
+ * @brief Publish a message, optionally flagged as retained.
+ *
+ * `retain` maps to the MQTT PUBLISH retain flag: the broker keeps the message
+ * as the retained message of `topic` and delivers it to later subscribers.
+ * An empty payload with `retain = true` deletes the retained message.
+ */
+bool mqtt_app_publish(const char *topic, const char *message, int qos,
+		      bool retain);
+
+/** Tracked publications that can await their PUBACK at the same time. */
+#define MQTT_APP_TRACKED_PUBLISHES_MAX 24
+
+/** Identity of a tracked publication; 0 is never one. */
+typedef uint32_t mqtt_publish_ticket_t;
+
+/** What happened to a tracked publication. */
+typedef enum {
+	/** Queued or sent; the PUBACK has not arrived. */
+	MQTT_PUBLISH_PENDING = 0,
+	/** The broker acknowledged it. */
+	MQTT_PUBLISH_DELIVERED,
+	/** The session ended first (or the ticket is unknown): the broker may
+	 *  never have received it. */
+	MQTT_PUBLISH_LOST,
+} mqtt_publish_state_t;
+
+/**
+ * Like mqtt_app_publish() with QoS 1, and remember what becomes of it.
+ *
+ * A successful mqtt_app_publish() only means the publication was queued: the
+ * transport thread discards it when the session is gone by then.
+ *
+ * @return false when it was not queued, also when
+ *         #MQTT_APP_TRACKED_PUBLISHES_MAX publications are pending.
+ */
+bool mqtt_app_publish_tracked(const char *topic, const char *message,
+			      bool retain, mqtt_publish_ticket_t *out_ticket);
+
+/**
+ * State of a tracked publication. A result other than #MQTT_PUBLISH_PENDING is
+ * reported once: the ticket is forgotten with it. A finished ticket that is not
+ * asked for can be forgotten when its room is needed, and then reads as
+ * #MQTT_PUBLISH_LOST. mqtt_app_deinit() forgets every ticket.
+ */
+mqtt_publish_state_t mqtt_app_publish_state(mqtt_publish_ticket_t ticket);
+
+/**
+ * Forget a tracked publication whose result nobody will ask for, pending or
+ * not, and give its room back. The publication itself is not cancelled.
+ */
+void mqtt_app_publish_release(mqtt_publish_ticket_t ticket);
+
+/** Equivalent to mqtt_app_publish(..., retain = false). */
 bool mqtt_app_post_data(const char *topic, const char *message, int qos);
 bool mqtt_app_is_connected(void);
 
 bool mqtt_app_subscribe(const char *topic, int qos,
 			mqtt_message_callback_t callback, uint32_t timeout_ms);
 bool mqtt_app_unsubscribe(const char *topic, uint32_t timeout_ms);
+
+/**
+ * @brief Register a subscription that survives reconnects.
+ *
+ * Unlike mqtt_app_subscribe(), this call never waits for a SUBACK: it
+ * registers the subscription in owned module state and returns immediately.
+ * The transport sends the SUBSCRIBE immediately when a session is already
+ * connected, otherwise on the next connection; every (re)connect re-sends all
+ * registered persistent subscriptions.
+ *
+ * It is safe to call from any context, including before mqtt_app_init() and
+ * from a connect callback (where the blocking mqtt_app_subscribe() would
+ * deadlock on the transport poll thread).  Registration is idempotent: the
+ * same topic updates the callback and QoS in place and re-sends the SUBSCRIBE
+ * when a session is already connected, so a QoS change takes effect without a
+ * reconnect.
+ *
+ * The registration is consumer ownership state (like the will), so it is not
+ * discarded by mqtt_app_deinit(); the consumer that no longer wants it calls
+ * mqtt_app_unsubscribe_persistent().
+ *
+ * Returns false on invalid arguments (NULL/empty topic, NULL callback, topic
+ * longer than the platform bound) or when no subscription slot is free.
+ */
+bool mqtt_app_subscribe_persistent(const char *topic, int qos,
+				   mqtt_message_callback_t callback);
+
+/**
+ * @brief Remove a persistent subscription.
+ *
+ * Non-blocking: removes the registration so it is not re-sent on later
+ * connects, and sends an UNSUBSCRIBE if a session is connected.  Returns
+ * false when the topic is not registered as a persistent subscription.
+ */
+bool mqtt_app_unsubscribe_persistent(const char *topic);
+
+/**
+ * @brief State of the subscription registered for exactly @p topic (the filter
+ * as it was passed to the subscribe call).
+ *
+ * Non-blocking and callable from any thread.
+ */
+mqtt_subscription_state_t mqtt_app_subscription_state(const char *topic);
 
 /**
  * @brief Register the product/client MQTT lifecycle callbacks.

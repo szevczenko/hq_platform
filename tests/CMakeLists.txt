@@ -2,6 +2,34 @@ if(NOT ESP_PLATFORM)
   include(${CMAKE_CURRENT_SOURCE_DIR}/common_tests.cmake)
   add_subdirectory(app_services)
 
+  if(CONFIG_HQ_INPUT)
+    add_executable(hq_level_input_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_input/hq_level_input_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/../src/io/hq_input/hq_level_input.c
+    )
+    target_include_directories(hq_level_input_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/io/hq_input/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/include
+    )
+    target_compile_options(hq_level_input_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_level_input_tests unity)
+    add_test(NAME hq_level_input_tests COMMAND hq_level_input_tests)
+    set_tests_properties(hq_level_input_tests PROPERTIES LABELS "unit;io;input")
+  endif()
+
+  if(CONFIG_HQ_OUTPUT)
+    add_executable(hq_output_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_output/hq_output_test.c
+    )
+    target_include_directories(hq_output_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix
+    )
+    target_compile_options(hq_output_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_output_tests hq_output hq_hal unity)
+    add_test(NAME hq_output_tests COMMAND hq_output_tests)
+    set_tests_properties(hq_output_tests PROPERTIES LABELS "unit;io;output")
+  endif()
+
   # ---- hq_liveness domain logic tests ----
   # The component is pure logic: the tests inject a fake clock and a fake
   # manual-mode store, so timeout, heartbeat refresh, manual mode, restart
@@ -22,6 +50,110 @@ if(NOT ESP_PLATFORM)
     set_tests_properties(hq_liveness_tests PROPERTIES LABELS "unit;domain;liveness")
 
     message(STATUS "Tests: Building hq_liveness domain test application (hq_liveness_tests)")
+  endif()
+
+  # ---- hq_entity domain logic tests ----
+  if(CONFIG_HQ_ENTITY)
+    add_executable(hq_entity_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity/hq_entity_test.c
+    )
+
+    target_compile_options(hq_entity_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_entity_tests
+      hq_entity
+      unity
+    )
+
+    add_test(NAME hq_entity_tests COMMAND hq_entity_tests)
+    set_tests_properties(hq_entity_tests PROPERTIES LABELS "unit;domain;entity")
+
+    message(STATUS "Tests: Building hq_entity domain test application (hq_entity_tests)")
+  endif()
+
+  if(CONFIG_HQ_ENTITY_BLOCKS)
+    add_executable(hq_entity_blocks_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity_blocks/hq_entity_blocks_test.c
+    )
+
+    target_compile_options(hq_entity_blocks_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_entity_blocks_tests
+      hq_entity_blocks
+      unity
+    )
+
+    add_test(NAME hq_entity_blocks_tests COMMAND hq_entity_blocks_tests)
+    set_tests_properties(hq_entity_blocks_tests PROPERTIES LABELS "unit;domain;entity")
+
+    message(STATUS "Tests: Building hq_entity_blocks domain test application (hq_entity_blocks_tests)")
+  endif()
+
+  if(CONFIG_HQ_ENTITY_MQTT)
+    add_executable(hq_entity_mqtt_tests
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity_mqtt/hq_entity_mqtt_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity_mqtt/integration_stub.c
+    )
+    target_include_directories(hq_entity_mqtt_tests
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity_mqtt
+              ${HQ_CJSON_INCLUDE_DIRS}
+              ${HQ_CONFIG_DIR}
+    )
+    target_compile_options(hq_entity_mqtt_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_entity_mqtt_tests
+      hq_entity_mqtt
+      hq_cjson
+      unity
+    )
+    add_test(NAME hq_entity_mqtt_tests COMMAND hq_entity_mqtt_tests)
+    set_tests_properties(hq_entity_mqtt_tests PROPERTIES
+      LABELS "unit;integrations;entity")
+
+    message(STATUS "Tests: Building hq_entity_mqtt adapter test application (hq_entity_mqtt_tests)")
+  endif()
+
+  if(CONFIG_HQ_ENTITY_CANOPEN AND HQ_BUILD_TESTS)
+    include(${HQ_REPO_ROOT}/cmake/codegen.cmake)
+    hq_codegen_require_python()
+    set(HQ_ENTITY_CANOPEN_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_entity_canopen)
+    set(HQ_ENTITY_CANOPEN_TEST_CONTRACT
+      ${HQ_ENTITY_CANOPEN_TEST_DIR}/hq_entity_canopen_test.yaml)
+    hq_codegen_contract_header(
+      ${HQ_ENTITY_CANOPEN_TEST_CONTRACT}
+      HQ_ENTITY_CANOPEN_TEST_CONTRACT_HEADER)
+    hq_codegen_canopen_od(
+      ${HQ_ENTITY_CANOPEN_TEST_CONTRACT}
+      HQ_ENTITY_CANOPEN_TEST_OD_SOURCES)
+
+    add_library(hq_entity_canopen_test_stack STATIC
+      ${HQ_CANOPEN_NODE_SOURCE}
+      ${HQ_ENTITY_CANOPEN_TEST_OD_SOURCES})
+    target_include_directories(hq_entity_canopen_test_stack
+      PUBLIC ${HQ_CODEGEN_OUT_DIR}/canopen_hq_entity_canopen_test)
+    target_link_libraries(hq_entity_canopen_test_stack PUBLIC hq_canopen)
+
+    add_executable(hq_entity_canopen_tests
+      ${HQ_ENTITY_CANOPEN_TEST_DIR}/hq_entity_canopen_test.c
+      ${HQ_ENTITY_CANOPEN_TEST_CONTRACT_HEADER})
+    target_include_directories(hq_entity_canopen_tests
+      PRIVATE ${HQ_CODEGEN_OUT_DIR}
+              ${CMAKE_CURRENT_SOURCE_DIR}/../src/hal/hq_hal/posix)
+    target_compile_options(hq_entity_canopen_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    target_link_libraries(hq_entity_canopen_tests
+      hq_entity_canopen
+      hq_entity_canopen_test_stack
+      hq_entity
+      hq_can
+      hq_hal
+      hq_osal
+      unity
+      pthread)
+    add_test(NAME hq_entity_canopen_tests COMMAND hq_entity_canopen_tests)
+    set_tests_properties(hq_entity_canopen_tests PROPERTIES
+      LABELS "unit;integrations;entity;canopen" TIMEOUT 60)
+
+    message(STATUS "Tests: Building hq_entity_canopen virtual-bus test application")
   endif()
 
   # ---- hq_puzzle domain logic tests ----
@@ -48,10 +180,11 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building hq_puzzle domain test application (hq_puzzle_tests)")
   endif()
 
-  # Optional focused sanitizer build for the race regression
-  # executable.  Accepted values: ""/none (default), "address" (ASan + UBSan),
+  # Optional focused sanitizer build for the race regression executable and,
+  # with "address", for the domain components and their tests (see the end of
+  # this file).  Accepted values: ""/none (default), "address" (ASan + UBSan),
   # "thread" (clang TSan data-race detector where supported).
-  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for race tests: none|address|thread")
+  set(HQ_SANITIZE "" CACHE STRING "Focused sanitizer for race and domain tests: none|address|thread")
 
   # Optional directory containing the sanitizer runtime shared libraries that
   # belongs with the active toolchain (libasan.so, libubsan.so, libtsan.so and
@@ -341,6 +474,74 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building unified test application (osal_tests)")
 
+  # ---- ESP OSAL timer backend lifetime test ----
+  # Compiles the real ESP-IDF timer backend (src/core/hq_osal/esp/osal_timer_impl.c)
+  # and the shared metadata lifetime protocol it sits on
+  # (src/core/hq_osal/common/osal_timer_meta.c) on the host against a FreeRTOS
+  # timer test double whose xTimerDelete() only queues deletion: a callback the
+  # service task still runs after osal_timer_delete() must not dispatch, and a
+  # slot the pool handed to a new timer must never be dispatched through a
+  # stale handle of the deleted timer.
+  add_executable(osal_timer_esp_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/osal_timer_esp_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/freertos_timer_mock.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp/osal_timer_impl.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common/osal_timer_meta.c
+  )
+
+  target_include_directories(osal_timer_esp_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp/mock
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/osal/esp
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/esp
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_compile_options(osal_timer_esp_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+  target_link_libraries(osal_timer_esp_tests
+    unity
+    pthread
+  )
+
+  add_test(NAME osal_timer_esp_tests COMMAND osal_timer_esp_tests)
+  set_tests_properties(osal_timer_esp_tests PROPERTIES LABELS "unit;osal")
+
+  message(STATUS "Tests: Building ESP OSAL timer backend lifetime test (osal_timer_esp_tests)")
+
+  # ---- OSAL timer metadata lifetime test (delete versus expiry) ----
+  # Drives the metadata admission/retirement protocol on its own, with the
+  # timer service task of the ESP backend stood in for by test threads: one
+  # thread pauses callback admission, another deletes the timer while it is
+  # paused, and the admission is then let resume. Covers the interleaving the
+  # ESP backend cannot be preempted into on the host, plus the slot states a
+  # delete walks through (retired but not acknowledged, acknowledged with a
+  # callback still running, reused by the next timer).
+  add_executable(osal_timer_meta_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/osal/meta/osal_timer_meta_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common/osal_timer_meta.c
+  )
+
+  target_include_directories(osal_timer_meta_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/common
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_compile_options(osal_timer_meta_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+
+  target_link_libraries(osal_timer_meta_tests
+    unity
+    pthread
+  )
+
+  add_test(NAME osal_timer_meta_tests COMMAND osal_timer_meta_tests)
+  set_tests_properties(osal_timer_meta_tests PROPERTIES LABELS "unit;osal" TIMEOUT 60)
+
+  message(STATUS "Tests: Building OSAL timer metadata lifetime test (osal_timer_meta_tests)")
+
   # ---- HTTP OTA transport tests ----
   # Built only when the optional hq_ota_http component is enabled (it requires
   # both OSAL and Mongoose). Drives the real transport against a loopback HTTP
@@ -523,7 +724,62 @@ if(NOT ESP_PLATFORM)
   add_test(NAME mqtt_tests COMMAND mqtt_tests)
   set_tests_properties(mqtt_tests PROPERTIES LABELS "unit;mqtt")
 
-  message(STATUS "Tests: Building MQTT test application (mqtt_tests)")
+  add_executable(mqtt_topic_filter_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_topic_filter_test.c
+  )
+
+  target_include_directories(mqtt_topic_filter_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_link_libraries(mqtt_topic_filter_tests
+    hq_mqtt
+    unity
+    pthread
+  )
+
+  add_test(NAME mqtt_topic_filter_tests COMMAND mqtt_topic_filter_tests)
+  set_tests_properties(mqtt_topic_filter_tests PROPERTIES LABELS "unit;mqtt")
+
+  # Compile the client once at the maximum subscription bound: the component
+  # must stay valid at CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS=64.  The generated
+  # configuration copy is identical to the profile's except for the bound.
+  set(HQ_MQTT_MAX_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/mqtt_max_subscriptions_config")
+  file(MAKE_DIRECTORY "${HQ_MQTT_MAX_CONFIG_DIR}")
+  file(READ "${HQ_CONFIG_HEADER}" _hq_mqtt_max_config)
+  string(REGEX REPLACE
+    "#define CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS[^\n]*"
+    "#define CONFIG_HQ_MQTT_MAX_SUBSCRIPTIONS 64"
+    _hq_mqtt_max_config "${_hq_mqtt_max_config}")
+  file(WRITE "${HQ_MQTT_MAX_CONFIG_DIR}/hq_config.h" "${_hq_mqtt_max_config}")
+
+  add_executable(mqtt_max_subscriptions_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_max_subscriptions_test.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/mqtt_app.c
+  )
+
+  target_include_directories(mqtt_max_subscriptions_tests
+    PRIVATE ${HQ_MQTT_MAX_CONFIG_DIR}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+  )
+
+  target_link_libraries(mqtt_max_subscriptions_tests
+    hq_mqtt
+    hq_mongoose
+    unity
+    pthread
+  )
+
+  add_test(NAME mqtt_max_subscriptions_tests COMMAND mqtt_max_subscriptions_tests)
+  set_tests_properties(mqtt_max_subscriptions_tests PROPERTIES LABELS "unit;mqtt")
+
+  message(STATUS "Tests: Building MQTT topic filter test application (mqtt_topic_filter_tests)")
+  message(STATUS "Tests: Building MQTT max-subscription test application (mqtt_max_subscriptions_tests)")
   endif() # CONFIG_HQ_MQTT
 
   # ---- MQTT safety observer + configuration gate tests ----
@@ -558,12 +814,36 @@ if(NOT ESP_PLATFORM)
 
   message(STATUS "Tests: Building MQTT safety gate test application (mqtt_safety_tests)")
 
+  # ---- MQTT SUBACK result tests (in-process broker) ----
+  add_executable(mqtt_suback_tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_suback_test.c
+  )
+
+  target_include_directories(mqtt_suback_tests
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+    PRIVATE ${HQ_CONFIG_DIR}
+  )
+
+  target_link_libraries(mqtt_suback_tests
+    hq_mqtt
+    hq_mongoose
+    unity
+    pthread
+  )
+
+  add_test(NAME mqtt_suback_tests COMMAND mqtt_suback_tests)
+  set_tests_properties(mqtt_suback_tests PROPERTIES LABELS "unit;mqtt")
+
   add_executable(mqtt_functional_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/mqtt/mqtt_functional_test.c
   )
 
   target_include_directories(mqtt_functional_tests
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/private
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
     PRIVATE ${HQ_CONFIG_DIR}
@@ -1796,6 +2076,112 @@ if(NOT ESP_PLATFORM)
     message(STATUS "Tests: Building Home Assistant mTLS broker test (hq_homeassistant_mtls_broker_tests)")
   endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
 
+  # ---- Node-RED bridge tests (uses the mqtt_app mock) ----
+  # The component is compiled from source here, so the hq/v1 session behaviour
+  # of the Node-RED bridge (will, meta, availability, state envelope, deinit) is
+  # verified in every profile that ships the MQTT client, whatever integration
+  # the profile selects. The mock is the mqtt_app.h double of the ThingsBoard
+  # suite.
+  if(CONFIG_HQ_MQTT)
+    set(NR_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_nodered)
+    set(NR_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_nodered)
+
+    add_executable(hq_nodered_tests
+      ${NR_TEST_DIR}/nodered_integration_test.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard/mqtt_app_mock.c
+      ${NR_SRC_DIR}/nodered_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_nodered_tests
+      PRIVATE ${NR_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thingsboard
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_nodered_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_nodered_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+    # The suite observes the timer callbacks of the bridge.
+    target_link_options(hq_nodered_tests PRIVATE
+      -Wl,--wrap=osal_timer_create)
+
+    target_link_libraries(hq_nodered_tests
+      hq_osal
+      unity
+      pthread
+    )
+
+    add_test(NAME hq_nodered_tests COMMAND hq_nodered_tests)
+    set_tests_properties(hq_nodered_tests PROPERTIES
+      LABELS "unit;integrations;nodered")
+
+    message(STATUS "Tests: Building Node-RED bridge integration test application (hq_nodered_tests)")
+  endif() # CONFIG_HQ_MQTT
+
+  # ---- Node-RED bridge against a real broker ----
+  # Drives the real component and the real mqtt_app against the plaintext
+  # Mosquitto the broker harness starts on 127.0.0.1:1890: the retained `meta`,
+  # `availability` and `state` documents of a session, their replay to a new
+  # subscriber, and the availability of the session at both ends (the broker
+  # last will on an unclean loss, `offline` published by hq_integration_deinit()
+  # on a clean shutdown).
+  #
+  # The binary is not registered with ctest: it needs a broker, so
+  # scripts/validate_broker_integration_tests.sh runs it and reports NOT RUN
+  # when no broker is available (the binary then exits with 77).
+  if(CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE)
+    # Set again here: this block is self-contained, so a profile that ships
+    # Mongoose without the MQTT client never depends on the block above.
+    set(NR_BROKER_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/hq_nodered)
+    set(NR_BROKER_SRC_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_nodered)
+
+    add_executable(hq_nodered_broker_tests
+      ${NR_BROKER_TEST_DIR}/nodered_broker_test.c
+      ${NR_BROKER_SRC_DIR}/nodered_integration.c
+      ${HQ_CJSON_SOURCES}
+    )
+
+    target_include_directories(hq_nodered_broker_tests
+      PRIVATE ${NR_BROKER_TEST_DIR}
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/hq_integration/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mqtt/include
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/connectivity/hq_mongoose
+      PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/include
+      PRIVATE ${HQ_CJSON_INCLUDE_DIRS}
+      PRIVATE ${HQ_CONFIG_DIR}
+    )
+
+    if(CONFIG_HQ_PLATFORM_POSIX)
+      target_include_directories(hq_nodered_broker_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/hq_osal/posix
+      )
+    endif()
+
+    target_compile_options(hq_nodered_broker_tests PRIVATE
+      -Wall -Wextra -Werror -Wpedantic)
+
+    target_link_libraries(hq_nodered_broker_tests
+      hq_osal
+      hq_mqtt
+      hq_mongoose
+      hq_cjson
+      unity
+      pthread
+    )
+
+    message(STATUS "Tests: Building Node-RED bridge broker test (hq_nodered_broker_tests)")
+  endif() # CONFIG_HQ_MQTT AND CONFIG_HQ_MONGOOSE
+
   # ---- Python tooling tests (tools/check_deps.py, tools/codegen) ----
   # The tooling needs the standard library, PyYAML and jsonschema (all declared
   # in pyproject.toml) plus pytest for the suites themselves. The interpreter is
@@ -1843,6 +2229,41 @@ if(NOT ESP_PLATFORM)
   unset(_hq_tools_python)
   unset(_hq_candidate)
   unset(_hq_pytest_available)
+
+  # HQ_SANITIZE=address also instruments the domain components and their tests,
+  # where the toolchain can build and run an AddressSanitizer program.
+  if(HQ_SANITIZE STREQUAL "address")
+    include(CheckCSourceRuns)
+    set(CMAKE_REQUIRED_FLAGS "-fsanitize=address")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=address")
+    if(HQ_SANITIZE_RUNTIME_DIR)
+      list(APPEND CMAKE_REQUIRED_LINK_OPTIONS "-L${HQ_SANITIZE_RUNTIME_DIR}")
+    endif()
+    check_c_source_runs("int main(void) { return 0; }"
+                        HQ_HAS_ADDRESS_SANITIZER)
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_LINK_OPTIONS)
+
+    if(HQ_HAS_ADDRESS_SANITIZER)
+      foreach(domain hq_liveness hq_entity hq_entity_blocks hq_puzzle)
+        foreach(target ${domain} ${domain}_tests)
+          if(TARGET ${target})
+            target_compile_options(${target} PRIVATE
+              -fsanitize=address -fno-omit-frame-pointer)
+            # PUBLIC: whatever links the component needs the runtime too.
+            target_link_options(${target} PUBLIC -fsanitize=address)
+            if(HQ_SANITIZE_RUNTIME_DIR)
+              target_link_options(${target} PUBLIC
+                "-L${HQ_SANITIZE_RUNTIME_DIR}")
+            endif()
+          endif()
+        endforeach()
+      endforeach()
+    else()
+      message(WARNING "AddressSanitizer is not available: "
+                      "the domain tests are built without it")
+    endif()
+  endif()
 
 else()
   message(STATUS "Tests: ESP-IDF tests are built as separate projects")

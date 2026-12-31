@@ -4,8 +4,10 @@
 # contracts/ is the source of truth for the device model and the MQTT topic
 # namespace:
 #
-#   contracts/devices/<id>.yaml     one device: entities, commands, parameters
+#   contracts/devices/<id>.yaml     one device: entity instances, commands, parameters
 #   contracts/devices/schema.json   JSON Schema of a device descriptor
+#   contracts/entities/<type>.yaml  entity type definitions referenced by the devices
+#   contracts/entities/schema.json  JSON Schema of an entity type descriptor
 #   contracts/mqtt.asyncapi.yaml    AsyncAPI 3 topic and payload contract
 #
 # tools/codegen/generate.py turns them into C headers with the entity and topic
@@ -31,8 +33,10 @@ set(HQ_CODEGEN_OUT_DIR "${CMAKE_BINARY_DIR}/gen" CACHE PATH
 
 set(HQ_CONTRACTS_DIR "${HQ_REPO_ROOT}/contracts")
 set(HQ_DEVICE_CONTRACTS_DIR "${HQ_CONTRACTS_DIR}/devices")
+set(HQ_ENTITY_CONTRACTS_DIR "${HQ_CONTRACTS_DIR}/entities")
 set(HQ_MQTT_CONTRACT "${HQ_CONTRACTS_DIR}/mqtt.asyncapi.yaml")
 set(HQ_DEVICE_SCHEMA "${HQ_DEVICE_CONTRACTS_DIR}/schema.json")
+set(HQ_ENTITY_SCHEMA "${HQ_ENTITY_CONTRACTS_DIR}/schema.json")
 
 set(HQ_CODEGEN_TOOL_DIR "${HQ_REPO_ROOT}/tools/codegen")
 # Every module of the generator is a dependency of the generated header: an
@@ -41,8 +45,13 @@ set(HQ_CODEGEN_TOOL_DIR "${HQ_REPO_ROOT}/tools/codegen")
 set(HQ_CODEGEN_SOURCES
   "${HQ_CODEGEN_TOOL_DIR}/generate.py"
   "${HQ_CODEGEN_TOOL_DIR}/contract.py"
+  "${HQ_CODEGEN_TOOL_DIR}/entity_type.py"
   "${HQ_CODEGEN_TOOL_DIR}/asyncapi.py"
   "${HQ_CODEGEN_TOOL_DIR}/cheader.py"
+  "${HQ_CODEGEN_TOOL_DIR}/catalog.py"
+  "${HQ_CODEGEN_TOOL_DIR}/canopen_map.py"
+  "${HQ_CODEGEN_TOOL_DIR}/canopen_od.py"
+  "${HQ_CODEGEN_TOOL_DIR}/gateway_table.py"
 )
 
 # hq_codegen_require_python()
@@ -89,6 +98,8 @@ function(hq_codegen_contract_header device output)
   get_filename_component(_hq_device "${device}" ABSOLUTE)
   get_filename_component(_hq_id "${_hq_device}" NAME_WE)
   set(_hq_header "${HQ_CODEGEN_OUT_DIR}/hq_contract_${_hq_id}.h")
+  file(GLOB _hq_entity_documents CONFIGURE_DEPENDS
+       "${HQ_ENTITY_CONTRACTS_DIR}/*.yaml")
 
   add_custom_command(
     OUTPUT "${_hq_header}"
@@ -97,11 +108,47 @@ function(hq_codegen_contract_header device output)
             "${_hq_device}"
             --out "${HQ_CODEGEN_OUT_DIR}"
             --asyncapi "${HQ_MQTT_CONTRACT}"
+            --entities-dir "${HQ_ENTITY_CONTRACTS_DIR}"
     DEPENDS "${_hq_device}" "${HQ_MQTT_CONTRACT}" "${HQ_DEVICE_SCHEMA}"
+            "${HQ_ENTITY_SCHEMA}" ${_hq_entity_documents}
             ${HQ_CODEGEN_SOURCES}
     COMMENT "Generating contract header hq_contract_${_hq_id}.h"
     VERBATIM
   )
 
   set(${output} "${_hq_header}" PARENT_SCOPE)
+endfunction()
+
+# hq_codegen_canopen_od(<device.yaml> <output variable>)
+#
+# Generates OD.c, OD.h and hq_contract_<id>_canopen.h in
+# ${HQ_CODEGEN_OUT_DIR}/canopen_<device-id>. The output variable contains all
+# three paths for use as target sources; add that subdirectory to the target's
+# include directories. COB-ID bases for TPDO5 onwards are declared in the device
+# contract (canopen.extra_tpdo_cob_ids).
+function(hq_codegen_canopen_od device output)
+  get_filename_component(_hq_device "${device}" ABSOLUTE)
+  get_filename_component(_hq_id "${_hq_device}" NAME_WE)
+  set(_hq_od_dir "${HQ_CODEGEN_OUT_DIR}/canopen_${_hq_id}")
+  set(_hq_od_c "${_hq_od_dir}/OD.c")
+  set(_hq_od_h "${_hq_od_dir}/OD.h")
+  set(_hq_index_header "${_hq_od_dir}/hq_contract_${_hq_id}_canopen.h")
+  file(GLOB _hq_entity_documents CONFIGURE_DEPENDS
+       "${HQ_ENTITY_CONTRACTS_DIR}/*.yaml")
+
+  add_custom_command(
+    OUTPUT "${_hq_od_c}" "${_hq_od_h}" "${_hq_index_header}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${HQ_CODEGEN_OUT_DIR}"
+    COMMAND "${HQ_PYTHON_EXECUTABLE}" "${HQ_CODEGEN_TOOL_DIR}/generate.py"
+            "${_hq_device}"
+            --canopen-od "${_hq_od_dir}"
+            --entities-dir "${HQ_ENTITY_CONTRACTS_DIR}"
+    DEPENDS "${_hq_device}" "${HQ_DEVICE_SCHEMA}"
+            "${HQ_ENTITY_SCHEMA}" ${_hq_entity_documents}
+            ${HQ_CODEGEN_SOURCES}
+    COMMENT "Generating CANopen object dictionary for ${_hq_id}"
+    VERBATIM
+  )
+
+  set(${output} "${_hq_od_c};${_hq_od_h};${_hq_index_header}" PARENT_SCOPE)
 endfunction()

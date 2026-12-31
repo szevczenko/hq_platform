@@ -29,6 +29,10 @@ static volatile uint32_t auto_callback_count = 0;
 static volatile uint32_t auto_last_ms = 0;
 static volatile uint32_t auto_prev_ms = 0;
 
+static volatile osal_status_t self_delete_status = OSAL_ERROR;
+static volatile uint32_t self_delete_calls = 0;
+static volatile bool self_delete_done = false;
+
 static void oneshot_timer_callback(osal_timer_id_t timer_id)
 {
     timer_context_t *ctx = (timer_context_t *)osal_timer_get_context(timer_id);
@@ -53,6 +57,13 @@ static void auto_timer_callback(osal_timer_id_t timer_id)
     if (ctx) {
         ctx->context_ok = true;
     }
+}
+
+static void self_delete_timer_callback(osal_timer_id_t timer_id)
+{
+    self_delete_calls++;
+    self_delete_status = osal_timer_delete(timer_id, 0);
+    self_delete_done = true;
 }
 
 static void test_oneshot_timer(void)
@@ -196,6 +207,52 @@ static void test_auto_timer_change_reset(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(OSAL_SUCCESS, status, "Auto timer deleted");
 }
 
+static void test_timer_delete_from_own_callback(void)
+{
+    osal_timer_id_t timer_id;
+    osal_status_t status;
+    uint32_t elapsed = 0u;
+
+    self_delete_status = OSAL_SUCCESS;
+    self_delete_calls = 0u;
+    self_delete_done = false;
+
+    status = osal_timer_create(&timer_id, "self_delete", 20u, false,
+                               self_delete_timer_callback, NULL, NULL, 0u);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(OSAL_SUCCESS, status, "Self-delete timer created");
+
+    status = osal_timer_start(timer_id, 1000u);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(OSAL_SUCCESS, status, "Self-delete timer started");
+
+    while (!self_delete_done && elapsed < 1000u) {
+        osal_task_delay_ms(10);
+        elapsed += 10u;
+    }
+
+    TEST_ASSERT_TRUE_MESSAGE(self_delete_done, "Self-delete callback ran");
+    TEST_ASSERT_EQUAL_UINT32(1u, self_delete_calls);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(OSAL_TIMER_ERR_INTERNAL, self_delete_status,
+                                  "Delete from own callback is rejected");
+
+    /* The rejected delete committed nothing: the timer is still alive and
+     * dispatches again once it is restarted. */
+    status = osal_timer_start(timer_id, 1000u);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(OSAL_SUCCESS, status, "Timer restarted");
+
+    self_delete_done = false;
+    elapsed = 0u;
+    while (!self_delete_done && elapsed < 1000u) {
+        osal_task_delay_ms(10);
+        elapsed += 10u;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(self_delete_done, "Second callback ran");
+    TEST_ASSERT_EQUAL_UINT32(2u, self_delete_calls);
+
+    /* A task context completes the deletion. */
+    status = osal_timer_delete(timer_id, 1000u);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(OSAL_SUCCESS, status, "Timer deleted from a task");
+}
+
 /* ============================================================================
  * Main Test Runner
  * ========================================================================== */
@@ -204,6 +261,7 @@ void osal_timer_tests_run(void)
 {
     RUN_TEST(test_oneshot_timer);
     RUN_TEST(test_auto_timer_change_reset);
+    RUN_TEST(test_timer_delete_from_own_callback);
 }
 
 #ifndef OSAL_TESTS_AGGREGATE
