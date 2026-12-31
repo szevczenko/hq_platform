@@ -17,7 +17,9 @@ Project info:
   - nodered: `npm test --prefix nodered`
 - ESP-IDF builds run only when `IDF_PATH` is set; without it report them as skipped.
 - Status on 2026-12-28: TASK-601…TASK-649 are done. TASK-669 (ESP OSAL timer: safe deletion) and TASK-670 (periodic health) were added during ER-03 and are done; their ids are taken.
-- ER-13 (TASK-671…TASK-703) holds the fixes from the review of 2026-12-28 and comes before ER-08. Task order in this file is the execution order; ids are not.
+- ER-13 (TASK-671…TASK-703) holds the fixes from the review of 2026-12-28 and comes before ER-08.
+- ER-14 (TASK-704…) holds platform cleanups found afterwards; it can run before or alongside ER-08.
+- Task order in this file is the execution order; ids are not.
 - Task ids are for this file. Do not write them in code or comments; commit messages cite the `ER-nn` package.
 - Adding a component always touches, in this order: `tools/layers.yml`, the component `Kconfig` sourced from the root `Kconfig`, `cmake/hq_components.cmake`, the component `CMakeLists.txt` (ESP and host branch), `docs/ARCHITECTURE.md`, `tests/tools/test_kconfig_symbols.py`.
 
@@ -1021,6 +1023,63 @@ Requirements:
 
 Definition of Done:
 - contracts and tools gates pass; `grep -rn "TASK-[0-9]" --exclude=TASKS.md --exclude-dir=.git .` finds nothing.
+
+---
+
+# ER-14 — Platform cleanup
+
+## [ ] TASK-704 — `osal_timer`: synchronous delete without the metadata pool
+
+`osal_timer_delete()` on ESP is already synchronous. It queues `xTimerDelete()`, then an acknowledgment with `xTimerPendFunctionCall()` behind it, and waits for that acknowledgment. The timer service task runs every callback and every command in FIFO order. Once the acknowledgment has run, the delete is processed and no callback of the timer is running or pending. The timer's data can be freed when the call returns.
+
+`common/osal_timer_meta.{c,h}` exists for cases that are caller errors, which the current contract in `osal_timer.h` promises to handle gracefully:
+- two tasks deleting the same timer at once (the CLOSING/QUEUED states, takeover, `resolve()`),
+- an id used after its delete (`OSAL_ERR_INVALID_ID`),
+- the allocator reusing a handle address while someone still holds the old id.
+
+It brings a pool of 16 slots, generations, four slot states, about 350 lines of code, and a limit on the number of timers. No user needs those cases: `hq_nodered`, `tb_rpc` and `tb_attributes` delete each timer from one place only.
+
+Requirements:
+- `src/core/hq_osal/include/osal_timer.h`:
+  - new contract: one owner deletes a timer, the id is invalid once `osal_timer_delete()` returns, and a concurrent `delete`/`start`/`stop`/`reset` of the same id from another task during the delete is a caller error (undefined; a debug-build assert where cheap),
+  - drop the promises about concurrent deleters and `OSAL_ERR_INVALID_ID` for a stale id,
+  - keep these:
+    - `OSAL_SUCCESS` means the delete is complete,
+    - a callback of the timer or a caller before the scheduler is rejected with `OSAL_TIMER_ERR_INTERNAL` and the timer stays usable,
+    - a delete command that cannot be queued returns an error and the timer stays usable,
+    - `osal_timer_delete_can_complete()`,
+- `src/core/hq_osal/esp/osal_timer_impl.c`:
+  - one OSAL struct per timer (callback, context, FreeRTOS handle), on the heap or in the caller's `stack_pointer` buffer, named by `pvTimerID`,
+  - the callback reads it directly,
+  - delete steps:
+    1. check the calling context,
+    2. `xTimerDelete(handle, timeout)`, returning an error on failure,
+    3. `xTimerPendFunctionCall(ack, &done, portMAX_DELAY)` with a static binary semaphore on the caller's stack, retried in a loop so a queued delete is always acknowledged,
+    4. wait for `done`,
+    5. free the struct if it is on the heap,
+  - `osal_timer_get_context()`/`osal_timer_set_context()` work on the struct,
+- remove `src/core/hq_osal/common/osal_timer_meta.{c,h}`, their CMake entries and the POSIX lock hooks in `src/core/hq_osal/posix/osal_timer_impl.c`; the POSIX backend is otherwise unchanged (it joins its thread),
+- tests:
+  - remove `tests/osal/meta/`,
+  - `tests/osal/esp/osal_timer_esp_test.c` with the FreeRTOS mock:
+    - a running callback finishes before delete returns,
+    - a callback pending before the delete never runs after it,
+    - a context freed right after delete is never read (ASan),
+    - delete from a callback and before the scheduler is rejected and the timer stays usable,
+    - a failed `xTimerDelete()` leaves the timer usable,
+    - a static-buffer timer can reuse its buffer after delete,
+    - more than 16 timers can exist at once,
+  - the mock keeps commands and callbacks in one FIFO order (the property the design rests on),
+- `hq_nodered`, `tb_rpc`, `tb_attributes`: check that none of them relies on a removed promise, and adjust comments that cite it (for example the retry-timer comment in `nodered_integration.c`),
+- `docs/ARCHITECTURE.md` (OSAL section): the new delete contract in two or three sentences.
+
+Definition of Done:
+- build passes,
+- `ctest` passes,
+- tools and deps gates pass,
+- profiles gate with `IDF_PATH` passes, or is reported as not run,
+- ESP32 static DRAM of the escape-room gateway reported before and after (the 16-slot pool is gone),
+- `grep -rn osal_timer_meta src tests` finds nothing.
 
 ---
 
