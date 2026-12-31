@@ -36,3 +36,6 @@ Testing/Temporary/
 # Python tooling caches (tools/*.py, tests/tools)
 __pycache__/
 .pytest_cache/
+
+# pip install . metadata
+*.egg-info/

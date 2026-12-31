@@ -179,7 +179,11 @@ jobs:
           target: esp32
           path: .
           command: |
-            pip install kconfiglib pyyaml pytest --quiet
+            # The ESP-IDF container has no other Python, so the POSIX
+            # profiles of the gate use this environment too: it needs every
+            # build dependency of pyproject.toml (jsonschema for codegen,
+            # jinja2 for mbedtls), not only kconfiglib.
+            pip install --quiet ".[test]"
             bash scripts/check_profiles.sh
             bash scripts/image_size_report.sh
 
