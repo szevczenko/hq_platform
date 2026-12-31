@@ -1608,7 +1608,9 @@ def test_validate_cli_rejects_a_broken_entity_type(tmp_path, capsys):
         ),
         pytest.param(
             lambda document: document["type"].update({"name": ""}),
-            "should be non-empty",
+            # jsonschema words minLength differently across versions
+            # ("is too short" / "should be non-empty"); match path and value.
+            "type/name: ''",
             id="empty-name",
         ),
         pytest.param(

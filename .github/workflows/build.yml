@@ -158,7 +158,9 @@ jobs:
   esp-profile-gate-and-image-size:
     name: ESP profile gate + image size report
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The gate also builds the three escape-room ESP projects for each of
+    # their targets (8 extra clean builds), so 60 minutes is not enough.
+    timeout-minutes: 120
 
     steps:
       - name: Checkout
